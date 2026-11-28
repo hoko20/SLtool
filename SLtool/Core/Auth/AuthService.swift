@@ -43,6 +43,24 @@ final class AuthService {
         try await portal.fetchAccount(session: session)
     }
 
+    /// 校验已保存的会话：先取一份新的 Anisette，再请求账号接口
+    func verify(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
+        portal = Self.makePortal(settings: settings)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings)
+
+        var renewed = session
+        renewed.anisetteData = anisette
+
+        do {
+            let fresh = try await portal.fetchAccount(session: renewed)
+            LogStore.shared.info("会话校验通过：\(fresh.appleID)")
+            return (fresh, renewed)
+        } catch {
+            LogStore.shared.warn("会话校验失败：\(error.localizedDescription)")
+            throw Self.localize(error)
+        }
+    }
+
     /// 若同步过客户端信息，就用同一套 User-Agent 发往 Apple，保持指纹一致
     private static func makePortal(settings: Settings) -> DeveloperPortal {
         guard let userAgent = AnisetteService.userAgentOverride(from: settings) else {
@@ -64,6 +82,9 @@ final class AuthService {
 
     static func localize(_ error: Error) -> Error {
         let raw = error.localizedDescription
+        if raw.contains("1100") || raw.localizedCaseInsensitiveContains("session has expired") {
+            return SLToolError.message("Apple 判定会话已过期（1100）：令牌对账号接口失效，需要重新登录")
+        }
         if raw.contains("503") || raw.localizedCaseInsensitiveContains("<html") || raw.localizedCaseInsensitiveContains("unparseable") {
             return SLToolError.message("Apple 认证服务暂时不可用（503）。到「Anisette 服务器 → 客户端信息」点一次同步，或换节点后等几分钟再试")
         }

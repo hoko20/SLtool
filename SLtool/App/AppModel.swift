@@ -136,8 +136,8 @@ final class AppModel: ObservableObject {
         sessionCheck = .unknown
         persist()
         syncArchive()
-        LogStore.shared.info("已导入账号授权：\(archive.appleID)")
-        await verifySession()
+        sessionCheck = .unknown
+        LogStore.shared.info("已导入账号授权：\(archive.appleID)，点「校验」确认是否仍有效")
     }
 
     /// 用云端账号信息校验令牌是否还有效
@@ -148,14 +148,16 @@ final class AppModel: ObservableObject {
         }
         sessionCheck = .checking
         do {
-            let account = try await AuthService.shared.refreshAccount(session: current.session)
+            let result = try await AuthService.shared.verify(account: current.account,
+                                                             session: current.session,
+                                                             settings: settings)
             var updated = current
-            updated.account = account
+            updated.account = result.account
+            updated.session = result.session
             self.account = updated
             persist()
             syncArchive()
             sessionCheck = .valid
-            LogStore.shared.info("账号授权校验通过")
         } catch {
             sessionCheck = .invalid(error.localizedDescription)
             LogStore.shared.warn("账号授权校验失败：\(error.localizedDescription)")

@@ -177,7 +177,7 @@ struct AccountCredentialsView: View {
     }
 
     private var noteCard: some View {
-        Text("授权文件包含登录令牌与设备标识，等同于账号的临时钥匙。只保存在自己设备上，不要发给他人。令牌失效时（例如改密码、撤销设备）需要重新登录。")
+        Text("授权文件包含登录令牌与设备标识，等同于账号的临时钥匙，只保存在自己设备上，不要发给他人。令牌由 Apple 签发，通常几小时后失效（错误码 1100 即为已过期），失效后必须重新登录；文件里的账号与团队信息仍可用于核对。")
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 2)
