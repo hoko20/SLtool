@@ -66,23 +66,11 @@ struct SignInView: View {
                         twoFactorForm
                     }
 
+                    anisetteRow
+
                     if let outcome {
                         outcomeCard(outcome)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
-
-                        if case .failure = outcome {
-                            Button {
-                                showAnisetteServers = true
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "server.rack")
-                                    Text("更换 Anisette 服务器")
-                                }
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(SLTheme.accent)
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
 
                     if vm.loading, let startedAt {
@@ -157,6 +145,56 @@ struct SignInView: View {
         .buttonStyle(.plain)
         .disabled(vm.loading)
         .animation(.easeInOut(duration: 0.2), value: vm.loading)
+    }
+
+    private var anisetteSummary: String {
+        let pinned = model.settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespaces)
+        if !pinned.isEmpty {
+            return "已固定 · \(URL(string: pinned)?.host ?? pinned)"
+        }
+        if let last = AnisetteService.shared.lastServer, let host = URL(string: last)?.host {
+            return "自动选择 · 最近 \(host)"
+        }
+        return "自动选择"
+    }
+
+    private var anisetteRow: some View {
+        Button {
+            showAnisetteServers = true
+        } label: {
+            HStack(spacing: 11) {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(SLTheme.accent)
+                    .frame(width: 30, height: 30)
+                    .background(SLTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Anisette 服务器")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text(anisetteSummary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Text("更换")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.4))
+            }
+            .padding(11)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.loading)
+        .opacity(vm.loading ? 0.55 : 1)
     }
 
     private func field(title: String, text: Binding<String>, isSecure: Bool) -> some View {
