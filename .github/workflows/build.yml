@@ -1,0 +1,91 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcodegen version 2>/dev/null || brew install xcodegen
+          xcodegen version
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Compile
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project SLtool.xcodeproj \
+            -scheme SLtool \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee compile.log | grep -E "(error:|warning: .*unused|BUILD SUCCEEDED|BUILD FAILED)" || true
+          if ! grep -q "BUILD SUCCEEDED" compile.log; then
+            echo "===== BUILD FAILED ====="
+            grep -E ": error:" compile.log | head -60
+            exit 1
+          fi
+
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          APP_PATH="build/Build/Products/Release-iphoneos/SLtool.app"
+          test -d "$APP_PATH"
+
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+
+          # 保留 entitlements 供装机时重签；仅 ad-hoc 签名，不依赖证书
+          codesign --force --deep --sign - --timestamp=none \
+            --entitlements SLtool/Resources/SLtool.entitlements \
+            Payload/SLtool.app || true
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/SLtool.app/Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Payload/SLtool.app/Info.plist)
+          BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/SLtool.app/Info.plist)
+
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
+
+          ditto -c -k --sequesterRsrc --keepParent Payload "SLtool-unsigned-$VERSION.ipa"
+          ls -lh "SLtool-unsigned-$VERSION.ipa"
+          echo "bundle=$BUNDLE version=$VERSION build=$BUILD" > build-info.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SLtool-unsigned-${{ env.VERSION }}
+          path: |
+            SLtool-unsigned-*.ipa
+            build-info.txt
+          retention-days: 30
+
+      - name: Upload compile log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-log
+          path: compile.log
+          retention-days: 7

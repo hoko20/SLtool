@@ -1,0 +1,129 @@
+import SwiftUI
+import UIKit
+
+enum SLTheme {
+    static let accent = Color(red: 0.35, green: 0.38, blue: 0.96)
+    static let accentSoft = Color(red: 0.35, green: 0.38, blue: 0.96).opacity(0.12)
+    static let warning = Color(red: 0.95, green: 0.60, blue: 0.16)
+    static let danger = Color(red: 0.90, green: 0.28, blue: 0.32)
+    static let success = Color(red: 0.20, green: 0.72, blue: 0.47)
+
+    static var background: Color { Color(uiColor: .systemGroupedBackground) }
+    static var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    static var tertiary: Color { Color(uiColor: .tertiaryLabel) }
+}
+
+struct SLCard<Content: View>: View {
+    var padding: CGFloat = 16
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
+
+struct SLSectionTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(SLTheme.tertiary)
+            .textCase(.uppercase)
+            .padding(.horizontal, 4)
+    }
+}
+
+struct SLBadge: View {
+    let text: String
+    var color: Color = SLTheme.accent
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .foregroundStyle(color)
+            .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+struct SLPrimaryButton: View {
+    let title: String
+    var systemImage: String?
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let systemImage {
+                    Image(systemName: systemImage).font(.system(size: 15, weight: .semibold))
+                }
+                Text(title).font(.system(size: 16, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .foregroundStyle(.white)
+            .background(enabled ? SLTheme.accent : Color(uiColor: .systemGray3),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+}
+
+struct SLEmptyState: View {
+    let icon: String
+    let title: String
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(SLTheme.accent)
+                .padding(.bottom, 2)
+            Text(title).font(.system(size: 17, weight: .semibold))
+            Text(message)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 34)
+        .padding(.horizontal, 20)
+    }
+}
+
+struct SLAppIcon: View {
+    let data: Data?
+    var size: CGFloat = 52
+
+    var body: some View {
+        Group {
+            if let data, let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    LinearGradient(colors: [SLTheme.accent.opacity(0.85), SLTheme.accent.opacity(0.45)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Text("SL")
+                        .font(.system(size: size * 0.36, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+    }
+}

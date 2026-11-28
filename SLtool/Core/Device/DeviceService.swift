@@ -1,0 +1,154 @@
+import Foundation
+import Combine
+import Minimuxer
+
+/// 隧道参数（由 minimuxer 在连接过程中回填）
+final class TunnelConfig: @unchecked Sendable {
+    var tunnelIfaceIp: String?
+    var tunnelIfaceSubnetMask: String?
+    var tunnelPeerIp: String?
+    var tunnelPeerSubnetMask: String?
+    var tunnelPeerReachable = false
+    var overrideTunnelPeerIp = ""
+    var overrideTunnelPeerReachable = false
+    var remoteServerIp = "10.7.0.1"
+    var remoteReachable = false
+    var useLocalVPN = true
+}
+
+/// 设备通道：启动 minimuxer、挂载 DDI、安装/卸载应用。
+@MainActor
+final class DeviceService: ObservableObject {
+    static let shared = DeviceService()
+
+    enum State: Equatable {
+        case idle
+        case connecting
+        case ready
+        case failed(String)
+
+        var text: String {
+            switch self {
+            case .idle: return "未连接"
+            case .connecting: return "连接中…"
+            case .ready: return "已连接"
+            case .failed(let reason): return "连接失败：\(reason)"
+            }
+        }
+    }
+
+    @Published private(set) var state: State = .idle
+    @Published private(set) var udid: String?
+
+    private let config = TunnelConfig()
+    private var didStart = false
+
+    var isReady: Bool { state == .ready }
+
+    func connect(pairing: PairingFile, settings: Settings) async throws -> String {
+        if state == .ready, let udid { return udid }
+        state = .connecting
+
+        do {
+            await bind(settings: settings)
+
+            if !didStart {
+                let peer = settings.overrideTunnelPeerIP.isEmpty
+                    ? (config.tunnelPeerIp ?? "")
+                    : settings.overrideTunnelPeerIP
+                Minimuxer.shared.emproxy.setHandshakeClient(host: peer,
+                                                            port: MinimuxerConstants.lockdowndPort,
+                                                            enabled: !peer.isEmpty)
+                LogStore.shared.info("启动回环隧道…")
+                try await Minimuxer.shared.emproxy.start()
+
+                LogStore.shared.info("启动设备通道…")
+                try await Minimuxer.shared.core.start(pairingFile: pairing.content,
+                                                      mountPath: AppPaths.documents.path)
+                didStart = true
+            }
+
+            try await waitUntilReady()
+
+            let id = try await Minimuxer.shared.core.fetchUDID()
+            try await Minimuxer.shared.core.mountDDI(docsPath: AppPaths.documents.path)
+
+            udid = id
+            state = .ready
+            LogStore.shared.info("设备已连接 UDID \(id)")
+            return id
+        } catch {
+            didStart = false
+            let text = describe(error)
+            state = .failed(text)
+            LogStore.shared.error("设备连接失败：\(text)")
+            throw SLToolError.deviceUnavailable(text)
+        }
+    }
+
+    func install(ipaData: Data, bundleID: String) async throws {
+        LogStore.shared.info("上传 IPA（\(ipaData.count / 1024) KB）")
+        try await Minimuxer.shared.core.sendIpaAfc(bundleId: bundleID, ipaBytes: ipaData)
+        LogStore.shared.info("设备开始安装 \(bundleID)")
+        try await Minimuxer.shared.core.installIpa(bundleId: bundleID)
+        LogStore.shared.info("安装完成 \(bundleID)")
+    }
+
+    func remove(bundleID: String) async throws {
+        try await Minimuxer.shared.core.removeApp(bundleId: bundleID)
+        LogStore.shared.info("已卸载 \(bundleID)")
+    }
+
+    func reset() {
+        state = .idle
+        udid = nil
+        didStart = false
+    }
+
+    private func waitUntilReady() async throws {
+        var lastError = "未知错误"
+        for attempt in 0..<4 {
+            let result = await Minimuxer.shared.core.isReady(withNetworkCheck: true, withDDIMountCheck: false)
+            switch result {
+            case .success(true):
+                return
+            case .success(false):
+                lastError = "设备无响应"
+            case .failure(let error):
+                lastError = describe(error)
+            }
+            if attempt < 3 {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+        throw SLToolError.deviceUnavailable(lastError)
+    }
+
+    private func bind(settings: Settings) async {
+        config.useLocalVPN = settings.useLocalVPN
+        config.overrideTunnelPeerIp = settings.overrideTunnelPeerIP
+        config.remoteServerIp = settings.remoteServerIP
+
+        let binding = ConnectionConfigBinding(
+            setTunnelIfaceIp: { [config] value in config.tunnelIfaceIp = value },
+            setTunnelPeerIp: { [config] value in config.tunnelPeerIp = value },
+            setTunnelPeerSubnetMask: { [config] value in config.tunnelPeerSubnetMask = value },
+            setTunnelPeerReachable: { [config] value in config.tunnelPeerReachable = value },
+            setTunnelIfaceSubnetMask: { [config] value in config.tunnelIfaceSubnetMask = value },
+            getRemoteServerIp: { [config] in config.remoteServerIp },
+            setRemoteReachable: { [config] value in config.remoteReachable = value },
+            getOverrideTunnelPeerIp: { [config] in config.overrideTunnelPeerIp },
+            setOverrideTunnelPeerReachable: { [config] value in config.overrideTunnelPeerReachable = value },
+            getConnectionMode: { [config] in config.useLocalVPN ? .localVPN : .remoteServer },
+            resolveServicePort: nil
+        )
+        await Minimuxer.shared.core.bindConnectionConfig(binding)
+    }
+
+    private func describe(_ error: Error) -> String {
+        if let minimuxerError = error as? MinimuxerError {
+            return Minimuxer.shared.core.describeError(minimuxerError)
+        }
+        return error.localizedDescription
+    }
+}

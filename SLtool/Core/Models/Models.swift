@@ -1,0 +1,95 @@
+import Foundation
+import SideSign
+
+/// 已登录账号（含会话与所选团队）
+struct AccountState: Codable {
+    var account: Account
+    var session: Session
+    var team: Team
+    var teams: [Team]
+
+    var displayName: String {
+        account.name.isEmpty ? account.appleID : account.name
+    }
+}
+
+/// 本机证书（p12 + 密码）
+struct CertificateRecord: Codable, Identifiable {
+    var teamID: String
+    var serial: String
+    var portalID: String
+    var machineName: String
+    var expiry: Date
+    var p12: Data
+    var password: String
+
+    var id: String { "\(teamID)-\(serial)" }
+
+    var isExpired: Bool { expiry < Date() }
+}
+
+/// 已安装应用记录
+struct InstalledApp: Codable, Identifiable, Hashable {
+    var bundleIdentifier: String
+    var name: String
+    var version: String
+    var buildVersion: String
+    var icon: Data?
+    var installedAt: Date
+    var expiresAt: Date
+    var ipaFile: String
+    var profileUUID: String
+    var appIDIdentifier: String
+
+    var id: String { bundleIdentifier }
+
+    var daysLeft: Int {
+        max(0, Calendar.current.dateComponents([.day], from: Date(), to: expiresAt).day ?? 0)
+    }
+
+    var isExpiringSoon: Bool { daysLeft <= 2 }
+}
+
+/// 用户设置
+struct Settings: Codable {
+    var bundleIDOverride: String = ""
+    var anisetteServer: String = "https://ani.sidestore.io"
+    var useLocalVPN: Bool = true
+    var overrideTunnelPeerIP: String = ""
+    var remoteServerIP: String = "10.7.0.1"
+    var deviceProbeTimeout: Int = 8000
+    var keepAliveEnabled: Bool = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleIDOverride = try c.decodeIfPresent(String.self, forKey: .bundleIDOverride) ?? ""
+        anisetteServer = try c.decodeIfPresent(String.self, forKey: .anisetteServer) ?? "https://ani.sidestore.io"
+        useLocalVPN = try c.decodeIfPresent(Bool.self, forKey: .useLocalVPN) ?? true
+        overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
+        remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
+        deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000
+        keepAliveEnabled = try c.decodeIfPresent(Bool.self, forKey: .keepAliveEnabled) ?? false
+    }
+}
+
+/// 安装/刷新流程的步骤
+enum InstallStep: Int, CaseIterable, Identifiable {
+    case unpack, prepare, appID, profile, sign, package, transfer, install
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .unpack: return "解包 IPA"
+        case .prepare: return "连接设备"
+        case .appID: return "准备 App ID"
+        case .profile: return "申请描述文件"
+        case .sign: return "签名"
+        case .package: return "重新打包"
+        case .transfer: return "传输到设备"
+        case .install: return "安装"
+        }
+    }
+}

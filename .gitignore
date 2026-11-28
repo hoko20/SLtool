@@ -1,0 +1,22 @@
+# 构建产物
+build/
+DerivedData/
+*.xcarchive
+*.ipa
+Payload/
+
+# Xcode
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+
+# SwiftPM
+.build/
+.swiftpm/
+
+# 日志与系统文件
+compile.log
+build.log
+.DS_Store
+Thumbs.db
