@@ -23,7 +23,7 @@ final class InstallPipeline: ObservableObject {
         let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
         try copyFile(from: sourceURL, to: cacheURL)
         do {
-            return try await perform(ipaURL: cacheURL, cacheName: cacheName, account: account, pairing: pairing, settings: settings)
+            return try await perform(ipaURL: cacheURL, cacheName: cacheName, account: account, pairing: pairing, settings: settings, previous: nil)
         } catch {
             try? FileManager.default.removeItem(at: cacheURL)
             throw error
@@ -35,7 +35,7 @@ final class InstallPipeline: ObservableObject {
         guard FileManager.default.fileExists(atPath: cacheURL.path) else {
             throw SLToolError.message("找不到缓存的 IPA，请重新选择文件安装")
         }
-        return try await perform(ipaURL: cacheURL, cacheName: app.ipaFile, account: account, pairing: pairing, settings: settings)
+        return try await perform(ipaURL: cacheURL, cacheName: app.ipaFile, account: account, pairing: pairing, settings: settings, previous: app)
     }
 
     // MARK: - 主流程
@@ -44,7 +44,8 @@ final class InstallPipeline: ObservableObject {
                          cacheName: String,
                          account: AccountState,
                          pairing: PairingFile,
-                         settings: Settings) async throws -> InstalledApp {
+                         settings: Settings,
+                         previous: InstalledApp?) async throws -> InstalledApp {
         running = true
         completed = []
         errorText = nil
@@ -72,33 +73,47 @@ final class InstallPipeline: ObservableObject {
             // 2. 设备
             advance(.prepare, "连接设备…")
             let udid = try await DeviceService.shared.connect(pairing: pairing, settings: settings)
-            _ = try await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
 
-            // 3. 证书
+            // 3. 证书（本地有就不联网）
             let certificate = try await CertificateService.shared.ensure(team: account.team, session: account.session)
             let keyStore = try CertificateService.shared.keyStore(from: certificate)
 
-            // 4. App ID + 描述文件（主应用 + 扩展）
+            // 4. 描述文件：能复用本机缓存就完全不联网
             var profiles: [ProvisioningProfile] = []
-            var mainAppID: AppID?
+            var appIDIdentifier = previous?.appIDIdentifier ?? ""
+            var reusedLocalProfile = false
 
-            for target in [bundle] + Array(bundle.appExtensions) {
-                advance(.appID, "准备 \(target.bundleIdentifier)…")
-                let appID = try await ProvisioningService.shared.ensureAppID(bundleID: target.bundleIdentifier,
-                                                                             name: target.name,
-                                                                             team: account.team,
-                                                                             session: account.session)
-                if mainAppID == nil { mainAppID = appID }
+            if bundle.appExtensions.isEmpty,
+               let previous,
+               let cached = Self.reusableProfile(previous, udid: udid, certificateSerial: certificate.serial) {
+                reusedLocalProfile = true
+                profiles = [cached]
+                advance(.appID, "复用已登记的 App ID")
+                advance(.profile, "复用本地描述文件（不联网）")
+                LogStore.shared.info("命中本地描述文件，本次刷新不联网")
+            }
 
-                advance(.profile, "申请描述文件…")
-                let profile = try await ProvisioningService.shared.ensureProfile(appID: appID,
-                                                                                bundleID: target.bundleIdentifier,
-                                                                                certificateSerial: certificate.serial,
-                                                                                certificateID: certificate.portalID,
-                                                                                udid: udid,
-                                                                                team: account.team,
-                                                                                session: account.session)
-                profiles.append(profile)
+            if !reusedLocalProfile {
+                _ = try await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
+
+                for target in [bundle] + Array(bundle.appExtensions) {
+                    advance(.appID, "准备 \(target.bundleIdentifier)…")
+                    let appID = try await ProvisioningService.shared.ensureAppID(bundleID: target.bundleIdentifier,
+                                                                                 name: target.name,
+                                                                                 team: account.team,
+                                                                                 session: account.session)
+                    if appIDIdentifier.isEmpty { appIDIdentifier = appID.identifier }
+
+                    advance(.profile, "申请描述文件…")
+                    let profile = try await ProvisioningService.shared.ensureProfile(appID: appID,
+                                                                                    bundleID: target.bundleIdentifier,
+                                                                                    certificateSerial: certificate.serial,
+                                                                                    certificateID: certificate.portalID,
+                                                                                    udid: udid,
+                                                                                    team: account.team,
+                                                                                    session: account.session)
+                    profiles.append(profile)
+                }
             }
 
             // 5. 签名
@@ -134,7 +149,8 @@ final class InstallPipeline: ObservableObject {
                                 expiresAt: expiry,
                                 ipaFile: cacheName,
                                 profileUUID: profiles.first?.uuid.uuidString ?? "",
-                                appIDIdentifier: mainAppID?.identifier ?? "")
+                                appIDIdentifier: appIDIdentifier,
+                                profileData: profiles.first?.data)
         } catch {
             let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             errorText = text
@@ -144,6 +160,18 @@ final class InstallPipeline: ObservableObject {
     }
 
     // MARK: - 工具
+
+    /// 仅当描述文件仍有效、包含当前设备与证书时才复用
+    private static func reusableProfile(_ app: InstalledApp,
+                                        udid: String,
+                                        certificateSerial: String) -> ProvisioningProfile? {
+        guard let data = app.profileData,
+              let profile = try? ProvisioningProfile(data: data) else { return nil }
+        guard profile.expirationDate > Date().addingTimeInterval(3600) else { return nil }
+        guard profile.deviceIDs.contains(udid) else { return nil }
+        guard profile.certificates.contains(where: { $0.serialNumberHex == certificateSerial }) else { return nil }
+        return profile
+    }
 
     private func advance(_ next: InstallStep, _ text: String) {
         if let step {

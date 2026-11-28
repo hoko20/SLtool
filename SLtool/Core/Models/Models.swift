@@ -40,6 +40,8 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var ipaFile: String
     var profileUUID: String
     var appIDIdentifier: String
+    /// 描述文件本体，用于未过期时纯本地重签（老记录没有这个字段）
+    var profileData: Data?
 
     var id: String { bundleIdentifier }
 
