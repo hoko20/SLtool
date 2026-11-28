@@ -1,7 +1,9 @@
 import Foundation
 import SideSign
+import AnisetteKit
 
-/// Anisette 数据获取：按服务器隔离 ADI、支持指定节点、失败有限次切换。
+/// Anisette 数据获取：按服务器隔离 ADI、支持指定节点、失败有限次切换，
+/// 并支持从服务器同步 clientInfo / userAgent（修复 Apple 侧 503 / 401）。
 final class AnisetteService {
     static let shared = AnisetteService()
 
@@ -18,6 +20,19 @@ final class AnisetteService {
         var ok: Bool
         var message: String
         var milliseconds: Int
+    }
+
+    struct ClientIdentity {
+        var clientInfo: String
+        var userAgent: String
+        var deviceID: String?
+        var localUserID: String?
+        var locale: String?
+        var timeZone: String?
+        var serialNumber: String?
+        var routingInfo: String?
+        var xcodeVersion: String?
+        var raw: [String: String]
     }
 
     /// 自动模式下每次登录最多尝试的节点数，避免连续请求过多服务器
@@ -57,11 +72,12 @@ final class AnisetteService {
 
         let pinned = !settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let attempts = pinned ? addresses : Array(addresses.prefix(autoAttemptLimit))
+        let headers = Self.makeHeaders(settings: settings)
 
         var current = state
         current.servers = addresses
 
-        LogStore.shared.info("Anisette：本次使用 \(attempts.count) 台（共 \(addresses.count) 台）")
+        LogStore.shared.info("Anisette：本次使用 \(attempts.count) 台（共 \(addresses.count) 台）\(headers == nil ? "" : "，已应用客户端信息覆盖")")
 
         var lastError: Error?
         for (index, address) in attempts.enumerated() {
@@ -75,7 +91,7 @@ final class AnisetteService {
                 let result = try await manager.fetchAnisetteData(mode: .remote(server: url),
                                                                  identifier: deviceIdentifier,
                                                                  existingAdiBlob: blob,
-                                                                 headers: nil)
+                                                                 headers: headers)
                 if let newBlob = result.newAdiBlob {
                     current.blobs[address] = newBlob.base64EncodedString()
                 }
@@ -93,7 +109,7 @@ final class AnisetteService {
     }
 
     /// 手动检测单个服务器：只申请 Anisette 数据，不会登录 Apple ID
-    func test(_ server: AnisetteServer) async -> TestOutcome {
+    func test(_ server: AnisetteServer, settings: Settings) async -> TestOutcome {
         if let lastTestAt, Date().timeIntervalSince(lastTestAt) < testCooldown {
             return TestOutcome(ok: false, message: "请等 \(Int(testCooldown)) 秒后再检测", milliseconds: 0)
         }
@@ -107,7 +123,7 @@ final class AnisetteService {
             _ = try await manager.fetchAnisetteData(mode: .remote(server: url),
                                                     identifier: UUID(),
                                                     existingAdiBlob: nil,
-                                                    headers: nil)
+                                                    headers: Self.makeHeaders(settings: settings))
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             return TestOutcome(ok: true, message: "可用 · \(ms) ms", milliseconds: ms)
         } catch {
@@ -122,6 +138,100 @@ final class AnisetteService {
         store.remove(stateKey)
         UserDefaults.standard.removeObject(forKey: "sl.anisette.identifier")
         LogStore.shared.info("Anisette 缓存已清除")
+    }
+
+    /// 清掉某台服务器的 ADI，让下次请求重新签发（同步新的客户端信息后必须做）
+    func clearBlob(for address: String) {
+        var current = state
+        current.blobs.removeValue(forKey: address)
+        if current.lastServer == address { current.lastServer = nil }
+        store.write(current, to: stateKey)
+    }
+
+    // MARK: - 客户端信息同步
+
+    /// GET {server}/v3/client_info
+    func fetchClientIdentity(from address: String) async throws -> ClientIdentity {
+        guard let base = URL(string: address) else {
+            throw SLToolError.message("服务器地址无效")
+        }
+        let url = base.appendingPathComponent("v3").appendingPathComponent("client_info")
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200...299).contains(status) else {
+            throw SLToolError.message("该服务器没有提供客户端信息（HTTP \(status)）")
+        }
+        guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+            throw SLToolError.message("客户端信息格式不正确")
+        }
+
+        func value(_ keys: [String]) -> String? {
+            keys.compactMap { dict[$0] }.first { !$0.isEmpty }
+        }
+
+        guard let clientInfo = value(["client_info", "clientInfo", "X-Mme-Client-Info"]),
+              let userAgent = value(["user_agent", "userAgent", "User-Agent"]) else {
+            throw SLToolError.message("该服务器没有提供 client_info / user_agent")
+        }
+
+        return ClientIdentity(clientInfo: clientInfo,
+                              userAgent: userAgent,
+                              deviceID: value(["custom_device_id", "customDeviceID", "X-Mme-Device-Id"]),
+                              localUserID: value(["custom_local_user_id", "customLocalUserID", "X-Apple-I-MD-LU"]),
+                              locale: value(["custom_locale", "customLocale", "X-Apple-Locale"]),
+                              timeZone: value(["custom_time_zone", "customTimeZone", "X-Apple-I-TimeZone"]),
+                              serialNumber: value(["custom_serial_number", "customSerialNumber", "X-Apple-I-SRL-NO"]),
+                              routingInfo: value(["custom_routing_info", "customRoutingInfo", "X-Apple-I-MD-RINFO"]),
+                              xcodeVersion: value(["custom_xcode_version", "customXcodeVersion", "X-Xcode-Version"]),
+                              raw: dict)
+    }
+
+    static func overridesJSON(_ identity: ClientIdentity) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: identity.raw, options: [.sortedKeys]) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// 从覆盖里取出 User-Agent（用于 SideSign 发往 Apple 的请求）
+    static func userAgentOverride(from settings: Settings) -> String? {
+        let dict = overrideDictionary(settings)
+        return dict["user_agent"] ?? dict["userAgent"] ?? dict["User-Agent"]
+    }
+
+    static func clientInfoPreview(from settings: Settings) -> String? {
+        let dict = overrideDictionary(settings)
+        return dict["client_info"] ?? dict["clientInfo"]
+    }
+
+    private static func overrideDictionary(_ settings: Settings) -> [String: String] {
+        guard let data = settings.anisetteOverrides.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+            return [:]
+        }
+        return dict
+    }
+
+    private static func makeHeaders(settings: Settings) -> AnisetteRequestHeaders? {
+        let dict = overrideDictionary(settings)
+        guard !dict.isEmpty else { return nil }
+
+        func value(_ keys: [String]) -> String? {
+            keys.compactMap { dict[$0] }.first { !$0.isEmpty }
+        }
+
+        var headers = AnisetteRequestHeaders()
+        headers.clientInfo = value(["client_info", "clientInfo"])
+        headers.userAgent = value(["user_agent", "userAgent"])
+        headers.deviceID = value(["custom_device_id", "customDeviceID"])
+        headers.localUserID = value(["custom_local_user_id", "customLocalUserID"])
+        headers.locale = value(["custom_locale", "customLocale"])
+        headers.timeZone = value(["custom_time_zone", "customTimeZone"])
+        headers.serialNumber = value(["custom_serial_number", "customSerialNumber"])
+        headers.routingInfo = value(["custom_routing_info", "customRoutingInfo"])
+        return headers
     }
 
     // MARK: - 地址解析

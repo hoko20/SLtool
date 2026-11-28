@@ -56,6 +56,8 @@ struct Settings: Codable {
     var anisetteServer: String = "https://ani.sidestore.io"
     var anisetteListURL: String = Settings.defaultAnisetteListURL
     var pinnedAnisetteServer: String = ""
+    /// 从服务器 /v3/client_info 同步来的 clientInfo / userAgent 覆盖（JSON）
+    var anisetteOverrides: String = ""
     var xcodeVersion: String = "26.0 (26A242)"
     var useLocalVPN: Bool = true
     var overrideTunnelPeerIP: String = ""
@@ -79,6 +81,7 @@ struct Settings: Codable {
         anisetteServer = try c.decodeIfPresent(String.self, forKey: .anisetteServer) ?? "https://ani.sidestore.io"
         anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? Settings.defaultAnisetteListURL
         pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""
+        anisetteOverrides = try c.decodeIfPresent(String.self, forKey: .anisetteOverrides) ?? ""
         xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"
         useLocalVPN = try c.decodeIfPresent(Bool.self, forKey: .useLocalVPN) ?? true
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""

@@ -12,6 +12,8 @@ struct AnisetteServersView: View {
     @State private var customAddress = ""
     @State private var error: String?
     @State private var listURL = ""
+    @State private var syncing = false
+    @State private var syncNote: String?
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
@@ -51,6 +53,53 @@ struct AnisetteServersView: View {
                 if let last = AnisetteService.shared.lastServer {
                     Text("最近成功：\(last)")
                 }
+            }
+
+            Section {
+                HStack(spacing: 11) {
+                    Image(systemName: hasOverrides ? "checkmark.shield.fill" : "exclamationmark.shield")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(hasOverrides ? SLTheme.success : SLTheme.warning)
+                        .frame(width: 30, height: 30)
+                        .background((hasOverrides ? SLTheme.success : SLTheme.warning).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hasOverrides ? "已同步客户端信息" : "未同步客户端信息")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(AnisetteService.clientInfoPreview(from: model.settings)
+                             ?? "Apple 返回 503 时先点这里同步")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                Button {
+                    Task { await syncClientInfo() }
+                } label: {
+                    HStack {
+                        Label(syncing ? "同步中…" : "从当前节点同步", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        if syncing { ProgressView().scaleEffect(0.8) }
+                    }
+                }
+                .disabled(syncing)
+
+                if hasOverrides {
+                    Button(role: .destructive) {
+                        clearOverrides()
+                    } label: {
+                        Label("清除客户端信息覆盖", systemImage: "trash")
+                            .font(.system(size: 13))
+                    }
+                }
+            } header: {
+                Text("客户端信息")
+            } footer: {
+                Text("Apple 会拒绝过时或被拉黑的 clientInfo / User-Agent，表现为 503 或无法解析的响应。同步会读取当前节点的 /v3/client_info 写入本机，并清空该节点的 ADI，之后需要重新登录。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             Section {
@@ -267,6 +316,46 @@ struct AnisetteServersView: View {
         .presentationDetents([.medium])
     }
 
+    private var hasOverrides: Bool {
+        !model.settings.anisetteOverrides.isEmpty
+    }
+
+    private var syncSourceAddress: String? {
+        let pinned = model.settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespaces)
+        if !pinned.isEmpty { return pinned }
+        if let last = AnisetteService.shared.lastServer { return last }
+        return servers.first?.address
+    }
+
+    private func syncClientInfo() async {
+        guard let address = syncSourceAddress else {
+            error = "先在列表里选一个服务器"
+            return
+        }
+        syncing = true
+        defer { syncing = false }
+        do {
+            let identity = try await AnisetteService.shared.fetchClientIdentity(from: address)
+            model.settings.anisetteOverrides = AnisetteService.overridesJSON(identity)
+            if let version = identity.xcodeVersion, !version.isEmpty {
+                model.settings.xcodeVersion = version
+            }
+            model.saveSettings()
+            AnisetteService.shared.clearBlob(for: address)
+            syncNote = "已同步 \(URL(string: address)?.host ?? address)，请重新登录"
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func clearOverrides() {
+        model.settings.anisetteOverrides = ""
+        model.saveSettings()
+        syncNote = "已清除客户端信息覆盖"
+        error = nil
+    }
+
     private func select(_ address: String) {
         model.settings.pinnedAnisetteServer = address
         model.saveSettings()
@@ -298,7 +387,7 @@ struct AnisetteServersView: View {
 
     private func test(_ server: AnisetteServer) async {
         testing = server.address
-        let outcome = await AnisetteService.shared.test(server)
+        let outcome = await AnisetteService.shared.test(server, settings: model.settings)
         results[server.address] = outcome
         testing = nil
     }

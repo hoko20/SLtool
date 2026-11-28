@@ -5,7 +5,7 @@ import SideSign
 final class AuthService {
     static let shared = AuthService()
 
-    private let portal = DeveloperPortal()
+    private var portal = DeveloperPortal()
 
     func signIn(appleID: String,
                 password: String,
@@ -16,6 +16,7 @@ final class AuthService {
         guard !password.isEmpty else { throw SLToolError.message("请输入密码") }
 
         let anisette = try await AnisetteService.shared.fetch(settings: settings)
+        portal = Self.makePortal(settings: settings)
 
         LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
         do {
@@ -42,6 +43,18 @@ final class AuthService {
         try await portal.fetchAccount(session: session)
     }
 
+    /// 若同步过客户端信息，就用同一套 User-Agent 发往 Apple，保持指纹一致
+    private static func makePortal(settings: Settings) -> DeveloperPortal {
+        guard let userAgent = AnisetteService.userAgentOverride(from: settings) else {
+            return DeveloperPortal()
+        }
+        var headers = SideSignHeaders()
+        headers.grandSlam.userAgent = userAgent
+        headers.appleAuth.userAgent = userAgent
+        headers.developerServices.userAgent = userAgent
+        return DeveloperPortal(customHeaders: headers)
+    }
+
     /// 免费账号优先，其余取第一个
     static func preferredTeam(from teams: [Team]) -> Team? {
         teams.first(where: { $0.type == .free }) ?? teams.first
@@ -52,7 +65,7 @@ final class AuthService {
     static func localize(_ error: Error) -> Error {
         let raw = error.localizedDescription
         if raw.contains("503") || raw.localizedCaseInsensitiveContains("<html") || raw.localizedCaseInsensitiveContains("unparseable") {
-            return SLToolError.message("Apple 认证服务暂时不可用（503）。换一个 Anisette 服务器，或过几分钟再试")
+            return SLToolError.message("Apple 认证服务暂时不可用（503）。到「Anisette 服务器 → 客户端信息」点一次同步，或换节点后等几分钟再试")
         }
         if raw.contains("401") {
             return SLToolError.message("该 Anisette 服务器被 Apple 拒绝（401），换一个节点重试")
