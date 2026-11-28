@@ -10,8 +10,15 @@ struct MyAppsView: View {
     @State private var showSignIn = false
     @State private var confirmDelete: InstalledApp?
 
-    private var ipaType: UTType {
-        UTType(filenameExtension: "ipa") ?? .data
+    /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
+    /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
+    private var ipaTypes: [UTType] {
+        var types: [UTType] = []
+        if let declared = UTType("com.apple.itunes.ipa") {
+            types.append(declared)
+        }
+        types.append(.data)
+        return types
     }
 
     var body: some View {
@@ -47,8 +54,14 @@ struct MyAppsView: View {
                 }
             }
             .refreshable { await model.refreshAll() }
+            .onChange(of: model.pendingImportURL) { _, url in
+                guard let url else { return }
+                pendingURL = url
+                showInstall = true
+                model.pendingImportURL = nil
+            }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [ipaType],
+                          allowedContentTypes: ipaTypes,
                           allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):

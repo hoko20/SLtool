@@ -47,6 +47,10 @@ struct RootView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            model.pendingImportURL = url
+        }
         .onChange(of: model.banner) { _, value in
             guard value != nil else { return }
             Task {

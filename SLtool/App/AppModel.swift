@@ -28,6 +28,8 @@ final class AppModel: ObservableObject {
     @Published var installed: [InstalledApp] = []
     @Published var settings = Settings()
     @Published var banner: String?
+    /// 由「用 SLtool 打开」传进来的 IPA
+    @Published var pendingImportURL: URL?
     @Published var sessionCheck: SessionCheck = .unknown
 
     private let store = Store.shared
