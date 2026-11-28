@@ -54,11 +54,19 @@ struct InstalledApp: Codable, Identifiable, Hashable {
 struct Settings: Codable {
     var bundleIDOverride: String = ""
     var anisetteServer: String = "https://ani.sidestore.io"
+    var anisetteListURL: String = "https://servers.sidestore.io/servers.json"
+    var xcodeVersion: String = "26.0 (26A242)"
     var useLocalVPN: Bool = true
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
     var keepAliveEnabled: Bool = false
+
+    static let fallbackAnisetteServers = [
+        "https://ani.sidestore.io",
+        "https://ani.sidestore.app",
+        "https://new.ani.sidestore.io"
+    ]
 
     init() {}
 
@@ -66,6 +74,8 @@ struct Settings: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bundleIDOverride = try c.decodeIfPresent(String.self, forKey: .bundleIDOverride) ?? ""
         anisetteServer = try c.decodeIfPresent(String.self, forKey: .anisetteServer) ?? "https://ani.sidestore.io"
+        anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? "https://servers.sidestore.io/servers.json"
+        xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"
         useLocalVPN = try c.decodeIfPresent(Bool.self, forKey: .useLocalVPN) ?? true
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"

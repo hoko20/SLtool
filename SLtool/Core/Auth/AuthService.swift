@@ -9,23 +9,27 @@ final class AuthService {
 
     func signIn(appleID: String,
                 password: String,
-                anisetteServer: String,
+                settings: Settings,
                 verification: DeveloperPortal.VerificationHandler?) async throws -> (account: Account, session: Session) {
         let trimmed = appleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SLToolError.message("请输入 Apple ID") }
         guard !password.isEmpty else { throw SLToolError.message("请输入密码") }
 
-        LogStore.shared.info("请求 Anisette 数据…")
-        let anisette = try await AnisetteService.shared.fetch(server: anisetteServer)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings)
 
-        LogStore.shared.info("开始登录 \(trimmed)")
-        let auth = try await portal.authenticate(appleID: trimmed,
-                                                 password: password,
-                                                 anisetteData: anisette,
-                                                 xcodeVersion: "16.0",
-                                                 verificationHandler: verification)
-        LogStore.shared.info("登录成功：\(auth.account.appleID)")
-        return (auth.account, auth.session)
+        LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
+        do {
+            let auth = try await portal.authenticate(appleID: trimmed,
+                                                     password: password,
+                                                     anisetteData: anisette,
+                                                     xcodeVersion: settings.xcodeVersion,
+                                                     verificationHandler: verification)
+            LogStore.shared.info("登录成功：\(auth.account.appleID)")
+            return (auth.account, auth.session)
+        } catch {
+            LogStore.shared.error("登录失败：\(error.localizedDescription)")
+            throw Self.localize(error)
+        }
     }
 
     func teams(for account: Account, session: Session) async throws -> [Team] {
@@ -41,5 +45,71 @@ final class AuthService {
     /// 免费账号优先，其余取第一个
     static func preferredTeam(from teams: [Team]) -> Team? {
         teams.first(where: { $0.type == .free }) ?? teams.first
+    }
+
+    // MARK: - 错误转中文
+
+    static func localize(_ error: Error) -> Error {
+        if let error = error as? DeveloperPortalError {
+            return SLToolError.message(message(for: error))
+        }
+        if let error = error as? AnisetteError {
+            return SLToolError.message(message(for: error))
+        }
+        return SLToolError.message(error.localizedDescription)
+    }
+
+    private static func message(for error: DeveloperPortalError) -> String {
+        switch error {
+        case .incorrectCredentials:
+            return "Apple ID 或密码不正确"
+        case .requiresTwoFactorAuthentication:
+            return "该账号需要双重验证"
+        case .incorrectVerificationCode:
+            return "验证码不正确，请重新输入"
+        case .tooManyAttempts(let cause):
+            return "尝试次数过多：\(cause)"
+        case .tooManyCertificates(let cause):
+            return "证书数量已达上限：\(cause)"
+        case .noTeams:
+            return "该账号没有任何开发团队"
+        case .appSpecificPasswordRequired:
+            return "该账号需要 App 专用密码（在 appleid.apple.com 生成）"
+        case .invalidAnisetteData(let cause):
+            return "Anisette 数据无效：\(cause)"
+        case .authenticationHandshakeFailed(let cause):
+            return "认证握手失败：\(cause)"
+        case .accountRepairRequired(_, let message):
+            return "账号需要修复：\(message)"
+        case .invalid2FAResponse(let cause):
+            return "双重验证响应无效：\(cause ?? "未知原因")"
+        case .userCancelled:
+            return "已取消登录"
+        case .maximumAppIDLimitReached(let cause):
+            return "App ID 数量已达上限：\(cause)"
+        case .bundleIdentifierUnavailable(let cause):
+            return "Bundle ID 已被占用：\(cause)"
+        default:
+            return error.errorDescription ?? "登录失败"
+        }
+    }
+
+    private static func message(for error: AnisetteError) -> String {
+        switch error {
+        case .noServersConfigured:
+            return "没有配置 Anisette 服务器"
+        case .allServersFailed:
+            return "所有 Anisette 服务器都不可用，请检查网络后重试"
+        case .outdatedV1Server(let server, _):
+            return "Anisette 服务器版本过旧：\(server.absoluteString)"
+        case .badServerResponse(let code, let payload):
+            return "Anisette 服务器返回 \(code)：\(payload.prefix(140))"
+        case .serverListFetchFailed(let reason):
+            return "获取 Anisette 服务器列表失败：\(reason)"
+        case .invalidAnisetteData:
+            return "Anisette 数据无效，请在高级设置中清除缓存后重试"
+        default:
+            return error.errorDescription ?? "Anisette 请求失败"
+        }
     }
 }

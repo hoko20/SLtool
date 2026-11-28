@@ -6,7 +6,7 @@ struct SLRow: View {
     let title: String
     var subtitle: String?
     var value: String?
-    var showsChevron: Bool = true
+    var showsChevron: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {

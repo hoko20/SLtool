@@ -3,10 +3,13 @@ import SwiftUI
 struct AdvancedView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var anisette = ""
+    @State private var anisetteList = ""
+    @State private var anisetteServer = ""
+    @State private var xcodeVersion = ""
     @State private var overrideIP = ""
     @State private var useLocalVPN = true
     @State private var saved = false
+    @State private var cleared = false
 
     var body: some View {
         ScrollView {
@@ -15,16 +18,34 @@ struct AdvancedView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Anisette")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("登录时需要 Anisette 数据。默认使用 SideStore 公共服务器，也可换成自建地址。")
+                        Text("登录前需要向 Anisette 服务器申请设备数据。默认从 SideStore 的服务器列表里自动挑选可用节点，失败会自动切换。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                        TextField("https://ani.sidestore.io", text: $anisette)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .font(.system(size: 13, design: .monospaced))
-                            .padding(11)
-                            .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        field(title: "服务器列表地址", text: $anisetteList, placeholder: "https://servers.sidestore.io/servers.json")
+                        field(title: "指定服务器（可选，优先使用）", text: $anisetteServer, placeholder: "https://ani.sidestore.io")
+                        field(title: "Xcode 版本标识", text: $xcodeVersion, placeholder: "26.0 (26A242)")
+
+                        HStack(spacing: 8) {
+                            Text("最近可用：")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text(AnisetteService.shared.lastServer ?? "尚未成功连接")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(SLTheme.accent)
+                                .lineLimit(1)
+                        }
+
+                        Button {
+                            AnisetteService.shared.clearCache()
+                            cleared = true
+                        } label: {
+                            Label(cleared ? "Anisette 缓存已清除" : "清除 Anisette 缓存",
+                                  systemImage: "arrow.counterclockwise")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(SLTheme.danger)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -41,36 +62,26 @@ struct AdvancedView: View {
                         }
                         .tint(SLTheme.accent)
 
-                        Text("iOS 17 及以上需要系统中存在可用的隧道接口。若连接一直失败，请安装 LocalDevVPN 并开启后再试。")
+                        Text("iOS 26 需要设备端存在可用的隧道接口。若连接一直失败，请先打开 LocalDevVPN 之类的隧道应用再试。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
 
                         Divider()
 
-                        Text("覆盖隧道对端 IP")
-                            .font(.system(size: 13, weight: .medium))
-                        TextField("留空自动发现", text: $overrideIP)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.numbersAndPunctuation)
-                            .font(.system(size: 13, design: .monospaced))
-                            .padding(11)
-                            .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        field(title: "覆盖隧道对端 IP", text: $overrideIP, placeholder: "留空自动发现")
                     }
                 }
 
                 SLPrimaryButton(title: saved ? "已保存" : "保存设置", systemImage: "checkmark.circle.fill") {
-                    model.settings.anisetteServer = anisette.trimmingCharacters(in: .whitespaces)
+                    model.settings.anisetteListURL = anisetteList.trimmingCharacters(in: .whitespaces)
+                    model.settings.anisetteServer = anisetteServer.trimmingCharacters(in: .whitespaces)
+                    model.settings.xcodeVersion = xcodeVersion.trimmingCharacters(in: .whitespaces)
                     model.settings.overrideTunnelPeerIP = overrideIP.trimmingCharacters(in: .whitespaces)
                     model.settings.useLocalVPN = useLocalVPN
                     model.saveSettings()
                     DeviceService.shared.reset()
                     saved = true
                 }
-
-                Text("修改连接设置后，设备连接会在下次安装时重新建立。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
             }
             .padding(18)
         }
@@ -78,9 +89,26 @@ struct AdvancedView: View {
         .navigationTitle("连接与高级")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            anisette = model.settings.anisetteServer
+            anisetteList = model.settings.anisetteListURL
+            anisetteServer = model.settings.anisetteServer
+            xcodeVersion = model.settings.xcodeVersion
             overrideIP = model.settings.overrideTunnelPeerIP
             useLocalVPN = model.settings.useLocalVPN
+        }
+    }
+
+    private func field(title: String, text: Binding<String>, placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.system(size: 12, design: .monospaced))
+                .padding(11)
+                .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }

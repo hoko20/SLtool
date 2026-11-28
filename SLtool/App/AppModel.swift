@@ -77,7 +77,7 @@ final class AppModel: ObservableObject {
                 verification: DeveloperPortal.VerificationHandler?) async throws {
         let (account, session) = try await AuthService.shared.signIn(appleID: appleID,
                                                                     password: password,
-                                                                    anisetteServer: settings.anisetteServer,
+                                                                    settings: settings,
                                                                     verification: verification)
         let teams = try await AuthService.shared.teams(for: account, session: session)
         guard let team = AuthService.preferredTeam(from: teams) else {
