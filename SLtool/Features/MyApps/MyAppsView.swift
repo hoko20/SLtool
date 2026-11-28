@@ -5,10 +5,24 @@ struct MyAppsView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var showImporter = false
-    @State private var pendingURL: URL?
-    @State private var showInstall = false
-    @State private var showSignIn = false
     @State private var confirmDelete: InstalledApp?
+
+    /// 同一个 view 上挂两个 .sheet 会互相顶掉，这里用单一入口
+    enum ActiveSheet: Identifiable {
+        case install(URL)
+        case refresh(InstalledApp)
+        case signIn
+
+        var id: String {
+            switch self {
+            case .install(let url): return url.absoluteString
+            case .refresh(let app): return "refresh-" + app.bundleIdentifier
+            case .signIn: return "sign-in"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
 
     /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
     /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
@@ -40,7 +54,7 @@ struct MyAppsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         guard model.signedIn else {
-                            showSignIn = true
+                            activeSheet = .signIn
                             return
                         }
                         showImporter = true
@@ -56,8 +70,7 @@ struct MyAppsView: View {
             .refreshable { await model.refreshAll() }
             .onChange(of: model.pendingImportURL) { _, url in
                 guard let url else { return }
-                pendingURL = url
-                showInstall = true
+                activeSheet = .install(url)
                 model.pendingImportURL = nil
             }
             .fileImporter(isPresented: $showImporter,
@@ -66,18 +79,25 @@ struct MyAppsView: View {
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
-                    pendingURL = url
-                    showInstall = true
+                    activeSheet = .install(url)
                 case .failure(let error):
                     model.banner = error.localizedDescription
                 }
             }
-            .sheet(isPresented: $showInstall, onDismiss: { pendingURL = nil }) {
-                InstallProgressView(source: pendingURL.map { InstallProgressView.Source.file($0) })
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.hidden)
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .install(let url):
+                    InstallProgressView(source: .file(url))
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.hidden)
+                case .refresh(let app):
+                    InstallProgressView(source: .refresh(app))
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.hidden)
+                case .signIn:
+                    SignInView()
+                }
             }
-            .sheet(isPresented: $showSignIn) { SignInView() }
             .confirmationDialog("移除 \(confirmDelete?.name ?? "")？",
                                 isPresented: Binding(get: { confirmDelete != nil },
                                                      set: { if !$0 { confirmDelete = nil } }),
@@ -193,7 +213,7 @@ struct MyAppsView: View {
 
     private var signInPrompt: some View {
         Button {
-            showSignIn = true
+            activeSheet = .signIn
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "key.fill")
@@ -226,7 +246,7 @@ struct MyAppsView: View {
                          title: "还没有应用",
                          message: "点右上角 + 选择 IPA 文件，安装完成后会出现在这里")
             SLPrimaryButton(title: "选择 IPA 文件", systemImage: "doc.badge.plus", enabled: model.signedIn) {
-                if model.signedIn { showImporter = true } else { showSignIn = true }
+                if model.signedIn { showImporter = true } else { activeSheet = .signIn }
             }
         }
         .padding(18)
@@ -262,20 +282,13 @@ struct MyAppsView: View {
 
             ForEach(model.installed) { app in
                 AppCard(app: app,
-                        onRefresh: { Task { await refresh(app) } },
+                        onRefresh: { activeSheet = .refresh(app) },
                         onOpen: { model.openApp(app) },
                         onDelete: { confirmDelete = app })
             }
         }
     }
 
-    private func refresh(_ app: InstalledApp) async {
-        do {
-            try await model.refresh(app: app)
-        } catch {
-            model.banner = error.localizedDescription
-        }
-    }
 }
 
 private struct AppCard: View {

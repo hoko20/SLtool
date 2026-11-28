@@ -42,15 +42,26 @@ final class DeviceService: ObservableObject {
 
     private let config = TunnelConfig()
     private var didStart = false
+    /// 当前连接使用的配对内容，换了配对文件必须重建通道
+    private var activePairing: String?
 
     var isReady: Bool { state == .ready }
 
     func connect(pairing: PairingFile, settings: Settings) async throws -> String {
+        if activePairing != pairing.content {
+            LogStore.shared.info("配对文件已变化，重建设备通道")
+            didStart = false
+            state = .idle
+            self.udid = nil
+            activePairing = pairing.content
+        }
+
         if state == .ready, let udid { return udid }
         state = .connecting
 
         do {
             await bind(settings: settings)
+            Minimuxer.shared.set(MinimuxerParams(deviceProbeTimeout: settings.deviceProbeTimeout))
 
             if !didStart {
                 let peer = settings.overrideTunnelPeerIP.isEmpty
@@ -103,6 +114,7 @@ final class DeviceService: ObservableObject {
         state = .idle
         udid = nil
         didStart = false
+        activePairing = nil
     }
 
     private func waitUntilReady() async throws {

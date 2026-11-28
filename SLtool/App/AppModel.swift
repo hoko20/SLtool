@@ -238,12 +238,18 @@ final class AppModel: ObservableObject {
     }
 
     func delete(app: InstalledApp) async {
+        if !device.isReady {
+            _ = await connectDevice()
+        }
+        guard device.isReady else {
+            banner = "设备未连接，无法卸载；请先连接设备"
+            return
+        }
         do {
-            if device.isReady {
-                try await device.remove(bundleID: app.bundleIdentifier)
-            }
+            try await device.remove(bundleID: app.bundleIdentifier)
         } catch {
-            LogStore.shared.warn("卸载失败：\(error.localizedDescription)")
+            banner = "卸载失败：\(error.localizedDescription)"
+            return
         }
         try? FileManager.default.removeItem(at: AppPaths.ipaCache.appendingPathComponent(app.ipaFile))
         installed.removeAll { $0.bundleIdentifier == app.bundleIdentifier }

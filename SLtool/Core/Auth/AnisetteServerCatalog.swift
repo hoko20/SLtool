@@ -8,6 +8,20 @@ struct AnisetteServer: Codable, Identifiable, Hashable {
 
     var id: String { address }
 
+    init(name: String, address: String, isCustom: Bool = false) {
+        self.name = name
+        self.address = address
+        self.isCustom = isCustom
+    }
+
+    /// 旧缓存没有 isCustom 字段，缺省按系统节点处理
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        address = try container.decodeIfPresent(String.self, forKey: .address) ?? ""
+        isCustom = try container.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
+    }
+
     var host: String {
         URL(string: address)?.host ?? address
     }

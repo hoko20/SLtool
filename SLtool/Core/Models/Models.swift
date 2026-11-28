@@ -54,7 +54,6 @@ struct InstalledApp: Codable, Identifiable, Hashable {
 
 /// 用户设置
 struct Settings: Codable {
-    var bundleIDOverride: String = ""
     var anisetteServer: String = "https://ani.sidestore.io"
     var anisetteListURL: String = Settings.defaultAnisetteListURL
     var pinnedAnisetteServer: String = ""
@@ -65,7 +64,6 @@ struct Settings: Codable {
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
-    var keepAliveEnabled: Bool = false
 
     static let defaultAnisetteListURL = "https://servers.sidestore.io/servers.json"
 
@@ -79,7 +77,6 @@ struct Settings: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        bundleIDOverride = try c.decodeIfPresent(String.self, forKey: .bundleIDOverride) ?? ""
         anisetteServer = try c.decodeIfPresent(String.self, forKey: .anisetteServer) ?? "https://ani.sidestore.io"
         anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? Settings.defaultAnisetteListURL
         pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""
@@ -89,7 +86,6 @@ struct Settings: Codable {
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
         deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000
-        keepAliveEnabled = try c.decodeIfPresent(Bool.self, forKey: .keepAliveEnabled) ?? false
     }
 }
 

@@ -263,6 +263,7 @@ struct AnisetteServersView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { select(server.address) }
+        .deleteDisabled(!server.isCustom)
         .swipeActions(edge: .trailing) {
             if server.isCustom {
                 Button(role: .destructive) {
