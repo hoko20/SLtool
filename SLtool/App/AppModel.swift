@@ -8,10 +8,27 @@ import SideSign
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
+    enum SessionCheck: Equatable {
+        case unknown
+        case checking
+        case valid
+        case invalid(String)
+
+        var text: String {
+            switch self {
+            case .unknown: return "未验证"
+            case .checking: return "验证中…"
+            case .valid: return "有效"
+            case .invalid(let reason): return "校验未通过：\(reason)"
+            }
+        }
+    }
+
     @Published var account: AccountState?
     @Published var installed: [InstalledApp] = []
     @Published var settings = Settings()
     @Published var banner: String?
+    @Published var sessionCheck: SessionCheck = .unknown
 
     private let store = Store.shared
     private let pipeline = InstallPipeline.shared
@@ -30,10 +47,17 @@ final class AppModel: ObservableObject {
     var expiringCount: Int { installed.filter(\.isExpiringSoon).count }
 
     func load() {
+        _ = AppPaths.prepare()
         account = store.read(AccountState.self, from: "account")
         installed = store.read([InstalledApp].self, from: "apps") ?? []
         settings = store.read(Settings.self, from: "settings") ?? Settings()
-        _ = AppPaths.prepare()
+
+        // 重装后本地记录为空时，自动从 Documents 里的授权文件恢复登录态
+        if account == nil, let restored = AccountArchiveStore.loadFromDocuments() {
+            account = restored.state
+            store.write(restored.state, to: "account")
+            LogStore.shared.info("已从授权文件恢复登录：\(restored.appleID)")
+        }
     }
 
     func saveSettings() {
@@ -61,7 +85,86 @@ final class AppModel: ObservableObject {
         }
         self.account = AccountState(account: account, session: session, team: team, teams: teams)
         persist()
+        sessionCheck = .valid
+        syncArchive()
         LogStore.shared.info("当前团队：\(team.name)")
+    }
+
+    // MARK: - 账号授权文件
+
+    var archive: AccountArchive? {
+        account.map { AccountArchive(state: $0) }
+    }
+
+    /// 把当前登录态写成 Documents 下的授权文件，重装后可再导入
+    func syncArchive() {
+        guard let archive else { return }
+        if AccountArchiveStore.saveToDocuments(archive) {
+            LogStore.shared.info("账号授权文件已更新")
+        }
+    }
+
+    /// 供界面展示的 JSON；masked = true 时隐藏令牌
+    func archiveJSON(masked: Bool) -> String {
+        guard let archive, let data = try? AccountArchiveStore.encode(archive) else { return "{}" }
+        var text = String(data: data, encoding: .utf8) ?? ""
+        guard masked else { return text }
+        for secret in archive.secrets where !secret.isEmpty {
+            text = text.replacingOccurrences(of: secret, with: AccountArchiveStore.mask(secret))
+        }
+        return text
+    }
+
+    /// 导出用文件地址（会先写一遍最新内容）
+    func archiveFileURL() -> URL? {
+        syncArchive()
+        return AccountArchiveStore.existsInDocuments ? AccountArchiveStore.documentsURL : nil
+    }
+
+    func restoreArchive(from url: URL) async throws {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            throw SLToolError.message("无法读取该文件")
+        }
+        try await restoreArchive(from: data)
+    }
+
+    func restoreArchive(from data: Data) async throws {
+        let archive = try AccountArchiveStore.decode(data)
+        account = archive.state
+        sessionCheck = .unknown
+        persist()
+        syncArchive()
+        LogStore.shared.info("已导入账号授权：\(archive.appleID)")
+        await verifySession()
+    }
+
+    /// 用云端账号信息校验令牌是否还有效
+    func verifySession() async {
+        guard let current = account else {
+            sessionCheck = .invalid("未登录")
+            return
+        }
+        sessionCheck = .checking
+        do {
+            let account = try await AuthService.shared.refreshAccount(session: current.session)
+            var updated = current
+            updated.account = account
+            self.account = updated
+            persist()
+            syncArchive()
+            sessionCheck = .valid
+            LogStore.shared.info("账号授权校验通过")
+        } catch {
+            sessionCheck = .invalid(error.localizedDescription)
+            LogStore.shared.warn("账号授权校验失败：\(error.localizedDescription)")
+        }
+    }
+
+    func deleteArchiveFile() {
+        AccountArchiveStore.removeFromDocuments()
+        banner = "授权文件已删除"
     }
 
     func switchTeam(_ team: Team) {
@@ -69,6 +172,7 @@ final class AppModel: ObservableObject {
         current.team = team
         account = current
         persist()
+        syncArchive()
     }
 
     func signOut() {

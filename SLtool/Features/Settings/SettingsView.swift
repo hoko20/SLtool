@@ -60,6 +60,17 @@ struct SettingsView: View {
 
                         Divider().padding(.leading, 42)
 
+                        NavigationLink {
+                            AccountCredentialsView()
+                        } label: {
+                            SLRow(icon: "key.horizontal.fill",
+                                  title: "账号授权文件",
+                                  subtitle: "重装后免登录，可浏览 / 导出 / 导入")
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().padding(.leading, 42)
+
                         Button {
                             confirmSignOut = true
                         } label: {
