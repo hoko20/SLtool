@@ -64,6 +64,10 @@ final class DeviceService: ObservableObject {
             Minimuxer.shared.set(MinimuxerParams(deviceProbeTimeout: settings.deviceProbeTimeout))
 
             if !didStart {
+                // 之前可能已启动过（换配对 / 退出登录后再连），先彻底停掉再重建
+                try? await Minimuxer.shared.core.stop()
+                try? await Minimuxer.shared.emproxy.stop()
+
                 let peer = settings.overrideTunnelPeerIP.isEmpty
                     ? (config.tunnelPeerIp ?? "")
                     : settings.overrideTunnelPeerIP
