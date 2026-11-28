@@ -1,14 +1,23 @@
 import Foundation
 import SideSign
 
-/// Anisette 数据获取：服务器列表 + 失败切换 + ADI 持久化（与 SideStore 的做法一致）。
+/// Anisette 数据获取：按服务器隔离 ADI、支持指定节点、失败逐台切换。
 final class AnisetteService {
     static let shared = AnisetteService()
 
     struct State: Codable {
+        /// 旧版全局 ADI，仅用于兼容旧文件，不再复用（跨服务器复用会导致 Apple 侧拒绝）
         var adiBlob: String? = nil
+        /// 每个服务器独立的 ADI
+        var blobs: [String: String] = [:]
         var lastServer: String? = nil
         var servers: [String] = []
+    }
+
+    struct TestOutcome {
+        var ok: Bool
+        var message: String
+        var milliseconds: Int
     }
 
     private let manager = AnisetteDataManager.shared
@@ -21,7 +30,6 @@ final class AnisetteService {
     }
 
     var lastServer: String? { state.lastServer }
-    var knownServers: [String] { state.servers }
 
     private var deviceIdentifier: UUID {
         if let value = UserDefaults.standard.string(forKey: "sl.anisette.identifier"),
@@ -33,46 +41,59 @@ final class AnisetteService {
         return uuid
     }
 
+    // MARK: - 获取数据
+
     func fetch(settings: Settings) async throws -> AnisetteData {
-        let servers = await resolveServers(settings: settings)
-        let urls = servers.compactMap { URL(string: $0) }
-        guard !urls.isEmpty else { throw SLToolError.message("没有可用的 Anisette 服务器") }
+        let addresses = await resolveAddresses(settings: settings)
+        guard !addresses.isEmpty else { throw SLToolError.message("没有可用的 Anisette 服务器") }
 
         var current = state
-        current.servers = servers
-        store.write(current, to: stateKey)
+        current.servers = addresses
 
-        let blob = current.adiBlob.flatMap { Data(base64Encoded: $0) }
-        let start = urls.firstIndex { $0.absoluteString == current.lastServer } ?? 0
+        var lastError: Error?
+        for address in addresses {
+            guard let url = URL(string: address) else { continue }
+            let blob = current.blobs[address].flatMap { Data(base64Encoded: $0) }
 
-        LogStore.shared.info("Anisette：\(urls.count) 台服务器，从 \(urls[start].host ?? "?") 开始")
+            do {
+                let result = try await manager.fetchAnisetteData(mode: .remote(server: url),
+                                                                 identifier: deviceIdentifier,
+                                                                 existingAdiBlob: blob,
+                                                                 headers: nil)
+                if let newBlob = result.newAdiBlob {
+                    current.blobs[address] = newBlob.base64EncodedString()
+                }
+                current.lastServer = address
+                store.write(current, to: stateKey)
+                LogStore.shared.info("Anisette 获取成功：\(url.host ?? address)")
+                return result.data
+            } catch {
+                lastError = error
+                LogStore.shared.warn("Anisette 失败 \(url.host ?? address)：\(AuthService.localize(error).localizedDescription)")
+            }
+        }
 
-        let used = URLBox()
+        throw AuthService.localize(lastError ?? SLToolError.message("所有 Anisette 服务器都失败"))
+    }
+
+    /// 测试单个服务器，不写入正式缓存
+    func test(_ server: AnisetteServer) async -> TestOutcome {
+        guard let url = URL(string: server.address) else {
+            return TestOutcome(ok: false, message: "地址无效", milliseconds: 0)
+        }
+        let started = Date()
         do {
-            let result = try await manager.fetchAnisetteDataWithFailover(
-                servers: urls,
-                startIndex: start,
-                identifier: deviceIdentifier,
-                existingAdiBlob: blob,
-                headers: nil,
-                onError: { error in
-                    LogStore.shared.warn("Anisette 服务器失败：\(error.localizedDescription)")
-                    return false
-                },
-                onSuccess: { url in used.value = url }
-            )
-
-            var next = state
-            next.servers = servers
-            if let url = used.value { next.lastServer = url.absoluteString }
-            if let newBlob = result.newAdiBlob { next.adiBlob = newBlob.base64EncodedString() }
-            store.write(next, to: stateKey)
-
-            LogStore.shared.info("Anisette 获取成功：\(next.lastServer ?? "?")")
-            return result.data
+            _ = try await manager.fetchAnisetteData(mode: .remote(server: url),
+                                                    identifier: UUID(),
+                                                    existingAdiBlob: nil,
+                                                    headers: nil)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            return TestOutcome(ok: true, message: "可用 · \(ms) ms", milliseconds: ms)
         } catch {
-            LogStore.shared.error("Anisette 全部失败：\(error.localizedDescription)")
-            throw AuthService.localize(error)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            return TestOutcome(ok: false,
+                               message: AuthService.localize(error).localizedDescription,
+                               milliseconds: ms)
         }
     }
 
@@ -82,21 +103,20 @@ final class AnisetteService {
         LogStore.shared.info("Anisette 缓存已清除")
     }
 
-    // MARK: - 服务器列表
+    // MARK: - 地址解析
 
-    private func resolveServers(settings: Settings) async -> [String] {
-        var list: [String] = []
-
-        if let url = URL(string: settings.anisetteListURL), !settings.anisetteListURL.isEmpty {
-            do {
-                let data = try await manager.fetchServerList(from: url)
-                list = data.servers.filter { !$0.isHidden }.map(\.address)
-                LogStore.shared.info("服务器列表已更新：\(list.count) 台")
-            } catch {
-                LogStore.shared.warn("获取服务器列表失败：\(error.localizedDescription)")
-            }
+    private func resolveAddresses(settings: Settings) async -> [String] {
+        let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pinned.isEmpty {
+            return [pinned]
         }
 
+        var catalog = AnisetteServerCatalog.shared.servers
+        if catalog.isEmpty {
+            catalog = await AnisetteServerCatalog.shared.refresh(settings: settings)
+        }
+
+        var list = catalog.map(\.address)
         if list.isEmpty { list = state.servers }
         if list.isEmpty { list = Settings.fallbackAnisetteServers }
 
@@ -106,23 +126,13 @@ final class AnisetteService {
             list.insert(manual, at: 0)
         }
 
+        // 上次成功的节点优先，减少等待
+        if let last = state.lastServer, list.contains(last) {
+            list.removeAll { $0 == last }
+            list.insert(last, at: 0)
+        }
+
         var seen = Set<String>()
         return list.filter { !$0.isEmpty && seen.insert($0).inserted }
-    }
-}
-
-private final class URLBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: URL?
-
-    var value: URL? {
-        get {
-            lock.lock(); defer { lock.unlock() }
-            return storage
-        }
-        set {
-            lock.lock(); defer { lock.unlock() }
-            storage = newValue
-        }
     }
 }

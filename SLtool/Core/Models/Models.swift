@@ -55,6 +55,7 @@ struct Settings: Codable {
     var bundleIDOverride: String = ""
     var anisetteServer: String = "https://ani.sidestore.io"
     var anisetteListURL: String = "https://servers.sidestore.io/servers.json"
+    var pinnedAnisetteServer: String = ""
     var xcodeVersion: String = "26.0 (26A242)"
     var useLocalVPN: Bool = true
     var overrideTunnelPeerIP: String = ""
@@ -75,6 +76,7 @@ struct Settings: Codable {
         bundleIDOverride = try c.decodeIfPresent(String.self, forKey: .bundleIDOverride) ?? ""
         anisetteServer = try c.decodeIfPresent(String.self, forKey: .anisetteServer) ?? "https://ani.sidestore.io"
         anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? "https://servers.sidestore.io/servers.json"
+        pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""
         xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"
         useLocalVPN = try c.decodeIfPresent(Bool.self, forKey: .useLocalVPN) ?? true
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""

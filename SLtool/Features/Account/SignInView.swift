@@ -6,7 +6,6 @@ final class SignInViewModel: ObservableObject {
     @Published var appleID = ""
     @Published var password = ""
     @Published var loading = false
-    @Published var error: String?
     @Published var twoFactor: TwoFactorRequest?
     @Published var code = ""
 
@@ -42,14 +41,22 @@ final class SignInViewModel: ObservableObject {
 }
 
 struct SignInView: View {
+    enum Outcome: Equatable {
+        case success(String)
+        case failure(String)
+    }
+
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var vm = SignInViewModel()
 
+    @State private var outcome: Outcome?
+    @State private var startedAt: Date?
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     intro
 
                     if vm.twoFactor == nil {
@@ -58,16 +65,22 @@ struct SignInView: View {
                         twoFactorForm
                     }
 
-                    if let error = vm.error {
-                        Text(error)
-                            .font(.system(size: 12))
-                            .foregroundStyle(SLTheme.danger)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(SLTheme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if let outcome {
+                        outcomeCard(outcome)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+
+                    if vm.loading, let startedAt {
+                        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                            let seconds = Int(context.date.timeIntervalSince(startedAt))
+                            Text("已等待 \(seconds) 秒，正在与 Apple 通信…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .padding(20)
+                .animation(.easeInOut(duration: 0.22), value: outcome)
             }
             .background(SLTheme.background)
             .navigationTitle("登录 Apple ID")
@@ -75,6 +88,7 @@ struct SignInView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("关闭") { dismiss() }
+                        .disabled(vm.loading)
                 }
             }
         }
@@ -94,14 +108,37 @@ struct SignInView: View {
         VStack(spacing: 12) {
             field(title: "Apple ID", text: $vm.appleID, isSecure: false)
             field(title: "密码", text: $vm.password, isSecure: true)
-
-            SLPrimaryButton(title: vm.loading ? "登录中…" : "登录",
-                            systemImage: vm.loading ? nil : "arrow.right.circle.fill",
-                            enabled: !vm.loading) {
-                Task { await signIn() }
-            }
-            .padding(.top, 4)
+            signInButton
         }
+    }
+
+    private var signInButton: some View {
+        Button {
+            Task { await signIn() }
+        } label: {
+            HStack(spacing: 9) {
+                if vm.loading {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .scaleEffect(0.85)
+                    Text(vm.twoFactor == nil ? "正在登录…" : "等待验证结果…")
+                } else {
+                    Image(systemName: "arrow.right.circle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("登录")
+                }
+            }
+            .font(.system(size: 16, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .foregroundStyle(.white)
+            .background(vm.loading ? SLTheme.accent.opacity(0.65) : SLTheme.accent,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.loading)
+        .animation(.easeInOut(duration: 0.2), value: vm.loading)
     }
 
     private func field(title: String, text: Binding<String>, isSecure: Bool) -> some View {
@@ -122,13 +159,19 @@ struct SignInView: View {
             .font(.system(size: 15))
             .padding(12)
             .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .disabled(vm.loading)
         }
     }
 
     private var twoFactorForm: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("双重验证")
-                .font(.system(size: 17, weight: .semibold))
+            HStack(spacing: 8) {
+                Text("双重验证")
+                    .font(.system(size: 17, weight: .semibold))
+                if vm.loading {
+                    ProgressView().scaleEffect(0.7)
+                }
+            }
             Text(hint)
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
@@ -161,11 +204,10 @@ struct SignInView: View {
                 Spacer()
             }
             .font(.system(size: 13, weight: .medium))
-            .padding(.top, 4)
+            .padding(.top, 2)
 
             Button("取消登录", role: .destructive) {
                 vm.respond(.cancel)
-                vm.error = "已取消双重验证"
             }
             .font(.system(size: 13))
         }
@@ -180,19 +222,75 @@ struct SignInView: View {
         }
     }
 
+    @ViewBuilder
+    private func outcomeCard(_ outcome: Outcome) -> some View {
+        switch outcome {
+        case .success(let message):
+            resultCard(icon: "checkmark.seal.fill",
+                       title: "登录成功",
+                       message: message,
+                       color: SLTheme.success)
+        case .failure(let message):
+            resultCard(icon: "xmark.octagon.fill",
+                       title: "登录失败",
+                       message: message,
+                       color: SLTheme.danger)
+        }
+    }
+
+    private func resultCard(icon: String, title: String, message: String, color: Color) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(color)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(color)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(color.opacity(0.25), lineWidth: 1)
+        )
+    }
+
     private func signIn() async {
         guard !vm.loading else { return }
         vm.loading = true
-        vm.error = nil
-        defer { vm.loading = false }
+        startedAt = Date()
+        outcome = nil
+        defer {
+            vm.loading = false
+            startedAt = nil
+        }
 
         do {
             try await model.signIn(appleID: vm.appleID,
                                    password: vm.password,
                                    verification: vm.verification)
-            dismiss()
+            let account = model.account?.account.appleID ?? vm.appleID
+            let team = model.account?.team.name ?? ""
+            withAnimation {
+                outcome = .success("\(account) · \(team)")
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                dismiss()
+            }
         } catch {
-            vm.error = error.localizedDescription
+            withAnimation {
+                outcome = .failure(error.localizedDescription)
+            }
         }
     }
 }

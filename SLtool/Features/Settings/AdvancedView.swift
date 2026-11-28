@@ -4,7 +4,6 @@ struct AdvancedView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var anisetteList = ""
-    @State private var anisetteServer = ""
     @State private var xcodeVersion = ""
     @State private var overrideIP = ""
     @State private var useLocalVPN = true
@@ -23,7 +22,16 @@ struct AdvancedView: View {
                             .foregroundStyle(.secondary)
 
                         field(title: "服务器列表地址", text: $anisetteList, placeholder: "https://servers.sidestore.io/servers.json")
-                        field(title: "指定服务器（可选，优先使用）", text: $anisetteServer, placeholder: "https://ani.sidestore.io")
+
+                        NavigationLink {
+                            AnisetteServersView()
+                        } label: {
+                            SLRow(icon: "server.rack",
+                                  title: "Anisette 服务器",
+                                  subtitle: "从列表中选择或测试节点",
+                                  value: model.settings.pinnedAnisetteServer.isEmpty ? "自动" : "已固定")
+                        }
+
                         field(title: "Xcode 版本标识", text: $xcodeVersion, placeholder: "26.0 (26A242)")
 
                         HStack(spacing: 8) {
@@ -74,7 +82,6 @@ struct AdvancedView: View {
 
                 SLPrimaryButton(title: saved ? "已保存" : "保存设置", systemImage: "checkmark.circle.fill") {
                     model.settings.anisetteListURL = anisetteList.trimmingCharacters(in: .whitespaces)
-                    model.settings.anisetteServer = anisetteServer.trimmingCharacters(in: .whitespaces)
                     model.settings.xcodeVersion = xcodeVersion.trimmingCharacters(in: .whitespaces)
                     model.settings.overrideTunnelPeerIP = overrideIP.trimmingCharacters(in: .whitespaces)
                     model.settings.useLocalVPN = useLocalVPN
@@ -90,7 +97,6 @@ struct AdvancedView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             anisetteList = model.settings.anisetteListURL
-            anisetteServer = model.settings.anisetteServer
             xcodeVersion = model.settings.xcodeVersion
             overrideIP = model.settings.overrideTunnelPeerIP
             useLocalVPN = model.settings.useLocalVPN

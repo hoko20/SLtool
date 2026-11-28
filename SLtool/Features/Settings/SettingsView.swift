@@ -145,13 +145,31 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                AnisetteServersView()
+            } label: {
+                SLRow(icon: "server.rack",
+                      title: "Anisette 服务器",
+                      subtitle: anisetteText)
+            }
+
+            NavigationLink {
                 AdvancedView()
             } label: {
                 SLRow(icon: "gearshape.2.fill",
                       title: "连接与高级",
-                      subtitle: "Anisette、隧道模式、Xcode 版本")
+                      subtitle: "隧道模式、服务器列表、Xcode 版本")
             }
         }
+    }
+
+    private var anisetteText: String {
+        if model.settings.pinnedAnisetteServer.isEmpty {
+            if let last = AnisetteService.shared.lastServer, let host = URL(string: last)?.host {
+                return "自动选择 · 最近 \(host)"
+            }
+            return "自动选择"
+        }
+        return "已固定 · \(URL(string: model.settings.pinnedAnisetteServer)?.host ?? model.settings.pinnedAnisetteServer)"
     }
 
     private var toolsSection: some View {

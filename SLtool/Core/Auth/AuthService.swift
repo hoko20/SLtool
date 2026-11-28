@@ -50,6 +50,13 @@ final class AuthService {
     // MARK: - 错误转中文
 
     static func localize(_ error: Error) -> Error {
+        let raw = error.localizedDescription
+        if raw.contains("503") || raw.localizedCaseInsensitiveContains("<html") || raw.localizedCaseInsensitiveContains("unparseable") {
+            return SLToolError.message("Apple 认证服务暂时不可用（503）。换一个 Anisette 服务器，或过几分钟再试")
+        }
+        if raw.contains("401") {
+            return SLToolError.message("该 Anisette 服务器被 Apple 拒绝（401），换一个节点重试")
+        }
         if let error = error as? DeveloperPortalError {
             return SLToolError.message(message(for: error))
         }

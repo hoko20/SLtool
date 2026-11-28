@@ -1,0 +1,256 @@
+import SwiftUI
+
+struct AnisetteServersView: View {
+    @EnvironmentObject private var model: AppModel
+
+    @State private var servers: [AnisetteServer] = []
+    @State private var testing: String?
+    @State private var results: [String: AnisetteService.TestOutcome] = [:]
+    @State private var refreshing = false
+    @State private var showAdd = false
+    @State private var customName = ""
+    @State private var customAddress = ""
+    @State private var error: String?
+
+    private var pinned: String { model.settings.pinnedAnisetteServer }
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    select("")
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(SLTheme.accent)
+                            .frame(width: 30, height: 30)
+                            .background(SLTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动选择")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Text("按顺序尝试，失败自动切换")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if pinned.isEmpty {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(SLTheme.accent)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            } footer: {
+                if let last = AnisetteService.shared.lastServer {
+                    Text("最近成功：\(last)")
+                }
+            }
+
+            Section {
+                if servers.isEmpty {
+                    Text(refreshing ? "正在加载服务器列表…" : "列表为空，点右上角刷新")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach(servers) { server in
+                    row(server)
+                }
+                .onDelete(perform: delete)
+            } header: {
+                HStack {
+                    Text("服务器")
+                    Spacer()
+                    Text("\(servers.count) 台")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("点一行即固定使用该节点；「测试」只做一次探测，不改变选择。固定节点失败时不会自动切换。")
+            }
+
+            if let error {
+                Section {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(SLTheme.danger)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(SLTheme.background)
+        .navigationTitle("Anisette 服务器")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await refreshList() }
+                } label: {
+                    if refreshing {
+                        ProgressView().scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(refreshing)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showAdd = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .sheet(isPresented: $showAdd) { addSheet }
+        .task {
+            servers = AnisetteServerCatalog.shared.servers
+            if servers.isEmpty { await refreshList() }
+        }
+    }
+
+    private func row(_ server: AnisetteServer) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(server.name)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.primary)
+                    if server.isCustom {
+                        Text("自定义")
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .foregroundStyle(SLTheme.accent)
+                            .background(SLTheme.accent.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text(server.address)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                if let result = results[server.address] {
+                    Text(result.message)
+                        .font(.system(size: 10))
+                        .foregroundStyle(result.ok ? SLTheme.success : SLTheme.danger)
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if testing == server.address {
+                ProgressView().scaleEffect(0.8)
+            } else {
+                Button {
+                    Task { await test(server) }
+                } label: {
+                    Text("测试")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(SLTheme.accent.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if pinned == server.address {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(SLTheme.accent)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { select(server.address) }
+        .swipeActions(edge: .trailing) {
+            if server.isCustom {
+                Button(role: .destructive) {
+                    AnisetteServerCatalog.shared.remove(server)
+                    servers = AnisetteServerCatalog.shared.servers
+                    if pinned == server.address { select("") }
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private var addSheet: some View {
+        NavigationStack {
+            Form {
+                Section("自定义服务器") {
+                    TextField("名称（可空）", text: $customName)
+                    TextField("https://ani.example.com", text: $customAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+                if let error {
+                    Text(error).font(.system(size: 12)).foregroundStyle(SLTheme.danger)
+                }
+            }
+            .navigationTitle("添加服务器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showAdd = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("添加") {
+                        do {
+                            try AnisetteServerCatalog.shared.addCustom(name: customName, address: customAddress)
+                            servers = AnisetteServerCatalog.shared.servers
+                            customName = ""
+                            customAddress = ""
+                            error = nil
+                            showAdd = false
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    }
+                    .disabled(customAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func select(_ address: String) {
+        model.settings.pinnedAnisetteServer = address
+        model.saveSettings()
+        AnisetteService.shared.clearCache()
+        error = nil
+    }
+
+    private func refreshList() async {
+        refreshing = true
+        defer { refreshing = false }
+        servers = await AnisetteServerCatalog.shared.refresh(settings: model.settings)
+        if servers.isEmpty {
+            error = "没有取到服务器列表，检查网络或列表地址"
+        } else {
+            error = nil
+        }
+    }
+
+    private func test(_ server: AnisetteServer) async {
+        testing = server.address
+        let outcome = await AnisetteService.shared.test(server)
+        results[server.address] = outcome
+        testing = nil
+    }
+
+    private func delete(_ offsets: IndexSet) {
+        for index in offsets {
+            let server = servers[index]
+            guard server.isCustom else { continue }
+            AnisetteServerCatalog.shared.remove(server)
+            if pinned == server.address { select("") }
+        }
+        servers = AnisetteServerCatalog.shared.servers
+    }
+}

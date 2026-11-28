@@ -4,44 +4,75 @@ struct LogsView: View {
     @ObservedObject private var logs = LogStore.shared
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
-                if logs.entries.isEmpty {
-                    SLCard {
-                        SLEmptyState(icon: "text.alignleft", title: "暂无日志", message: "登录、安装、刷新时会产生记录")
-                    }
-                } else {
+        List {
+            if logs.entries.isEmpty {
+                Section {
+                    SLEmptyState(icon: "text.alignleft",
+                                 title: "暂无日志",
+                                 message: "登录、安装、刷新时会产生记录")
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                }
+            } else {
+                Section {
                     ForEach(logs.entries) { entry in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(entry.level.label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(color(for: entry.level))
-                                Text(Self.time(entry.date))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                        row(entry)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    logs.remove(ids: [entry.id])
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
-                            Text(entry.text)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.primary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .onDelete { offsets in
+                        let ids = Set(offsets.map { logs.entries[$0].id })
+                        logs.remove(ids: ids)
+                    }
+                } header: {
+                    HStack {
+                        Text("最近 \(logs.entries.count) 条")
+                        Spacer()
+                        Text("左滑删除")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .padding(18)
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
         .background(SLTheme.background)
         .navigationTitle("运行日志")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("清空") { logs.clear() }
                     .disabled(logs.entries.isEmpty)
             }
         }
+    }
+
+    private func row(_ entry: LogEntry) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(entry.level.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(color(for: entry.level))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(color(for: entry.level).opacity(0.12), in: Capsule())
+                Text(Self.time(entry.date))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            Text(entry.text)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
     }
 
     private func color(for level: LogLevel) -> Color {

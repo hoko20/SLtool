@@ -47,6 +47,14 @@ final class LogStore: ObservableObject {
         }
     }
 
+    func remove(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        DispatchQueue.main.async {
+            self.entries.removeAll { ids.contains($0.id) }
+            self.persist()
+        }
+    }
+
     private func append(_ level: LogLevel, _ text: String) {
         let entry = LogEntry(level: level, text: text)
         DispatchQueue.main.async {
