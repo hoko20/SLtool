@@ -11,6 +11,7 @@ struct AnisetteServersView: View {
     @State private var customName = ""
     @State private var customAddress = ""
     @State private var error: String?
+    @State private var listURL = ""
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
@@ -75,6 +76,45 @@ struct AnisetteServersView: View {
                 Text("点一行即固定使用该节点。「检测」只向该节点申请一次 Anisette 数据，不会登录 Apple ID，也不消耗验证码次数；连续点击会被限速。固定节点后登录只用这一台，失败不会自动切换。")
             }
 
+            Section {
+                TextField("https://servers.sidestore.io/servers.json", text: $listURL)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .onSubmit { Task { await applyListURL() } }
+
+                HStack {
+                    Button {
+                        Task { await applyListURL() }
+                    } label: {
+                        Text("保存并刷新")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(listURL.trimmingCharacters(in: .whitespaces).isEmpty || refreshing)
+
+                    Spacer()
+
+                    if listURL != Settings.defaultAnisetteListURL {
+                        Button {
+                            listURL = Settings.defaultAnisetteListURL
+                            Task { await applyListURL() }
+                        } label: {
+                            Text("恢复默认")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("列表来源")
+            } footer: {
+                Text("Anisette 服务器的 JSON 列表地址。改完点「保存并刷新」即可重新拉取节点。")
+            }
+
             if let error {
                 Section {
                     Text(error)
@@ -111,6 +151,7 @@ struct AnisetteServersView: View {
         }
         .sheet(isPresented: $showAdd) { addSheet }
         .task {
+            listURL = model.settings.anisetteListURL
             servers = AnisetteServerCatalog.shared.servers
             if servers.isEmpty { await refreshList() }
         }
@@ -230,12 +271,18 @@ struct AnisetteServersView: View {
         model.settings.pinnedAnisetteServer = address
         model.saveSettings()
         error = nil
+    }
 
-        if address.isEmpty {
-            model.banner = "已切换为自动选择"
-        } else if let server = AnisetteServerCatalog.shared.server(for: address) {
-            model.banner = "已固定 \(server.name)，返回登录页重试"
+    private func applyListURL() async {
+        let trimmed = listURL.trimmingCharacters(in: .whitespaces)
+        guard let url = URL(string: trimmed), url.host != nil else {
+            error = "列表地址无效，需要以 http(s):// 开头"
+            return
         }
+        model.settings.anisetteListURL = trimmed
+        model.saveSettings()
+        error = nil
+        await refreshList()
     }
 
     private func refreshList() async {

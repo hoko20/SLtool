@@ -3,7 +3,6 @@ import SwiftUI
 struct AdvancedView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var anisetteList = ""
     @State private var xcodeVersion = ""
     @State private var overrideIP = ""
     @State private var useLocalVPN = true
@@ -21,14 +20,12 @@ struct AdvancedView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
 
-                        field(title: "服务器列表地址", text: $anisetteList, placeholder: "https://servers.sidestore.io/servers.json")
-
                         NavigationLink {
                             AnisetteServersView()
                         } label: {
                             SLRow(icon: "server.rack",
                                   title: "Anisette 服务器",
-                                  subtitle: "从列表中选择或测试节点",
+                                  subtitle: "列表地址、节点选择与检测",
                                   value: model.settings.pinnedAnisetteServer.isEmpty ? "自动" : "已固定")
                         }
 
@@ -81,7 +78,6 @@ struct AdvancedView: View {
                 }
 
                 SLPrimaryButton(title: saved ? "已保存" : "保存设置", systemImage: "checkmark.circle.fill") {
-                    model.settings.anisetteListURL = anisetteList.trimmingCharacters(in: .whitespaces)
                     model.settings.xcodeVersion = xcodeVersion.trimmingCharacters(in: .whitespaces)
                     model.settings.overrideTunnelPeerIP = overrideIP.trimmingCharacters(in: .whitespaces)
                     model.settings.useLocalVPN = useLocalVPN
@@ -96,7 +92,6 @@ struct AdvancedView: View {
         .navigationTitle("连接与高级")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            anisetteList = model.settings.anisetteListURL
             xcodeVersion = model.settings.xcodeVersion
             overrideIP = model.settings.overrideTunnelPeerIP
             useLocalVPN = model.settings.useLocalVPN
