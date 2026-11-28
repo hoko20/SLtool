@@ -17,6 +17,10 @@ struct AnisetteServersView: View {
     var body: some View {
         List {
             Section {
+                Text("建议：先固定一个节点，再回登录页点登录。若失败就换下一个，避免反复自动切换。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
                 Button {
                     select("")
                 } label: {
@@ -68,7 +72,7 @@ struct AnisetteServersView: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("点一行即固定使用该节点；「测试」只做一次探测，不改变选择。固定节点失败时不会自动切换。")
+                Text("点一行即固定使用该节点。「检测」只向该节点申请一次 Anisette 数据，不会登录 Apple ID，也不消耗验证码次数；连续点击会被限速。固定节点后登录只用这一台，失败不会自动切换。")
             }
 
             if let error {
@@ -149,7 +153,7 @@ struct AnisetteServersView: View {
                 Button {
                     Task { await test(server) }
                 } label: {
-                    Text("测试")
+                    Text("检测")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(SLTheme.accent)
                         .padding(.horizontal, 9)
@@ -157,6 +161,7 @@ struct AnisetteServersView: View {
                         .background(SLTheme.accent.opacity(0.10), in: Capsule())
                 }
                 .buttonStyle(.borderless)
+                .disabled(testing != nil)
             }
 
             if pinned == server.address {
@@ -222,8 +227,13 @@ struct AnisetteServersView: View {
     private func select(_ address: String) {
         model.settings.pinnedAnisetteServer = address
         model.saveSettings()
-        AnisetteService.shared.clearCache()
         error = nil
+
+        if address.isEmpty {
+            model.banner = "已切换为自动选择"
+        } else if let server = AnisetteServerCatalog.shared.server(for: address) {
+            model.banner = "已固定 \(server.name)，返回登录页重试"
+        }
     }
 
     private func refreshList() async {

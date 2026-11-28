@@ -52,6 +52,7 @@ struct SignInView: View {
 
     @State private var outcome: Outcome?
     @State private var startedAt: Date?
+    @State private var showAnisetteServers = false
 
     var body: some View {
         NavigationStack {
@@ -68,6 +69,20 @@ struct SignInView: View {
                     if let outcome {
                         outcomeCard(outcome)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
+
+                        if case .failure = outcome {
+                            Button {
+                                showAnisetteServers = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "server.rack")
+                                    Text("更换 Anisette 服务器")
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(SLTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
                     if vm.loading, let startedAt {
@@ -90,6 +105,9 @@ struct SignInView: View {
                     Button("关闭") { dismiss() }
                         .disabled(vm.loading)
                 }
+            }
+            .sheet(isPresented: $showAnisetteServers) {
+                NavigationStack { AnisetteServersView() }
             }
         }
     }

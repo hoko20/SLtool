@@ -1,7 +1,7 @@
 import Foundation
 import SideSign
 
-/// Anisette 数据获取：按服务器隔离 ADI、支持指定节点、失败逐台切换。
+/// Anisette 数据获取：按服务器隔离 ADI、支持指定节点、失败有限次切换。
 final class AnisetteService {
     static let shared = AnisetteService()
 
@@ -20,9 +20,17 @@ final class AnisetteService {
         var milliseconds: Int
     }
 
+    /// 自动模式下每次登录最多尝试的节点数，避免连续请求过多服务器
+    private let autoAttemptLimit = 3
+    /// 两次尝试之间的间隔，给服务器和网络留出余量
+    private let attemptGap: UInt64 = 400_000_000
+    /// 手动检测的冷却时间，防止连续点击
+    private let testCooldown: TimeInterval = 3
+
     private let manager = AnisetteDataManager.shared
     private let store = Store.shared
     private let stateKey = "anisette"
+    private var lastTestAt: Date?
 
     private var state: State {
         get { store.read(State.self, from: stateKey) ?? State() }
@@ -47,12 +55,20 @@ final class AnisetteService {
         let addresses = await resolveAddresses(settings: settings)
         guard !addresses.isEmpty else { throw SLToolError.message("没有可用的 Anisette 服务器") }
 
+        let pinned = !settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let attempts = pinned ? addresses : Array(addresses.prefix(autoAttemptLimit))
+
         var current = state
         current.servers = addresses
 
+        LogStore.shared.info("Anisette：本次使用 \(attempts.count) 台（共 \(addresses.count) 台）")
+
         var lastError: Error?
-        for address in addresses {
+        for (index, address) in attempts.enumerated() {
             guard let url = URL(string: address) else { continue }
+            if index > 0 {
+                try? await Task.sleep(nanoseconds: attemptGap)
+            }
             let blob = current.blobs[address].flatMap { Data(base64Encoded: $0) }
 
             do {
@@ -76,8 +92,13 @@ final class AnisetteService {
         throw AuthService.localize(lastError ?? SLToolError.message("所有 Anisette 服务器都失败"))
     }
 
-    /// 测试单个服务器，不写入正式缓存
+    /// 手动检测单个服务器：只申请 Anisette 数据，不会登录 Apple ID
     func test(_ server: AnisetteServer) async -> TestOutcome {
+        if let lastTestAt, Date().timeIntervalSince(lastTestAt) < testCooldown {
+            return TestOutcome(ok: false, message: "请等 \(Int(testCooldown)) 秒后再检测", milliseconds: 0)
+        }
+        lastTestAt = Date()
+
         guard let url = URL(string: server.address) else {
             return TestOutcome(ok: false, message: "地址无效", milliseconds: 0)
         }
