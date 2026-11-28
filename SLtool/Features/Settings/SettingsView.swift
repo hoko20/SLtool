@@ -52,7 +52,7 @@ struct SettingsView: View {
                 NavigationLink {
                     AccountCredentialsView()
                 } label: {
-                    SLRow(icon: "key.horizontal.fill",
+                    SLRow(icon: "key.fill",
                           title: "账号授权文件",
                           subtitle: "重装后免登录，可浏览 / 导出 / 导入")
                 }
@@ -75,7 +75,7 @@ struct SettingsView: View {
                 Button {
                     showSignIn = true
                 } label: {
-                    SLRow(icon: "person.badge.key.fill",
+                    SLRow(icon: "person.crop.circle.badge.plus",
                           title: "登录 Apple ID",
                           showsChevron: false)
                 }
@@ -127,7 +127,7 @@ struct SettingsView: View {
             NavigationLink {
                 PairingView()
             } label: {
-                SLRow(icon: "doc.badge.key.fill",
+                SLRow(icon: "doc.text.fill",
                       title: "配对文件",
                       subtitle: model.pairing == nil ? "未导入" : "已导入 · \(model.pairing?.summary ?? "")")
             }

@@ -10,7 +10,7 @@ struct SLRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
+            SLIcon.image(icon)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(tint)
                 .frame(width: 30, height: 30)

@@ -13,6 +13,16 @@ enum SLTheme {
     static var tertiary: Color { Color(uiColor: .tertiaryLabel) }
 }
 
+enum SLIcon {
+    /// SF Symbol 名字写错时不会渲染成空白，而是回退到一个基础图形
+    static func image(_ name: String, fallback: String = "circle.fill") -> Image {
+        if UIImage(systemName: name) != nil {
+            return Image(systemName: name)
+        }
+        return Image(systemName: fallback)
+    }
+}
+
 struct SLCard<Content: View>: View {
     var padding: CGFloat = 16
     @ViewBuilder var content: Content
@@ -83,7 +93,7 @@ struct SLEmptyState: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: icon)
+            SLIcon.image(icon)
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(SLTheme.accent)
                 .padding(.bottom, 2)
