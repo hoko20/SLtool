@@ -39,10 +39,10 @@ struct AnisetteServersView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if pinned.isEmpty {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(SLTheme.accent)
-                        }
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18))
+                            .frame(width: 22)
+                            .foregroundStyle(pinned.isEmpty ? SLTheme.accent : Color.secondary.opacity(0.28))
                     }
                 }
                 .buttonStyle(.plain)
@@ -147,26 +147,28 @@ struct AnisetteServersView: View {
 
             Spacer(minLength: 4)
 
-            if testing == server.address {
-                ProgressView().scaleEffect(0.8)
-            } else {
-                Button {
-                    Task { await test(server) }
-                } label: {
-                    Text("检测")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SLTheme.accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(SLTheme.accent.opacity(0.10), in: Capsule())
+            HStack(spacing: 10) {
+                if testing == server.address {
+                    ProgressView().scaleEffect(0.8)
+                } else {
+                    Button {
+                        Task { await test(server) }
+                    } label: {
+                        Text("检测")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(SLTheme.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(SLTheme.accent.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(testing != nil)
                 }
-                .buttonStyle(.borderless)
-                .disabled(testing != nil)
-            }
 
-            if pinned == server.address {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(SLTheme.accent)
+                    .font(.system(size: 18))
+                    .frame(width: 22)
+                    .foregroundStyle(pinned == server.address ? SLTheme.accent : Color.secondary.opacity(0.28))
             }
         }
         .contentShape(Rectangle())
