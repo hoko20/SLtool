@@ -104,11 +104,11 @@ struct MyAppsView: View {
             NavigationStack { PairingView() }
         case .install(let url):
             InstallProgressView(source: .file(url))
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
         case .refresh(let app):
             InstallProgressView(source: .refresh(app))
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
         case .signIn:
             SignInView()

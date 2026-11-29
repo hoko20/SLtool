@@ -15,7 +15,14 @@ struct InstallProgressView: View {
 
     let source: Source?
 
-    /// 列表里立刻能看到的名称：从文件名或已有记录取
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var pipeline = InstallPipeline.shared
+
+    @State private var started = false
+    @State private var failed = false
+    @State private var localError: String?
+
     private var targetName: String {
         switch source {
         case .file(let url): return url.deletingPathExtension().lastPathComponent
@@ -32,42 +39,69 @@ struct InstallProgressView: View {
         return min(1, max(0, (finished + current) / total))
     }
 
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var pipeline = InstallPipeline.shared
-
-    @State private var started = false
-    @State private var failed = false
-    @State private var localError: String?
-
     var body: some View {
-        VStack(spacing: 18) {
-            header
-            progressBar
-            stepList
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    header
+                    progressBar
+                    stepList
 
-            if let message = localError ?? pipeline.errorText {
-                Text(message)
-                    .font(.system(size: 12))
-                    .foregroundStyle(SLTheme.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(SLTheme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else if !pipeline.detail.isEmpty {
-                Text(pipeline.detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let message = localError ?? pipeline.errorText {
+                        Text(message)
+                            .font(.system(size: 12))
+                            .foregroundStyle(SLTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(SLTheme.danger.opacity(0.1),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else if !pipeline.detail.isEmpty {
+                        Text(pipeline.detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
             }
-
-            Spacer(minLength: 0)
+            .scrollIndicators(.hidden)
 
             footer
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 18)
+                .background(.bar)
         }
-        .padding(20)
-        .padding(.top, 6)
         .interactiveDismissDisabled(pipeline.running)
         .task { await run() }
+    }
+
+    // MARK: - 内容
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(source?.title ?? "处理中")
+                    .font(.system(size: 20, weight: .bold))
+                Spacer()
+                Text(pipeline.running ? "进行中" : (failed ? "已中断" : "已完成"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(failed ? SLTheme.danger : (pipeline.running ? SLTheme.accent : SLTheme.success))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        (failed ? SLTheme.danger : (pipeline.running ? SLTheme.accent : SLTheme.success)).opacity(0.12),
+                        in: Capsule()
+                    )
+            }
+            Text(pipeline.running ? "请保持屏幕常亮，不要切到后台" : (failed ? "请查看下方原因" : "可以关闭了"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var progressBar: some View {
@@ -86,20 +120,6 @@ struct InstallProgressView: View {
         }
     }
 
-    private var header: some View {
-        VStack(spacing: 6) {
-            Capsule()
-                .fill(Color.secondary.opacity(0.25))
-                .frame(width: 36, height: 5)
-                .padding(.bottom, 8)
-            Text(source?.title ?? "处理中")
-                .font(.system(size: 20, weight: .bold))
-            Text(pipeline.running ? "请保持屏幕常亮，不要切到后台" : (failed ? "已中断" : "已完成"))
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private var stepList: some View {
         VStack(spacing: 0) {
             ForEach(InstallStep.allCases) { step in
@@ -110,7 +130,7 @@ struct InstallProgressView: View {
                         .foregroundStyle(pipeline.step == step ? Color.primary : Color.secondary)
                     Spacer()
                 }
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
 
                 if step != InstallStep.allCases.last {
                     Divider().padding(.leading, 32).opacity(0.5)
@@ -142,17 +162,21 @@ struct InstallProgressView: View {
         if pipeline.running {
             HStack(spacing: 8) {
                 ProgressView()
-                Text("正在处理…").font(.system(size: 13)).foregroundStyle(.secondary)
+                Text("正在处理…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
             }
-            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
         } else if failed {
             HStack(spacing: 10) {
                 Button("关闭") { dismiss() }
                     .font(.system(size: 15, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .foregroundStyle(.primary)
+                    .buttonStyle(.plain)
 
                 SLPrimaryButton(title: "重试") {
                     failed = false
@@ -165,6 +189,8 @@ struct InstallProgressView: View {
             SLPrimaryButton(title: "完成") { dismiss() }
         }
     }
+
+    // MARK: - 执行
 
     private func run() async {
         guard let source, !started else { return }

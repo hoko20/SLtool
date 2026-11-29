@@ -130,7 +130,7 @@ final class DeviceService: ObservableObject {
 
     private func waitUntilReady() async throws {
         var lastError = "未知错误"
-        for attempt in 0..<4 {
+        for attempt in 0..<6 {
             let result = await Minimuxer.shared.core.isReady(withNetworkCheck: true, withDDIMountCheck: false)
             switch result {
             case .success(true):
@@ -140,8 +140,8 @@ final class DeviceService: ObservableObject {
             case .failure(let error):
                 lastError = describe(error)
             }
-            if attempt < 3 {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if attempt < 5 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
         throw SLToolError.deviceUnavailable(lastError)
@@ -169,9 +169,19 @@ final class DeviceService: ObservableObject {
     }
 
     private func describe(_ error: Error) -> String {
+        let raw: String
         if let minimuxerError = error as? MinimuxerError {
-            return Minimuxer.shared.core.describeError(minimuxerError)
+            raw = Minimuxer.shared.core.describeError(minimuxerError)
+        } else {
+            raw = error.localizedDescription
         }
-        return error.localizedDescription
+
+        if raw.contains("NoVPN") || raw.localizedCaseInsensitiveContains("utun interface") {
+            return "没有检测到 LocalDevVPN 的隧道。请先打开 LocalDevVPN 并等它连上，再回到这里重试"
+        }
+        if raw.contains("NoDevice") || raw.localizedCaseInsensitiveContains("tunnel peer IP") {
+            return "隧道已建立，但找不到设备地址。确认 LocalDevVPN 显示已连接；仍失败就到「设置 → 连接与高级」把「覆盖隧道对端 IP」填成 10.7.0.1"
+        }
+        return raw
     }
 }

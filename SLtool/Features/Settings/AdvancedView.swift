@@ -8,6 +8,9 @@ struct AdvancedView: View {
     @State private var useLocalVPN = true
     @State private var saved = false
     @State private var cleared = false
+    @State private var testing = false
+    @State private var testResult: String?
+    @State private var testOK = false
 
     var body: some View {
         ScrollView {
@@ -77,6 +80,44 @@ struct AdvancedView: View {
                     }
                 }
 
+                SLCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("连接诊断")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("会尝试启动隧道并连接本机设备，失败原因直接显示在下面。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            Task { await runDiagnose() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if testing {
+                                    ProgressView().scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: "stethoscope")
+                                }
+                                Text(testing ? "测试中…" : "测试设备连接")
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(SLTheme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(testing)
+
+                        if let testResult {
+                            Text(testResult)
+                                .font(.system(size: 11))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(testOK ? SLTheme.success : SLTheme.danger)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background((testOK ? SLTheme.success : SLTheme.danger).opacity(0.1),
+                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+
                 SLPrimaryButton(title: saved ? "已保存" : "保存设置", systemImage: "checkmark.circle.fill") {
                     model.settings.xcodeVersion = xcodeVersion.trimmingCharacters(in: .whitespaces)
                     model.settings.overrideTunnelPeerIP = overrideIP.trimmingCharacters(in: .whitespaces)
@@ -95,6 +136,28 @@ struct AdvancedView: View {
             xcodeVersion = model.settings.xcodeVersion
             overrideIP = model.settings.overrideTunnelPeerIP
             useLocalVPN = model.settings.useLocalVPN
+        }
+    }
+
+    private func runDiagnose() async {
+        testing = true
+        defer { testing = false }
+        testResult = nil
+
+        guard let pairing = model.pairing else {
+            testOK = false
+            testResult = "还没有导入配对文件"
+            return
+        }
+
+        DeviceService.shared.reset()
+        do {
+            let udid = try await DeviceService.shared.connect(pairing: pairing, settings: model.settings)
+            testOK = true
+            testResult = "连接成功 · \(udid)"
+        } catch {
+            testOK = false
+            testResult = error.localizedDescription
         }
     }
 
