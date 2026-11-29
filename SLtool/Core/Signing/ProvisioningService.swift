@@ -135,13 +135,25 @@ final class ProvisioningService {
             _ = try? await portal.deleteProvisioningProfile(profileID: profileID, team: team, session: session)
         }
 
+        // 与 SideStore 一致：让 Apple 按团队现有的证书/设备自动生成，不手传 ID
+        LogStore.shared.info("向 Apple 申请描述文件（团队级）…")
+        do {
+            return try await portal.downloadProvisioningProfile(for: appID,
+                                                                isTeamProfile: true,
+                                                                type: .iOS,
+                                                                team: team,
+                                                                session: session)
+        } catch {
+            LogStore.shared.warn("团队级申请失败，回退手动创建：\(error.localizedDescription)")
+        }
+
         let resolvedCertID = try await resolveCertificateID(serial: certificateSerial,
                                                             provided: certificateID,
                                                             team: team,
                                                             session: session)
         let resolvedDeviceID = try await ensureDeviceRegistered(udid: udid, team: team, session: session)
 
-        LogStore.shared.info("创建描述文件…")
+        LogStore.shared.info("手动创建描述文件…")
         return try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
                                                           appID: appID,
                                                           certificateIDs: [resolvedCertID],

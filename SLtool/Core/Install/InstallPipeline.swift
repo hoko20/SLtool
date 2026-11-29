@@ -187,7 +187,8 @@ final class InstallPipeline: ObservableObject {
             }
 
             if !reusedLocalProfile {
-                _ = try await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
+                // 团队级描述文件不依赖显式注册，失败也不阻断
+                _ = try? await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
 
                 // 4.1 先解决 Bundle ID：被别的团队占用时自动加后缀，并改写 Info.plist
                 var renamed = false
