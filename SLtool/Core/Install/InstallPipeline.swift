@@ -45,6 +45,8 @@ final class InstallPipeline: ObservableObject {
     }
 
     /// 把自己重新签一遍再装回去（续签自身）
+    /// - 设了「自身更新地址」就下载那个 IPA，否则打包当前 bundle
+    /// - 全程使用临时目录，不进 IPA 缓存，结束后自动清理
     func installSelf(account: AccountState,
                      pairing: PairingFile,
                      settings: Settings,
@@ -53,7 +55,28 @@ final class InstallPipeline: ObservableObject {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        advance(.unpack, "打包当前 SLtool…")
+        let sourceIPA: URL
+        let updateURL = settings.selfUpdateURL.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let url = URL(string: updateURL), !updateURL.isEmpty {
+            advance(.unpack, "下载最新 SLtool…")
+            sourceIPA = try await download(from: url, to: workspace)
+            try validateSelfIPA(at: sourceIPA, workspace: workspace)
+            LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
+        } else {
+            advance(.unpack, "打包当前 SLtool…")
+            sourceIPA = try packCurrentBundle(in: workspace)
+        }
+
+        return try await perform(ipaURL: sourceIPA,
+                                 cacheName: "",
+                                 account: account,
+                                 pairing: pairing,
+                                 settings: settings,
+                                 previous: previous)
+    }
+
+    private func packCurrentBundle(in workspace: URL) throws -> URL {
         let stage = workspace.appendingPathComponent("stage", isDirectory: true)
         let payload = stage.appendingPathComponent("Payload", isDirectory: true)
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
@@ -64,20 +87,41 @@ final class InstallPipeline: ObservableObject {
 
         let ipa = workspace.appendingPathComponent("self.ipa")
         try FileManager.default.zipItem(at: stage, to: ipa, shouldKeepParent: false)
+        return ipa
+    }
 
-        let cacheName = "self.ipa"
-        let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
-        if FileManager.default.fileExists(atPath: cacheURL.path) {
-            try? FileManager.default.removeItem(at: cacheURL)
+    private func download(from url: URL, to workspace: URL) async throws -> URL {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200...299).contains(status), !data.isEmpty else {
+            throw SLToolError.message("下载失败（HTTP \(status)），检查地址或网络")
         }
-        try FileManager.default.copyItem(at: ipa, to: cacheURL)
 
-        return try await perform(ipaURL: cacheURL,
-                                 cacheName: cacheName,
-                                 account: account,
-                                 pairing: pairing,
-                                 settings: settings,
-                                 previous: previous)
+        let target = workspace.appendingPathComponent("downloaded.ipa")
+        try data.write(to: target)
+        return target
+    }
+
+    /// 确认下载到的包确实是 SLtool，避免把别的应用当自身装进去
+    private func validateSelfIPA(at ipaURL: URL, workspace: URL) throws {
+        let checkDir = workspace.appendingPathComponent("validate", isDirectory: true)
+        try? FileManager.default.removeItem(at: checkDir)
+        try FileManager.default.unzipItem(at: ipaURL, to: checkDir)
+        defer { try? FileManager.default.removeItem(at: checkDir) }
+
+        let appURL = try findApp(in: checkDir)
+        guard let info = Bundle(url: appURL)?.infoDictionary,
+              let bundleID = info["CFBundleIdentifier"] as? String else {
+            throw SLToolError.message("下载的 IPA 无法解析")
+        }
+        let current = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
+        guard bundleID.hasPrefix(current) || current.hasPrefix(bundleID) else {
+            throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)）")
+        }
     }
 
     // MARK: - 主流程

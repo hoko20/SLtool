@@ -39,6 +39,7 @@ struct AdvancedView: View {
                 anisetteCard
                 tunnelCard
                 ddiCard
+                selfCard
                 diagnoseCard
             }
             .padding(18)
@@ -181,6 +182,34 @@ struct AdvancedView: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+            }
+        }
+    }
+
+    // MARK: - 自身续签
+
+    private var selfCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("自身续签")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("留空则把当前安装包重新签名后续签；填地址则先下载该 IPA 再安装（适合发版后直接升级）。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                field(label: "SLtool IPA 下载地址",
+                      text: binding(\.selfUpdateURL),
+                      placeholder: "https://…/SLtool.ipa")
+
+                Text(model.settings.selfUpdateURL.isEmpty
+                     ? "当前：打包本机版本（不联网下载）"
+                     : "当前：从上面的地址下载")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+
+                Text("续签过程不会在 IPA 缓存里留副本，完成后临时文件自动删除。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
             }
         }
     }

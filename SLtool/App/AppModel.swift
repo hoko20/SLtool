@@ -55,6 +55,9 @@ final class AppModel: ObservableObject {
         settings = store.read(Settings.self, from: "settings") ?? Settings()
         applyDDIMirror()
 
+        // 旧版本会把自身打包进缓存，这里清掉遗留文件
+        try? FileManager.default.removeItem(at: AppPaths.ipaCache.appendingPathComponent("self.ipa"))
+
         registerSelf()
 
         if let staged = SelfRefreshService.takeReconciled() {
