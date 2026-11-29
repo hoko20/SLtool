@@ -17,6 +17,9 @@ struct MyAppsView: View {
     }
 
     @State private var sheet: SheetMode = .none
+    @State private var pendingIPA: URL?
+    @State private var pendingExtensionCount = 0
+    @State private var showExtensionChoice = false
 
     /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
     /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
@@ -64,11 +67,24 @@ struct MyAppsView: View {
             .onChange(of: model.pendingImportURL) { _, url in
                 guard let url else { return }
                 model.pendingImportURL = nil
-                startInstall(url)
+                Task { await prepareInstall(url) }
             }
             .sheet(isPresented: Binding(get: { sheet != .none },
                                        set: { if !$0 { sheet = .none } })) {
                 sheetContent
+            }
+            .confirmationDialog("这个包含 \(pendingExtensionCount) 个应用扩展",
+                                isPresented: $showExtensionChoice,
+                                titleVisibility: .visible) {
+                Button("移除扩展安装（省 \(pendingExtensionCount) 个 App ID）") {
+                    if let url = pendingIPA { startInstall(url, strip: true) }
+                }
+                Button("保留扩展（功能完整，占用更多名额）") {
+                    if let url = pendingIPA { startInstall(url, strip: false) }
+                }
+                Button("取消", role: .cancel) { pendingIPA = nil }
+            } message: {
+                Text("免费账号只有 10 个 App ID，每个扩展各占一个。小组件、分享菜单这类功能会被移除。")
             }
             .confirmationDialog("移除 \(confirmDelete?.name ?? "")？",
                                 isPresented: Binding(get: { confirmDelete != nil },
@@ -94,7 +110,7 @@ struct MyAppsView: View {
             EmptyView()
         case .picker:
             DocumentPicker(types: ipaTypes, asCopy: false) { url in
-                startInstall(url)
+                Task { await prepareInstall(url) }
             }
             .ignoresSafeArea()
         case .pairing:
@@ -113,7 +129,7 @@ struct MyAppsView: View {
         }
     }
 
-    private func startInstall(_ url: URL) {
+    private func prepareInstall(_ url: URL) async {
         guard model.signedIn else {
             sheet = .signIn
             return
@@ -123,8 +139,21 @@ struct MyAppsView: View {
             model.banner = "安装需要配对文件，请先导入"
             return
         }
+
         sheet = .none
-        Task { try? await model.install(ipa: url) }
+        let count = InstallPipeline.extensionCount(inIPA: url)
+        if count > 0 {
+            pendingIPA = url
+            pendingExtensionCount = count
+            showExtensionChoice = true
+        } else {
+            Task { try? await model.install(ipa: url) }
+        }
+    }
+
+    private func startInstall(_ url: URL, strip: Bool?) {
+        pendingIPA = nil
+        Task { try? await model.install(ipa: url, stripExtensionsOverride: strip) }
     }
 
     // MARK: - 顶部

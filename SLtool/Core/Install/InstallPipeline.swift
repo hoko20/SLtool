@@ -166,6 +166,9 @@ final class InstallPipeline: ObservableObject {
             guard var bundle = AppBundle(fileURL: appURL) else {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
+
+            // 对应 SideStore 的 verifyApp：包结构、可执行文件、系统版本
+            try Self.verify(appURL: appURL, bundle: bundle)
             var bundleID = bundle.bundleIdentifier
             detail = "\(bundle.name) \(bundle.version)"
 
@@ -263,6 +266,9 @@ final class InstallPipeline: ObservableObject {
                 }
             }
 
+            // 4.3 把签名证书信息写进包内（对应 embedSigningCert）
+            try Self.embedSigningCert(into: appURL, certificate: certificate)
+
             // 5. 签名
             advance(.sign, "签名 \(bundle.name)…")
             try await SigningService.shared.sign(appURL: appURL,
@@ -350,6 +356,50 @@ final class InstallPipeline: ObservableObject {
         step = next
         detail = text
         LogStore.shared.info("[\(next.title)] \(text)")
+    }
+
+    /// IPA 里包含多少个应用扩展（用于安装前提示占用 App ID 数量）
+    nonisolated static func extensionCount(inIPA url: URL) -> Int {
+        guard let archive = Archive(url: url, accessMode: .read) else { return 0 }
+        var set = Set<String>()
+        for entry in archive {
+            guard entry.path.hasPrefix("Payload/"), entry.path.contains(".app/PlugIns/") else { continue }
+            if entry.path.hasSuffix(".appex/") {
+                set.insert(entry.path)
+            }
+        }
+        return set.count
+    }
+
+    /// 包结构校验：可执行文件、Bundle ID、最低系统版本
+    private static func verify(appURL: URL, bundle: AppBundle) throws {
+        guard !bundle.bundleIdentifier.isEmpty else {
+            throw SLToolError.message("这个包没有 Bundle ID，无法安装")
+        }
+        if let executableName = bundle.executableName {
+            let executable = appURL.appendingPathComponent(executableName)
+            guard FileManager.default.fileExists(atPath: executable.path) else {
+                throw SLToolError.message("包里缺少主程序 \(executableName)，可能已被破坏")
+            }
+        }
+        let minimum = bundle.minimumiOSVersion
+        if minimum.majorVersion > 0,
+           !ProcessInfo.processInfo.isOperatingSystemAtLeast(minimum) {
+            throw SLToolError.message("这个应用要求 iOS \(minimum.majorVersion).\(minimum.minorVersion)，当前系统版本不够")
+        }
+        LogStore.shared.info("包校验通过：\(bundle.bundleIdentifier) \(bundle.version)")
+    }
+
+    /// 把签名证书的公开信息写进包内，便于日后判断“这个包是用哪张证书签的”
+    private static func embedSigningCert(into appURL: URL, certificate: CertificateRecord) throws {
+        let info: [String: Any] = [
+            "serial": certificate.serial,
+            "teamID": certificate.teamID,
+            "expiry": ISO8601DateFormatter().string(from: certificate.expiry),
+            "signedBy": "SLtool"
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: appURL.appendingPathComponent("SLtoolSigningCert.json"), options: .atomic)
     }
 
     /// 删掉 PlugIns 下的 appex，避免每个扩展都占一个 App ID

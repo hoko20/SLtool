@@ -390,7 +390,7 @@ final class AppModel: ObservableObject {
 
     // MARK: - 安装 / 刷新
 
-    func install(ipa url: URL) async throws {
+    func install(ipa url: URL, stripExtensionsOverride: Bool? = nil) async throws {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
@@ -401,8 +401,13 @@ final class AppModel: ObservableObject {
 
         let account = try await renewedAccount()
 
+        var runSettings = settings
+        if let stripExtensionsOverride {
+            runSettings.stripExtensions = stripExtensionsOverride
+        }
+
         do {
-            let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: settings)
+            let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: runSettings)
             upsert(record)
             banner = "\(record.name) 安装完成"
             completeTask()
