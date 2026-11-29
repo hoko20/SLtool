@@ -32,6 +32,10 @@ final class AppModel: ObservableObject {
     @Published var activeTask: InstallTask?
     @Published var bulkDone: Int = 0
     @Published var bulkTotal: Int = 0
+    @Published var appIDs: [AppID] = []
+    @Published var appIDLimit: Int = 10
+    @Published var certificateExpiry: Date?
+    @Published var loadingQuota = false
 
     private var cancellables = Set<AnyCancellable>()
     /// 由「用 SLtool 打开」传进来的 IPA
@@ -499,6 +503,48 @@ final class AppModel: ObservableObject {
         } else {
             banner = "刷新完成：成功 \(succeeded) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
         }
+    }
+
+    var appIDUsageText: String { "\(appIDs.count)/\(appIDLimit)" }
+
+    var certificateExpiryText: String {
+        guard let date = certificateExpiry else { return "未创建" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    /// 读取证书与 App ID 使用情况
+    func refreshQuota() async {
+        guard signedIn else { return }
+        loadingQuota = true
+        defer { loadingQuota = false }
+
+        certificateExpiry = CertificateService.shared.stored()?.expiry
+
+        do {
+            let current = try await renewedAccount()
+            let list = try await ProvisioningService.shared.fetchAppIDs(team: current.team, session: current.session)
+            appIDs = list.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
+            appIDLimit = Self.appIDLimit(for: current.team)
+        } catch {
+            LogStore.shared.warn("读取 App ID 列表失败：\(error.localizedDescription)")
+        }
+    }
+
+    func deleteAppID(_ appID: AppID) async {
+        guard let current = account else { return }
+        do {
+            try await ProvisioningService.shared.deleteAppID(appID, team: current.team, session: current.session)
+            appIDs.removeAll { $0.identifier == appID.identifier }
+            banner = "已删除 App ID \(appID.bundleIdentifier)"
+        } catch {
+            banner = "删除失败：\(error.localizedDescription)"
+        }
+    }
+
+    private static func appIDLimit(for team: Team) -> Int {
+        team.type == .free ? 10 : 100
     }
 
     /// 续签 SLtool 自身：把自己的包重签后装回去，数据保留

@@ -42,10 +42,31 @@ struct SettingsView: View {
     private var accountSection: some View {
         Section {
             if let account = model.account {
-                SLRow(icon: "person.fill",
-                      title: account.displayName,
-                      subtitle: account.account.appleID,
-                      showsChevron: false)
+                HStack(spacing: 12) {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(SLTheme.accent)
+                        .frame(width: 30, height: 30)
+                        .background(SLTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.displayName)
+                            .font(.system(size: 14, weight: .medium))
+                        Text(account.account.appleID)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Text(model.sessionCheck.text)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(sessionColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(sessionColor.opacity(0.14), in: Capsule())
+                }
+                .padding(.vertical, 4)
 
                 teamRow(account: account)
 
@@ -91,10 +112,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("账号")
-        } footer: {
-            if model.signedIn {
-                Text("会话状态：\(model.sessionCheck.text)")
-            }
         }
     }
 
@@ -167,6 +184,15 @@ struct SettingsView: View {
                       title: "连接与高级",
                       subtitle: "隧道模式、服务器列表、Xcode 版本")
             }
+        }
+    }
+
+    private var sessionColor: Color {
+        switch model.sessionCheck {
+        case .valid: return SLTheme.success
+        case .invalid: return SLTheme.danger
+        case .checking: return SLTheme.warning
+        case .unknown: return .secondary
         }
     }
 

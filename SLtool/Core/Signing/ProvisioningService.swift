@@ -21,6 +21,14 @@ final class ProvisioningService {
         return udid
     }
 
+    func fetchAppIDs(team: Team, session: Session) async throws -> [AppID] {
+        try await portal.fetchAppIDs(for: team, session: session)
+    }
+
+    func deleteAppID(_ appID: AppID, team: Team, session: Session) async throws {
+        _ = try await portal.deleteAppID(appID, for: team, session: session)
+    }
+
     func ensureAppID(bundleID: String, name: String, team: Team, session: Session) async throws -> AppID {
         let appIDs = try await portal.fetchAppIDs(for: team, session: session)
         if let existing = appIDs.first(where: { $0.bundleIdentifier == bundleID }) {

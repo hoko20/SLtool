@@ -14,6 +14,7 @@ struct MyAppsView: View {
         case picker
         case pairing
         case signIn
+        case quota
     }
 
     @State private var sheet: SheetMode = .none
@@ -47,6 +48,11 @@ struct MyAppsView: View {
             .scrollIndicators(.hidden)
             .background(SLTheme.background)
             .navigationTitle("我的应用")
+            .task {
+                if model.signedIn, model.appIDs.isEmpty {
+                    await model.refreshQuota()
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -117,6 +123,8 @@ struct MyAppsView: View {
             NavigationStack { PairingView() }
         case .signIn:
             SignInView()
+        case .quota:
+            QuotaView()
         }
     }
 
@@ -197,6 +205,17 @@ struct MyAppsView: View {
                 heroStat(value: model.cacheSizeText, title: "本地缓存")
             }
             .padding(.top, 2)
+
+            HStack(spacing: 8) {
+                quotaChip(icon: "seal.fill",
+                          title: "证书",
+                          value: model.certificateExpiryText,
+                          tint: model.certificateExpiry == nil ? SLTheme.warning : .white)
+                quotaChip(icon: "app.badge.checkmark",
+                          title: "App ID",
+                          value: model.appIDUsageText,
+                          tint: .white)
+            }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,6 +237,30 @@ struct MyAppsView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .shadow(color: SLTheme.accent.opacity(0.25), radius: 18, y: 10)
+    }
+
+    private func quotaChip(icon: String, title: String, value: String, tint: Color) -> some View {
+        Button {
+            sheet = .quota
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text(value)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(tint)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func heroPill(icon: String, text: String) -> some View {
