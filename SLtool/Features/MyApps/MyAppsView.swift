@@ -393,8 +393,7 @@ struct MyAppsView: View {
                                 Task { try? await model.refresh(app: app) }
                             }
                         },
-                        isWorking: model.activeTask?.running == true
-                            && model.activeTask?.title == app.name,
+                        isWorking: model.isTaskActive(for: app),
                         onOpen: { model.openApp(app) },
                         onJIT: { Task { await model.enableJIT(app) } },
                         onSelfRefresh: { Task { await selfRefresh() } },

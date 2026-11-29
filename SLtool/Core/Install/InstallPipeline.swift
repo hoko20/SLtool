@@ -104,8 +104,9 @@ final class InstallPipeline: ObservableObject {
         let updateURL = settings.selfUpdateURL.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let url = URL(string: updateURL), !updateURL.isEmpty {
-            advance(.unpack, "下载最新 SLtool…")
+            advance(.unpack, "正在下载最新 SLtool…")
             sourceIPA = try await download(from: url, to: workspace)
+            advance(.unpack, "校验下载包…")
             try await validateSelfIPA(at: sourceIPA, workspace: workspace)
             LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
         } else {
@@ -139,15 +140,23 @@ final class InstallPipeline: ObservableObject {
 
     private func download(from url: URL, to workspace: URL) async throws -> URL {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 60
+        request.timeoutInterval = 45
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("SLtool/\(AppVersion.marketing)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw SLToolError.message("下载 SLtool 失败：\(error.localizedDescription)。检查「自身更新地址」是否可访问，或改回留空用当前包续签")
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard (200...299).contains(status), !data.isEmpty else {
-            throw SLToolError.message("下载失败（HTTP \(status)），检查地址或网络")
+            throw SLToolError.message("下载失败（HTTP \(status)）：检查「自身更新地址」，或改回留空用当前包续签")
         }
 
+        advance(.unpack, "下载完成，正在校验安装包…")
         let target = workspace.appendingPathComponent("downloaded.ipa")
         try await PipelineIO.writeData(data, to: target)
         return target

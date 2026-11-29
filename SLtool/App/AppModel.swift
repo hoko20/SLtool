@@ -70,6 +70,31 @@ final class AppModel: ObservableObject {
                 self.activeTask = task
             }
             .store(in: &cancellables)
+
+        // 细分动作（下载包、校验、复用描述文件等）只体现在 detail 上，
+        // 不订阅它的话任务卡会一直停在步骤标题，看起来像"卡住没反应"。
+        pipeline.$detail
+            .receive(on: RunLoop.main)
+            .sink { [weak self] text in
+                guard let self, var task = self.activeTask, !text.isEmpty else { return }
+                task.subtitle = text
+                self.activeTask = task
+            }
+            .store(in: &cancellables)
+    }
+
+    /// 应用卡片是否处于忙碌态。自身续签的任务卡标题是"SLtool（自身）"，
+    /// 用标题匹配 app.name 永远不相等，必须按任务类型判断。
+    func isTaskActive(for app: InstalledApp) -> Bool {
+        guard let task = activeTask, task.running else { return false }
+        switch task.kind {
+        case .selfRefresh:
+            return app.isCurrentApp
+        case .refresh(let target):
+            return target.id == app.id
+        case .install:
+            return false
+        }
     }
 
     private func failTask(_ error: Error) {
@@ -436,10 +461,8 @@ final class AppModel: ObservableObject {
             throw SLToolError.message("这条记录没有缓存的 IPA，请重新选择文件安装")
         }
 
-        let account = try await renewedAccount()
-
         if bulkTotal == 0 {
-            activeTask = InstallTask(kind: .refresh(app), title: app.name)
+            activeTask = InstallTask(kind: .refresh(app), title: app.name, subtitle: "检查登录会话…")
         } else if var task = activeTask {
             task.kind = .refresh(app)
             task.title = app.name
@@ -449,6 +472,7 @@ final class AppModel: ObservableObject {
         }
 
         do {
+            let account = try await renewedAccount()
             let updated = try await pipeline.refresh(app: app, account: account, pairing: pairing, settings: settings)
             upsert(updated)
             banner = "\(updated.name) 已刷新"
@@ -561,12 +585,13 @@ final class AppModel: ObservableObject {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
+        // 先把任务卡亮出来再做网络续期。填了下载地址时 verify + 下载 + 校验
+        // 可能耗时十几秒，旧代码在 renew 之后才建卡，界面上完全没动静。
+        activeTask = InstallTask(kind: .selfRefresh, title: "SLtool（自身）", subtitle: "检查登录会话…")
         let current = installed.first(where: { $0.isCurrentApp })
-        let account = try await renewedAccount()
-
-        activeTask = InstallTask(kind: .selfRefresh, title: "SLtool（自身）")
 
         do {
+            let account = try await renewedAccount()
             let record = try await pipeline.installSelf(account: account,
                                                         pairing: pairing,
                                                         settings: settings,
