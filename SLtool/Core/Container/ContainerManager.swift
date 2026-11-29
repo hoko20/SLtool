@@ -146,7 +146,7 @@ final class ContainerManager: ObservableObject {
 
         // 带 NSError** 的 ObjC 方法在 Swift 里导入为 throws
         try SLContainerRuntime.setCertificatePassword(password)
-        try SLContainerRuntime.launchGuestAtPath(bundle.path, bundleID: app.bundleIdentifier)
+        try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
         LogStore.shared.info("容器启动：\(app.name)")
     }
 
