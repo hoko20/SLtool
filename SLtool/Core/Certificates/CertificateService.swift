@@ -44,9 +44,21 @@ final class CertificateService {
 
         let password = Self.randomPassword()
         let p12 = try keyStore.exportP12(password: password)
+
+        // KeyStore 里不一定带门户侧 ID，缺了就按序列号回查一次
+        var portalID = keyStore.certificate.identifier ?? ""
+        if portalID.isEmpty,
+           let list = try? await portal.fetchCertificates(for: team, session: session),
+           let match = list.first(where: { $0.serialNumberHex == keyStore.certificate.serialNumberHex }),
+           let id = match.identifier {
+            portalID = id
+        }
+        if portalID.isEmpty {
+            LogStore.shared.warn("新证书没拿到门户 ID，描述文件可能申请失败")
+        }
         let record = CertificateRecord(teamID: team.identifier,
                                        serial: keyStore.certificate.serialNumberHex,
-                                       portalID: keyStore.certificate.identifier ?? "",
+                                       portalID: portalID,
                                        machineName: "SLtool",
                                        expiry: Calendar.current.date(byAdding: .day, value: 364, to: Date()) ?? Date(),
                                        p12: p12,

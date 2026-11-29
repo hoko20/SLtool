@@ -62,6 +62,40 @@ final class ProvisioningService {
         }
     }
 
+    /// 门户侧证书 ID 为空时按序列号回查
+    private func resolveCertificateID(serial: String,
+                                      provided: String,
+                                      team: Team,
+                                      session: Session) async throws -> String {
+        if !provided.isEmpty { return provided }
+        let certificates = (try? await portal.fetchCertificates(for: team, session: session)) ?? []
+        if let match = certificates.first(where: { $0.serialNumberHex == serial }),
+           let id = match.identifier, !id.isEmpty {
+            return id
+        }
+        throw SLToolError.message("找不到当前证书的门户 ID，请到「设置 → 签名证书」重新创建证书")
+    }
+
+    /// 免费账号每年只能注册有限设备，注册后要确认真的存在
+    private func ensureDeviceRegistered(udid: String, team: Team, session: Session) async throws -> String {
+        var devices = (try? await portal.fetchDevices(for: team, session: session)) ?? []
+        if devices.contains(where: { $0.identifier == udid }) {
+            return udid
+        }
+
+        LogStore.shared.info("设备未在团队中，尝试注册 \(udid)")
+        _ = try? await portal.registerDevice(name: "SLtool Device",
+                                             identifier: udid,
+                                             type: .iPhone,
+                                             team: team,
+                                             session: session)
+        devices = (try? await portal.fetchDevices(for: team, session: session)) ?? []
+        guard devices.contains(where: { $0.identifier == udid }) else {
+            throw SLToolError.message("设备注册失败：这个账号的设备名额可能已满（免费账号每年 10 台），换账号或删掉旧设备后重试")
+        }
+        return udid
+    }
+
     static func isUnavailable(_ error: Error) -> Bool {
         if let portalError = error as? DeveloperPortalError {
             switch portalError {
@@ -101,11 +135,17 @@ final class ProvisioningService {
             _ = try? await portal.deleteProvisioningProfile(profileID: profileID, team: team, session: session)
         }
 
+        let resolvedCertID = try await resolveCertificateID(serial: certificateSerial,
+                                                            provided: certificateID,
+                                                            team: team,
+                                                            session: session)
+        let resolvedDeviceID = try await ensureDeviceRegistered(udid: udid, team: team, session: session)
+
         LogStore.shared.info("创建描述文件…")
         return try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
                                                           appID: appID,
-                                                          certificateIDs: [certificateID],
-                                                          deviceIDs: [udid],
+                                                          certificateIDs: [resolvedCertID],
+                                                          deviceIDs: [resolvedDeviceID],
                                                           type: .iOS,
                                                           team: team,
                                                           session: session)

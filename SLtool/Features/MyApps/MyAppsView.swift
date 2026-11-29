@@ -13,8 +13,6 @@ struct MyAppsView: View {
         case none
         case picker
         case pairing
-        case install(URL)
-        case refresh(InstalledApp)
         case signIn
     }
 
@@ -101,14 +99,6 @@ struct MyAppsView: View {
             .ignoresSafeArea()
         case .pairing:
             NavigationStack { PairingView() }
-        case .install(let url):
-            InstallProgressView(source: .file(url))
-                .presentationDetents([.large])
-                .presentationDragIndicator(.hidden)
-        case .refresh(let app):
-            InstallProgressView(source: .refresh(app))
-                .presentationDetents([.large])
-                .presentationDragIndicator(.hidden)
         case .signIn:
             SignInView()
         }
@@ -133,7 +123,8 @@ struct MyAppsView: View {
             model.banner = "安装需要配对文件，请先导入"
             return
         }
-        withAnimation { sheet = .install(url) }
+        sheet = .none
+        Task { try? await model.install(ipa: url) }
     }
 
     // MARK: - 顶部
@@ -290,16 +281,25 @@ struct MyAppsView: View {
                     Task { await model.refreshAll() }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("全部刷新")
+                        if model.bulkTotal > 0 {
+                            ProgressView().scaleEffect(0.6)
+                            Text("刷新中 \(model.bulkDone)/\(model.bulkTotal)")
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text("全部刷新")
+                        }
                     }
                     .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(SLTheme.accent)
-                .disabled(model.isBusy)
+                .foregroundStyle(model.bulkTotal > 0 ? Color.secondary : SLTheme.accent)
+                .disabled(model.isBusy || model.bulkTotal > 0)
             }
             .padding(.horizontal, 2)
+
+            if let task = model.activeTask {
+                taskCard(task)
+            }
 
             ForEach(model.installed) { app in
                 AppCard(app: app,
@@ -308,9 +308,11 @@ struct MyAppsView: View {
                                 sheet = .pairing
                                 model.banner = "刷新需要配对文件，请先导入"
                             } else {
-                                sheet = .refresh(app)
+                                Task { try? await model.refresh(app: app) }
                             }
                         },
+                        isWorking: model.activeTask?.running == true
+                            && model.activeTask?.title == app.name,
                         onOpen: { model.openApp(app) },
                         onJIT: { Task { await model.enableJIT(app) } },
                         onSelfRefresh: { Task { await selfRefresh() } },
@@ -321,12 +323,78 @@ struct MyAppsView: View {
 
 }
 
+private extension MyAppsView {
+    @ViewBuilder
+    func taskCard(_ task: InstallTask) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color.secondary.opacity(0.15))
+                    if task.running {
+                        ProgressView().scaleEffect(0.9)
+                    } else if task.error != nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(SLTheme.danger)
+                    } else {
+                        Image(systemName: "checkmark")
+                            .foregroundStyle(SLTheme.success)
+                    }
+                }
+                .frame(width: 46, height: 46)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(task.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(task.error ?? task.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(task.error == nil ? Color.secondary : SLTheme.danger)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("\(Int(task.progress * 100))%")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            ProgressView(value: task.progress)
+                .tint(task.error == nil ? SLTheme.accent : SLTheme.danger)
+
+            if let _ = task.error {
+                HStack(spacing: 10) {
+                    Button("关闭") { model.dismissTask() }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重试") { Task { await model.retryTask() } }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .background(SLTheme.card.opacity(0.65), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke((task.error == nil ? Color.primary : SLTheme.danger).opacity(0.12), lineWidth: 1)
+        )
+        .opacity(task.running ? 0.85 : 1)
+    }
+}
+
 private struct AppCard: View {
     let app: InstalledApp
     let onRefresh: () -> Void
     let onOpen: () -> Void
     let onJIT: () -> Void
     let onSelfRefresh: () -> Void
+    var isWorking: Bool = false
     let onDelete: () -> Void
 
     private var expiryColor: Color {
@@ -400,6 +468,8 @@ private struct AppCard: View {
         }
         .padding(14)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .opacity(isWorking ? 0.55 : 1)
+        .animation(.easeInOut(duration: 0.2), value: isWorking)
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(Color.primary.opacity(0.04), lineWidth: 1)

@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import SideSign
+import Combine
 
 /// 全局状态：账号、已装应用、设置。
 @MainActor
@@ -28,6 +29,11 @@ final class AppModel: ObservableObject {
     @Published var installed: [InstalledApp] = []
     @Published var settings = Settings()
     @Published var banner: String?
+    @Published var activeTask: InstallTask?
+    @Published var bulkDone: Int = 0
+    @Published var bulkTotal: Int = 0
+
+    private var cancellables = Set<AnyCancellable>()
     /// 由「用 SLtool 打开」传进来的 IPA
     @Published var pendingImportURL: URL?
     @Published var sessionCheck: SessionCheck = .unknown
@@ -38,6 +44,68 @@ final class AppModel: ObservableObject {
 
     private init() {
         load()
+        observePipeline()
+    }
+
+    private func observePipeline() {
+        pipeline.$completed
+            .receive(on: RunLoop.main)
+            .sink { [weak self] done in
+                guard let self, var task = self.activeTask else { return }
+                let total = Double(InstallStep.allCases.count)
+                task.progress = min(0.95, Double(done.count) / max(total, 1))
+                self.activeTask = task
+            }
+            .store(in: &cancellables)
+
+        pipeline.$step
+            .receive(on: RunLoop.main)
+            .sink { [weak self] step in
+                guard let self, var task = self.activeTask, let step else { return }
+                task.subtitle = step.title
+                self.activeTask = task
+            }
+            .store(in: &cancellables)
+    }
+
+    private func failTask(_ error: Error) {
+        guard var task = activeTask else { return }
+        task.running = false
+        task.error = error.localizedDescription
+        activeTask = task
+    }
+
+    private func completeTask() {
+        guard var task = activeTask else { return }
+        task.running = false
+        task.progress = 1
+        task.error = nil
+        activeTask = task
+
+        let id = task.id
+        Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if self.activeTask?.id == id, self.activeTask?.error == nil {
+                self.activeTask = nil
+            }
+        }
+    }
+
+    func dismissTask() {
+        activeTask = nil
+    }
+
+    func retryTask() async {
+        guard let task = activeTask else { return }
+        activeTask = nil
+        switch task.kind {
+        case .install(let url):
+            try? await install(ipa: url)
+        case .refresh(let app):
+            try? await refresh(app: app)
+        case .selfRefresh:
+            try? await refreshSelf()
+        }
     }
 
     var signedIn: Bool { account != nil }
@@ -327,9 +395,19 @@ final class AppModel: ObservableObject {
         guard let pairing else { throw SLToolError.pairingMissing }
 
         let account = try await renewedAccount()
-        let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: settings)
-        upsert(record)
-        banner = "\(record.name) 安装完成"
+
+        activeTask = InstallTask(kind: .install(url),
+                                 title: url.deletingPathExtension().lastPathComponent)
+
+        do {
+            let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: settings)
+            upsert(record)
+            banner = "\(record.name) 安装完成"
+            completeTask()
+        } catch {
+            failTask(error)
+            throw error
+        }
     }
 
     func refresh(app: InstalledApp) async throws {
@@ -343,9 +421,26 @@ final class AppModel: ObservableObject {
         }
 
         let account = try await renewedAccount()
-        let updated = try await pipeline.refresh(app: app, account: account, pairing: pairing, settings: settings)
-        upsert(updated)
-        banner = "\(updated.name) 已刷新"
+
+        if bulkTotal == 0 {
+            activeTask = InstallTask(kind: .refresh(app), title: app.name)
+        } else if var task = activeTask {
+            task.kind = .refresh(app)
+            task.title = app.name
+            task.subtitle = "准备中…"
+            task.progress = 0
+            activeTask = task
+        }
+
+        do {
+            let updated = try await pipeline.refresh(app: app, account: account, pairing: pairing, settings: settings)
+            upsert(updated)
+            banner = "\(updated.name) 已刷新"
+            if bulkTotal == 0 { completeTask() }
+        } catch {
+            if bulkTotal == 0 { failTask(error) }
+            throw error
+        }
     }
 
     func refreshAll() async {
@@ -361,6 +456,10 @@ final class AppModel: ObservableObject {
             return
         }
 
+        bulkTotal = targets.count
+        bulkDone = 0
+        activeTask = InstallTask(kind: .refresh(targets[0]), title: targets[0].name)
+
         var succeeded = 0
         var failures: [String] = []
         for app in targets {
@@ -371,7 +470,12 @@ final class AppModel: ObservableObject {
                 failures.append(app.name)
                 LogStore.shared.warn("\(app.name) 刷新失败：\(error.localizedDescription)")
             }
+            bulkDone += 1
         }
+
+        activeTask = nil
+        bulkTotal = 0
+        bulkDone = 0
 
         if includeSelf {
             do {
@@ -397,12 +501,21 @@ final class AppModel: ObservableObject {
 
         let current = installed.first(where: { $0.isCurrentApp })
         let account = try await renewedAccount()
-        let record = try await pipeline.installSelf(account: account,
-                                                    pairing: pairing,
-                                                    settings: settings,
-                                                    previous: current)
-        upsert(record)
-        banner = "SLtool 已续签，重新打开后生效"
+
+        activeTask = InstallTask(kind: .selfRefresh, title: "SLtool（自身）")
+
+        do {
+            let record = try await pipeline.installSelf(account: account,
+                                                        pairing: pairing,
+                                                        settings: settings,
+                                                        previous: current)
+            upsert(record)
+            banner = "SLtool 已续签，重新打开后生效"
+            completeTask()
+        } catch {
+            failTask(error)
+            throw error
+        }
     }
 
     private static func dateText(_ date: Date) -> String {

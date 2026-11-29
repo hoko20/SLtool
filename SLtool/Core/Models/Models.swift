@@ -58,6 +58,23 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var isCurrentApp: Bool { isSelf == true }
 }
 
+/// 安装/刷新任务（用于列表内联显示进度）
+struct InstallTask: Identifiable {
+    enum Kind: Equatable {
+        case install(URL)
+        case refresh(InstalledApp)
+        case selfRefresh
+    }
+
+    var id = UUID()
+    var kind: Kind
+    var title: String
+    var subtitle: String = "准备中…"
+    var progress: Double = 0
+    var error: String?
+    var running: Bool = true
+}
+
 /// 用户设置
 struct Settings: Codable {
     var anisetteServer: String = "https://ani.sidestore.io"
