@@ -310,9 +310,10 @@ final class AppModel: ObservableObject {
     // MARK: - 安装 / 刷新
 
     func install(ipa url: URL) async throws {
-        guard let account else { throw SLToolError.notSignedIn }
+        guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
+        let account = try await renewedAccount()
         let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: settings)
         upsert(record)
         banner = "\(record.name) 安装完成"
@@ -322,6 +323,7 @@ final class AppModel: ObservableObject {
         guard let account else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
+        let account = try await renewedAccount()
         let updated = try await pipeline.refresh(app: app, account: account, pairing: pairing, settings: settings)
         upsert(updated)
         banner = "\(updated.name) 已刷新"

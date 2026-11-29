@@ -31,6 +31,50 @@ final class ProvisioningService {
         return try await portal.addAppID(withName: name, bundleIdentifier: bundleID, team: team, session: session)
     }
 
+    /// 当 Bundle ID 已被别的团队占用（Apple 9401）时，自动加后缀重试
+    func ensureAppIDWithFallback(bundleID: String,
+                                 name: String,
+                                 team: Team,
+                                 session: Session) async throws -> (bundleID: String, appID: AppID) {
+        do {
+            let appID = try await ensureAppID(bundleID: bundleID, name: name, team: team, session: session)
+            return (bundleID, appID)
+        } catch {
+            guard Self.isUnavailable(error) else { throw error }
+
+            let suffix = team.identifier.lowercased()
+            var candidates = ["\(bundleID).\(suffix)"]
+            for _ in 0..<3 {
+                candidates.append("\(bundleID).\(suffix)\(Int.random(in: 100...999))")
+            }
+
+            LogStore.shared.warn("Bundle ID \(bundleID) 已被占用，尝试加后缀重建")
+            for candidate in candidates {
+                do {
+                    let appID = try await ensureAppID(bundleID: candidate, name: name, team: team, session: session)
+                    LogStore.shared.info("改用 Bundle ID \(candidate)")
+                    return (candidate, appID)
+                } catch {
+                    guard Self.isUnavailable(error) else { throw error }
+                }
+            }
+            throw SLToolError.message("这个包名（\(bundleID)）已被其他账号占用，自动加后缀也失败了，换一个 IPA 试试")
+        }
+    }
+
+    static func isUnavailable(_ error: Error) -> Bool {
+        if let portalError = error as? DeveloperPortalError {
+            switch portalError {
+            case .bundleIdentifierUnavailable, .invalidBundleIdentifier:
+                return true
+            default:
+                break
+            }
+        }
+        let text = error.localizedDescription
+        return text.contains("9401") || text.localizedCaseInsensitiveContains("is not available")
+    }
+
     /// 描述文件必须包含当前证书，否则重签会失败。
     func ensureProfile(appID: AppID,
                        bundleID: String,

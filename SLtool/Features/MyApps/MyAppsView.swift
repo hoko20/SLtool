@@ -63,7 +63,6 @@ struct MyAppsView: View {
                     .tint(SLTheme.accent)
                 }
             }
-            .refreshable { await model.refreshAll() }
             .onChange(of: model.pendingImportURL) { _, url in
                 guard let url else { return }
                 model.pendingImportURL = nil

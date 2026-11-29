@@ -31,9 +31,15 @@ final class InstallPipeline: ObservableObject {
     }
 
     func refresh(app: InstalledApp, account: AccountState, pairing: PairingFile, settings: Settings) async throws -> InstalledApp {
+        guard !app.ipaFile.isEmpty else {
+            throw SLToolError.message("这条记录没有缓存的 IPA，请重新选择文件安装")
+        }
         let cacheURL = AppPaths.ipaCache.appendingPathComponent(app.ipaFile)
-        guard FileManager.default.fileExists(atPath: cacheURL.path) else {
-            throw SLToolError.message("找不到缓存的 IPA，请重新选择文件安装")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cacheURL.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue,
+              ((try? cacheURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0 else {
+            throw SLToolError.message("缓存的 IPA 已丢失（可能清理过缓存），请重新选择文件安装")
         }
         return try await perform(ipaURL: cacheURL, cacheName: app.ipaFile, account: account, pairing: pairing, settings: settings, previous: app)
     }
@@ -62,12 +68,17 @@ final class InstallPipeline: ObservableObject {
             // 1. 解包
             advance(.unpack, "读取 IPA…")
             let unpacked = workspace.appendingPathComponent("unpacked", isDirectory: true)
-            try FileManager.default.unzipItem(at: ipaURL, to: unpacked)
+            do {
+                try FileManager.default.unzipItem(at: ipaURL, to: unpacked)
+            } catch {
+                LogStore.shared.error("解包失败：\(error.localizedDescription)")
+                throw SLToolError.message("这个文件无法解压，可能不是有效的 IPA 或已损坏")
+            }
             let appURL = try findApp(in: unpacked)
-            guard let bundle = AppBundle(fileURL: appURL) else {
+            guard var bundle = AppBundle(fileURL: appURL) else {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
-            let bundleID = bundle.bundleIdentifier
+            var bundleID = bundle.bundleIdentifier
             detail = "\(bundle.name) \(bundle.version)"
 
             // 2. 设备
@@ -98,15 +109,39 @@ final class InstallPipeline: ObservableObject {
             if !reusedLocalProfile {
                 _ = try await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
 
+                // 4.1 先解决 Bundle ID：被别的团队占用时自动加后缀，并改写 Info.plist
+                var renamed = false
                 for target in [bundle] + Array(bundle.appExtensions) {
                     advance(.appID, "准备 \(target.bundleIdentifier)…")
+                    let resolved = try await ProvisioningService.shared.ensureAppIDWithFallback(
+                        bundleID: target.bundleIdentifier,
+                        name: target.name,
+                        team: account.team,
+                        session: account.session
+                    )
+                    if appIDIdentifier.isEmpty { appIDIdentifier = resolved.appID.identifier }
+                    if resolved.bundleID != target.bundleIdentifier {
+                        try Self.rewriteBundleIdentifier(at: target.fileURL, to: resolved.bundleID)
+                        renamed = true
+                    }
+                }
+
+                if renamed, let refreshed = AppBundle(fileURL: appURL) {
+                    bundle = refreshed
+                    bundleID = refreshed.bundleIdentifier
+                    detail = "\(bundle.name) \(bundle.version)"
+                    LogStore.shared.info("已改写包名，最终 Bundle ID：\(bundleID)")
+                }
+
+                // 4.2 再申请描述文件（此时用的是最终 Bundle ID）
+                for target in [bundle] + Array(bundle.appExtensions) {
+                    advance(.profile, "申请描述文件…")
                     let appID = try await ProvisioningService.shared.ensureAppID(bundleID: target.bundleIdentifier,
                                                                                  name: target.name,
                                                                                  team: account.team,
                                                                                  session: account.session)
                     if appIDIdentifier.isEmpty { appIDIdentifier = appID.identifier }
 
-                    advance(.profile, "申请描述文件…")
                     let profile = try await ProvisioningService.shared.ensureProfile(appID: appID,
                                                                                     bundleID: target.bundleIdentifier,
                                                                                     certificateSerial: certificate.serial,
@@ -155,7 +190,7 @@ final class InstallPipeline: ObservableObject {
                                 profileData: profiles.first?.data,
                                 extensionProfiles: extensionProfileMap(profiles))
         } catch {
-            let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            let text = Self.friendly(error)
             errorText = text
             LogStore.shared.error("安装失败：\(text)")
             throw SLToolError.message(text)
@@ -164,13 +199,35 @@ final class InstallPipeline: ObservableObject {
 
     // MARK: - 工具
 
-    private func extensionProfileMap(_ profiles: [ProvisioningProfile]) -> [String: Data]? {
-        guard profiles.count > 1 else { return nil }
-        var map: [String: Data] = [:]
-        for profile in profiles.dropFirst() {
-            map[profile.bundleIdentifier] = profile.data
+    static func friendly(_ error: Error) -> String {
+        let raw = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if raw.contains("(1100)") || raw.localizedCaseInsensitiveContains("session has expired") {
+            return "登录会话已过期（1100）。已尝试自动续期仍失败，请到登录页重新登录一次"
         }
-        return map.isEmpty ? nil : map
+        if raw.contains("(9401)") || raw.localizedCaseInsensitiveContains("is not available") {
+            return "包名被占用（9401）：\(raw)"
+        }
+        return raw
+    }
+
+    private func advance(_ next: InstallStep, _ text: String) {
+        if let step {
+            completed.insert(step)
+        }
+        step = next
+        detail = text
+        LogStore.shared.info("[\(next.title)] \(text)")
+    }
+
+    private static func rewriteBundleIdentifier(at appURL: URL, to newID: String) throws {
+        let plistURL = appURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw SLToolError.message("无法读取 \(appURL.lastPathComponent) 的 Info.plist")
+        }
+        plist["CFBundleIdentifier"] = newID
+        let output = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try output.write(to: plistURL)
     }
 
     /// 主应用与全部扩展的描述文件都有效时才复用
@@ -197,13 +254,13 @@ final class InstallPipeline: ObservableObject {
         return result
     }
 
-    private func advance(_ next: InstallStep, _ text: String) {
-        if let step {
-            completed.insert(step)
+    private func extensionProfileMap(_ profiles: [ProvisioningProfile]) -> [String: Data]? {
+        guard profiles.count > 1 else { return nil }
+        var map: [String: Data] = [:]
+        for profile in profiles.dropFirst() {
+            map[profile.bundleIdentifier] = profile.data
         }
-        step = next
-        detail = text
-        LogStore.shared.info("[\(next.title)] \(text)")
+        return map.isEmpty ? nil : map
     }
 
     private func findApp(in directory: URL) throws -> URL {

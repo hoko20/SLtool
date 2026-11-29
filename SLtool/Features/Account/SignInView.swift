@@ -65,6 +65,7 @@ struct SignInView: View {
     }
 
     @State private var activeSheet: SheetKind?
+    @FocusState private var focused: Bool
 
     var body: some View {
         NavigationStack {
@@ -278,53 +279,119 @@ struct SignInView: View {
     }
 
     private var twoFactorForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+        VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+                    .frame(width: 54, height: 54)
+                    .background(SLTheme.accent.opacity(0.12), in: Circle())
+
                 Text("双重验证")
-                    .font(.system(size: 17, weight: .semibold))
-                if vm.loading {
-                    ProgressView().scaleEffect(0.7)
-                }
+                    .font(.system(size: 18, weight: .semibold))
+                Text(hint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(hint)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+            .padding(.top, 6)
 
             HStack(spacing: 8) {
-                TextField("验证码", text: $vm.code)
-                    .keyboardType(.numberPad)
-                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
-                    .padding(12)
-                    .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                Button("提交") {
-                    vm.respond(.verificationCode(vm.code.trimmingCharacters(in: .whitespaces)))
+                ForEach(0..<6, id: \.self) { index in
+                    Text(codeDigit(at: index))
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .frame(width: 40, height: 50)
+                        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(vm.code.count == index ? SLTheme.accent : Color.primary.opacity(0.06),
+                                        lineWidth: vm.code.count == index ? 1.6 : 1)
+                        )
                 }
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-                .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .disabled(vm.code.isEmpty)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+            .background {
+                TextField("", text: $vm.code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .focused($focused)
+                    .opacity(0.01)
+                    .frame(width: 1, height: 1)
             }
 
-            HStack(spacing: 10) {
-                Button("受信任设备") { vm.respond(.requestTrustedDevice) }
-                if let phone = vm.phoneNumbers.first {
-                    Button("短信 \(phone.number.suffix(4))") {
-                        vm.respond(.requestSMS(phoneID: phone.id))
+            SLPrimaryButton(title: "提交验证码", systemImage: "checkmark.circle.fill",
+                            enabled: vm.code.count >= 4) {
+                vm.respond(.verificationCode(vm.code.trimmingCharacters(in: .whitespaces)))
+            }
+
+            VStack(spacing: 8) {
+                Text("其他验证方式")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+
+                HStack(spacing: 10) {
+                    Button {
+                        vm.respond(.requestTrustedDevice)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "desktopcomputer")
+                            Text("受信任设备")
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    if let phone = vm.phoneNumbers.first {
+                        Button {
+                            vm.respond(.requestSMS(phoneID: phone.id))
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "message.fill")
+                                Text("短信 \(phone.number.suffix(4))")
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
-                Spacer()
             }
-            .font(.system(size: 13, weight: .medium))
-            .padding(.top, 2)
+            .padding(.top, 4)
 
-            Button("取消登录", role: .destructive) {
+            Button(role: .destructive) {
                 vm.respond(.cancel)
+            } label: {
+                Text("取消登录")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(SLTheme.danger)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
             }
-            .font(.system(size: 13))
+            .buttonStyle(.plain)
         }
+        .padding(18)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .onAppear { focused = true }
+        .onChange(of: vm.code) { _, value in
+            let digits = value.filter(\.isNumber)
+            if digits.count > 6 {
+                vm.code = String(digits.prefix(6))
+            } else if digits != value {
+                vm.code = digits
+            }
+        }
+    }
+
+    private func codeDigit(at index: Int) -> String {
+        let chars = Array(vm.code)
+        return index < chars.count ? String(chars[index]) : ""
     }
 
     private var hint: String {
