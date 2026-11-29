@@ -309,7 +309,7 @@ final class InstallPipeline: ObservableObject {
             let icon = bundle.iconURL.flatMap { try? Data(contentsOf: $0) }
             let expiry = profiles.first?.expirationDate ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
 
-            if !usedStaging {
+            if !usedStaging, previous?.isSelf != true {
                 Self.saveStaging(from: unpacked, for: bundleID)
             }
 
