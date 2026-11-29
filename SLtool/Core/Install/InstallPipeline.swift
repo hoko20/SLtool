@@ -314,6 +314,13 @@ final class InstallPipeline: ObservableObject {
             return record
         } catch {
             let text = Self.friendly(error)
+
+            // 签名身份失效：本地证书大概率已被吊销，清掉缓存让下次自动重建
+            if text.contains("0xe8008018") {
+                CertificateService.shared.clearCache()
+                LogStore.shared.warn("检测到证书失效，已清除本地证书缓存")
+            }
+
             errorText = text
             LogStore.shared.error("安装失败：\(text)")
             throw SLToolError.message(text)
@@ -328,7 +335,7 @@ final class InstallPipeline: ObservableObject {
             return "登录会话已过期（1100）。已尝试自动续期仍失败，请到登录页重新登录一次"
         }
         if raw.contains("0xe8008018") || raw.localizedCaseInsensitiveContains("identity used to sign") {
-            return "签名证书已失效（0xe8008018）：证书可能被吊销，到「设置 → 签名证书」点重新创建后再装"
+            return "签名证书已失效（0xe8008018）。已清除本地证书缓存，直接点「重试」会自动申请新证书"
         }
         if raw.contains("(9401)") || raw.localizedCaseInsensitiveContains("is not available") {
             return "包名被占用（9401）：\(raw)"
