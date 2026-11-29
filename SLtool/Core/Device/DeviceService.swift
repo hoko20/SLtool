@@ -77,9 +77,11 @@ final class DeviceService: ObservableObject {
                 LogStore.shared.info("启动回环隧道…")
                 try await Minimuxer.shared.emproxy.start()
 
-                LogStore.shared.info("启动设备通道…")
+                LogStore.shared.info("启动设备通道…（\(pairing.modeText)）")
+                let preferred: PairingProtocol? = pairing.isRemote ? .rppairing : .lockdown
                 try await Minimuxer.shared.core.start(pairingFile: pairing.content,
-                                                      mountPath: AppPaths.documents.path)
+                                                      mountPath: AppPaths.documents.path,
+                                                      preferred: preferred)
                 didStart = true
             }
 

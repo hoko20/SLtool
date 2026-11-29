@@ -22,7 +22,7 @@ struct PairingView: View {
                             .foregroundStyle(.secondary)
                         if let pairing = model.pairing {
                             HStack(spacing: 8) {
-                                SLBadge(text: "已导入", color: SLTheme.success)
+                                SLBadge(text: "已导入 · \(pairing.modeText)", color: SLTheme.success)
                                 Text(pairing.summary)
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(.secondary)

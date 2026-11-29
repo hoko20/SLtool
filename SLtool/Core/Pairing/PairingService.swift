@@ -1,13 +1,24 @@
 import Foundation
+import Minimuxer
 
 struct PairingFile: Codable, Equatable {
     var content: String
     var udid: String?
+    var identifier: String?
+    /// "lockdown"（老式）或 "rppairing"（iOS 17+ 远程配对）
+    var mode: String?
     var importedAt: Date = Date()
 
+    var isRemote: Bool { mode == "rppairing" }
+
+    var modeText: String {
+        isRemote ? "远程配对" : "本机配对"
+    }
+
     var summary: String {
-        guard let udid else { return "已导入" }
-        return String(udid.prefix(8)) + "…" + String(udid.suffix(4))
+        let value = udid ?? identifier
+        guard let value, value.count > 6 else { return modeText }
+        return String(value.prefix(8)) + "…" + String(value.suffix(4))
     }
 }
 
@@ -39,18 +50,30 @@ final class PairingService {
         guard !trimmed.isEmpty else { throw SLToolError.message("配对文件内容为空") }
 
         guard let data = trimmed.data(using: .utf8),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+              let raw = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let plist = raw as? [String: Any] else {
             throw SLToolError.message("不是有效的配对文件（plist 解析失败）")
         }
 
-        let udid = plist["UDID"] as? String
-        let hasHost = (plist["HostID"] as? String) != nil
-        let hasDevice = (plist["DeviceCertificate"] as? Data) != nil
-        guard udid != nil || hasHost || hasDevice else {
-            throw SLToolError.message("配对文件缺少必要字段（UDID / HostID / DeviceCertificate）")
+        // 交给 minimuxer 的解析器判断：它同时支持 lockdown 与 iOS 17+ 的 rppairing
+        var sendable: [String: any Sendable] = [:]
+        for (key, value) in plist {
+            if let value = value as? any Sendable { sendable[key] = value }
         }
 
-        let file = PairingFile(content: trimmed, udid: udid)
+        let mode: PairingProtocol
+        do {
+            mode = try PairingFileParser.validatePairingFile(from: sendable)
+        } catch {
+            throw SLToolError.message(Self.explain(error, plist: plist))
+        }
+
+        let udid = plist["UDID"] as? String
+        let identifier = plist["identifier"] as? String
+        let file = PairingFile(content: trimmed,
+                               udid: udid,
+                               identifier: identifier,
+                               mode: mode == .rppairing ? "rppairing" : "lockdown")
         current = file
         Store.shared.write(file, to: storeKey)
         LogStore.shared.info("配对文件已导入")
@@ -83,6 +106,23 @@ final class PairingService {
             }
         }
         return nil
+    }
+
+    private static func explain(_ error: Error, plist: [String: Any]) -> String {
+        if let pairingError = error as? PairingError {
+            switch pairingError {
+            case .incomplete(let proto, let missing):
+                if proto == .rppairing {
+                    return "远程配对文件缺少字段：\(missing.joined(separator: "、"))（需要 private_key / public_key / identifier）"
+                }
+                return "配对文件缺少字段：\(missing.joined(separator: "、"))"
+            case .ambiguous:
+                return "这份文件同时像两种配对格式，无法判断类型"
+            case .invalidPlist(let reason):
+                return "配对文件内容无法识别：\(reason)"
+            }
+        }
+        return error.localizedDescription
     }
 
     func clear() {
