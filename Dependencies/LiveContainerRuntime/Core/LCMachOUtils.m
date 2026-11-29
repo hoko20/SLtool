@@ -1,6 +1,7 @@
 ﻿@import Darwin;
 @import Foundation;
 @import MachO;
+#import "LCMachOUtils.h"
 #import "litehook.h"
 #include "dyld_cache_format.h"
 
