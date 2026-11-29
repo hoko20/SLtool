@@ -391,10 +391,10 @@ private extension MyAppsView {
 private struct AppCard: View {
     let app: InstalledApp
     let onRefresh: () -> Void
+    var isWorking: Bool = false
     let onOpen: () -> Void
     let onJIT: () -> Void
     let onSelfRefresh: () -> Void
-    var isWorking: Bool = false
     let onDelete: () -> Void
 
     private var expiryColor: Color {
