@@ -7,20 +7,6 @@ final class ProvisioningService {
 
     private let portal = DeveloperPortal()
 
-    func ensureDevice(udid: String, team: Team, session: Session) async throws -> String {
-        let devices = (try? await portal.fetchDevices(for: team, session: session)) ?? []
-        if devices.contains(where: { $0.identifier == udid }) {
-            return udid
-        }
-        LogStore.shared.info("注册新设备 \(udid)")
-        _ = try await portal.registerDevice(name: "SLtool Device",
-                                           identifier: udid,
-                                           type: .iPhone,
-                                           team: team,
-                                           session: session)
-        return udid
-    }
-
     func fetchAppIDs(team: Team, session: Session) async throws -> [AppID] {
         try await portal.fetchAppIDs(for: team, session: session)
     }
@@ -84,8 +70,9 @@ final class ProvisioningService {
         throw SLToolError.message("找不到当前证书的门户 ID，请到「设置 → 签名证书」重新创建证书")
     }
 
-    /// 免费账号每年只能注册有限设备，注册后要确认真的存在
-    private func ensureDeviceRegistered(udid: String, team: Team, session: Session) async throws -> String {
+    /// 免费账号每年只能注册有限设备，注册后要确认真的存在。
+    /// 这是设备注册的唯一入口：描述文件申请内部会调用，流水线不再重复请求。
+    func ensureDevice(udid: String, team: Team, session: Session) async throws -> String {
         var devices = (try? await portal.fetchDevices(for: team, session: session)) ?? []
         if devices.contains(where: { $0.identifier == udid }) {
             return udid
@@ -152,10 +139,11 @@ final class ProvisioningService {
                                                                        team: team,
                                                                        session: session)
             let containsOurCert = profile.certificates.contains { $0.serialNumberHex.lowercased() == certificateSerial.lowercased() }
-            if containsOurCert {
+            let containsOurDevice = profile.deviceIDs.contains(udid)
+            if containsOurCert && containsOurDevice {
                 return profile
             }
-            LogStore.shared.warn("团队级描述文件不含本地证书，改为按证书显式创建")
+            LogStore.shared.warn("团队级描述文件不含本地证书或设备，改为按证书显式创建")
         } catch {
             LogStore.shared.warn("团队级申请失败，回退手动创建：\(error.localizedDescription)")
         }
@@ -164,7 +152,7 @@ final class ProvisioningService {
                                                             provided: certificateID,
                                                             team: team,
                                                             session: session)
-        let resolvedDeviceID = try await ensureDeviceRegistered(udid: udid, team: team, session: session)
+        let resolvedDeviceID = try await ensureDevice(udid: udid, team: team, session: session)
 
         LogStore.shared.info("手动创建描述文件…")
         return try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",

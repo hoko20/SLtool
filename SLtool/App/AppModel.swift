@@ -372,8 +372,13 @@ final class AppModel: ObservableObject {
         account = nil
         store.remove("account")
         CertificateService.shared.clearCache()
+        AnisetteService.shared.clearCache()
+        PairingService.shared.clear()
         device.reset()
-        LogStore.shared.info("已退出登录")
+        sessionCheck = .unknown
+        pairing = nil
+        banner = "已退出登录，账号与配对凭据已清除（安装记录和容器数据保留）"
+        LogStore.shared.info("已退出登录并清除账号、证书、配对与 Anisette 凭据")
     }
 
     // MARK: - 设备
@@ -469,7 +474,11 @@ final class AppModel: ObservableObject {
 
         bulkTotal = targets.count
         bulkDone = 0
-        activeTask = InstallTask(kind: .refresh(targets[0]), title: targets[0].name)
+        // targets 可能为空（例如只装了 SLtool 自己）：此时不预先建任务卡，
+        // 后面的 refreshSelf() 会用自己的任务卡接管，避免数组越界崩溃。
+        if let first = targets.first {
+            activeTask = InstallTask(kind: .refresh(first), title: first.name)
+        }
 
         var succeeded = 0
         var failures: [String] = []
@@ -635,8 +644,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func exportBackup() throws -> URL {
-        try BackupService.export(apps: installed)
+    func exportBackup(includeCredentials: Bool = false) throws -> URL {
+        try BackupService.export(apps: installed, includeCredentials: includeCredentials)
     }
 
     func restoreBackup(from url: URL) throws -> Int {
@@ -657,8 +666,9 @@ final class AppModel: ObservableObject {
     func openApp(_ app: InstalledApp) {
         guard let url = URL(string: "\(app.bundleIdentifier)://") else { return }
         UIApplication.shared.open(url, options: [:]) { ok in
-            if !ok {
-                Task { @MainActor in self.banner = "该应用没有可用的打开方式" }
+            guard !ok else { return }
+            Task { @MainActor in
+                self.banner = "\(app.name) 未注册 \(app.bundleIdentifier):// 打开方式，请在桌面手动打开"
             }
         }
     }

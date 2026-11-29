@@ -3,6 +3,45 @@ import SwiftUI
 import SideSign
 import ZIPFoundation
 
+/// 重文件 IO 统一放到后台线程执行，避免 @MainActor 流水线被解包 / 打包 / 大文件读写卡住界面。
+private enum PipelineIO {
+    static func copy(from source: URL, to destination: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let accessed = source.startAccessingSecurityScopedResource()
+            defer { if accessed { source.stopAccessingSecurityScopedResource() } }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: source, to: destination)
+        }.value
+    }
+
+    static func unzip(_ source: URL, to destination: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.unzipItem(at: source, to: destination)
+        }.value
+    }
+
+    static func zip(_ source: URL, to destination: URL, keepParent: Bool = false) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.zipItem(at: source, to: destination, shouldKeepParent: keepParent)
+        }.value
+    }
+
+    static func readData(_ url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+    }
+
+    static func writeData(_ data: Data, to url: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try data.write(to: url, options: .atomic)
+        }.value
+    }
+}
+
 /// 安装流水线：解包 → 连接设备 → App ID → 描述文件 → 签名 → 打包 → 传输 → 安装。
 @MainActor
 final class InstallPipeline: ObservableObject {
@@ -21,7 +60,7 @@ final class InstallPipeline: ObservableObject {
     func install(ipa sourceURL: URL, account: AccountState, pairing: PairingFile, settings: Settings) async throws -> InstalledApp {
         let cacheName = "\(UUID().uuidString).ipa"
         let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
-        try copyFile(from: sourceURL, to: cacheURL)
+        try await PipelineIO.copy(from: sourceURL, to: cacheURL)
         do {
             return try await perform(ipaURL: cacheURL, cacheName: cacheName, account: account, pairing: pairing, settings: settings, previous: nil)
         } catch {
@@ -67,11 +106,11 @@ final class InstallPipeline: ObservableObject {
         if let url = URL(string: updateURL), !updateURL.isEmpty {
             advance(.unpack, "下载最新 SLtool…")
             sourceIPA = try await download(from: url, to: workspace)
-            try validateSelfIPA(at: sourceIPA, workspace: workspace)
+            try await validateSelfIPA(at: sourceIPA, workspace: workspace)
             LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
         } else {
             advance(.unpack, "打包当前 SLtool…")
-            sourceIPA = try packCurrentBundle(in: workspace)
+            sourceIPA = try await packCurrentBundle(in: workspace)
         }
 
         return try await perform(ipaURL: sourceIPA,
@@ -82,17 +121,19 @@ final class InstallPipeline: ObservableObject {
                                  previous: previous)
     }
 
-    private func packCurrentBundle(in workspace: URL) throws -> URL {
+    private func packCurrentBundle(in workspace: URL) async throws -> URL {
         let stage = workspace.appendingPathComponent("stage", isDirectory: true)
         let payload = stage.appendingPathComponent("Payload", isDirectory: true)
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
 
-        let appName = Bundle.main.bundleURL.lastPathComponent
-        try FileManager.default.copyItem(at: Bundle.main.bundleURL,
-                                         to: payload.appendingPathComponent(appName))
+        let source = Bundle.main.bundleURL
+        let destination = payload.appendingPathComponent(source.lastPathComponent)
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.copyItem(at: source, to: destination)
+        }.value
 
         let ipa = workspace.appendingPathComponent("self.ipa")
-        try FileManager.default.zipItem(at: stage, to: ipa, shouldKeepParent: false)
+        try await PipelineIO.zip(stage, to: ipa)
         return ipa
     }
 
@@ -108,16 +149,16 @@ final class InstallPipeline: ObservableObject {
         }
 
         let target = workspace.appendingPathComponent("downloaded.ipa")
-        try data.write(to: target)
+        try await PipelineIO.writeData(data, to: target)
         return target
     }
 
     /// 确认下载到的包确实是 SLtool，避免把别的应用当自身装进去
-    private func validateSelfIPA(at ipaURL: URL, workspace: URL) throws {
+    private func validateSelfIPA(at ipaURL: URL, workspace: URL) async throws {
         let checkDir = workspace.appendingPathComponent("validate", isDirectory: true)
         try? FileManager.default.removeItem(at: checkDir)
-        try FileManager.default.unzipItem(at: ipaURL, to: checkDir)
         defer { try? FileManager.default.removeItem(at: checkDir) }
+        try await PipelineIO.unzip(ipaURL, to: checkDir)
 
         let appURL = try findApp(in: checkDir)
         guard let info = Bundle(url: appURL)?.infoDictionary,
@@ -125,8 +166,13 @@ final class InstallPipeline: ObservableObject {
             throw SLToolError.message("下载的 IPA 无法解析")
         }
         let current = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
-        guard bundleID.hasPrefix(current) || current.hasPrefix(bundleID) else {
-            throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)）")
+        guard bundleID == current else {
+            throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)，应为 \(current)）")
+        }
+        guard let executable = info["CFBundleExecutable"] as? String,
+              !executable.isEmpty,
+              FileManager.default.fileExists(atPath: appURL.appendingPathComponent(executable).path) else {
+            throw SLToolError.message("下载的 IPA 缺少主程序，可能已损坏或不是完整安装包")
         }
     }
 
@@ -169,7 +215,7 @@ final class InstallPipeline: ObservableObject {
                 advance(.unpack, "读取 IPA…")
                 unpacked = workspace.appendingPathComponent("unpacked", isDirectory: true)
                 do {
-                    try FileManager.default.unzipItem(at: ipaURL, to: unpacked)
+                    try await PipelineIO.unzip(ipaURL, to: unpacked)
                 } catch {
                     LogStore.shared.error("解包失败：\(error.localizedDescription)")
                     throw SLToolError.message("这个文件无法解压，可能不是有效的 IPA 或已损坏")
@@ -219,9 +265,8 @@ final class InstallPipeline: ObservableObject {
             }
 
             if !reusedLocalProfile {
-                // 团队级描述文件不依赖显式注册，失败也不阻断
-                _ = try? await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
-
+                // 设备注册统一由 ensureProfile 内部完成（团队级描述文件也会校验 UDID），
+                // 这里不再单独发一次冗余请求。
                 // 4.1 先解决 Bundle ID：被别的团队占用时自动加后缀，并改写 Info.plist
                 //     主应用改名后，扩展必须同步改成「新主前缀 + 原后缀」，否则 installd 会拒绝
                 var renamed = false
@@ -303,8 +348,8 @@ final class InstallPipeline: ObservableObject {
             if FileManager.default.fileExists(atPath: signedIPA.path) {
                 try FileManager.default.removeItem(at: signedIPA)
             }
-            try FileManager.default.zipItem(at: unpacked, to: signedIPA, shouldKeepParent: false)
-            let data = try Data(contentsOf: signedIPA)
+            try await PipelineIO.zip(unpacked, to: signedIPA)
+            let data = try await PipelineIO.readData(signedIPA)
 
             let icon = bundle.iconURL.flatMap { try? Data(contentsOf: $0) }
             let expiry = profiles.first?.expirationDate ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
@@ -525,12 +570,4 @@ final class InstallPipeline: ObservableObject {
         return app
     }
 
-    private func copyFile(from source: URL, to destination: URL) throws {
-        let accessed = source.startAccessingSecurityScopedResource()
-        defer { if accessed { source.stopAccessingSecurityScopedResource() } }
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
-        try FileManager.default.copyItem(at: source, to: destination)
-    }
 }

@@ -28,6 +28,8 @@ final class LogStore: ObservableObject {
 
     private let maxCount = 500
     private let fileURL = AppPaths.support.appendingPathComponent("log.json")
+    private let persistQueue = DispatchQueue(label: "com.hoko20.SLtool.logpersist", qos: .utility)
+    private var pendingPersist: DispatchWorkItem?
 
     private init() {
         if let data = try? Data(contentsOf: fileURL),
@@ -42,6 +44,8 @@ final class LogStore: ObservableObject {
 
     func clear() {
         DispatchQueue.main.async {
+            self.pendingPersist?.cancel()
+            self.pendingPersist = nil
             self.entries = []
             try? FileManager.default.removeItem(at: self.fileURL)
         }
@@ -51,7 +55,7 @@ final class LogStore: ObservableObject {
         guard !ids.isEmpty else { return }
         DispatchQueue.main.async {
             self.entries.removeAll { ids.contains($0.id) }
-            self.persist()
+            self.schedulePersist()
         }
     }
 
@@ -62,12 +66,20 @@ final class LogStore: ObservableObject {
             if self.entries.count > self.maxCount {
                 self.entries.removeLast(self.entries.count - self.maxCount)
             }
-            self.persist()
+            self.schedulePersist()
         }
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder.sl.encode(entries.prefix(maxCount).map { $0 }) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+    /// 密集日志合并写入：0.4 秒内的多次追加只落盘一次，编码放到后台队列，避免主线程 IO 放大
+    private func schedulePersist() {
+        pendingPersist?.cancel()
+        let snapshot = entries.prefix(maxCount).map { $0 }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard let data = try? JSONEncoder.sl.encode(snapshot) else { return }
+            try? data.write(to: self.fileURL, options: .atomic)
+        }
+        pendingPersist = item
+        persistQueue.asyncAfter(deadline: .now() + 0.4, execute: item)
     }
 }

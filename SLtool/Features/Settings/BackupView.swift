@@ -8,6 +8,7 @@ struct BackupView: View {
     @State private var working = false
     @State private var message: String?
     @State private var failed = false
+    @State private var includeCredentials = false
 
     var body: some View {
         ScrollView {
@@ -22,6 +23,19 @@ struct BackupView: View {
                         Text("不包含应用内部数据（聊天记录、账号等），那部分需要应用自己支持导出。")
                             .font(.system(size: 11))
                             .foregroundStyle(SLTheme.warning)
+                        Text("默认不含 Apple ID 会话、配对与 Anisette 凭据，可安全分享。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SLTheme.success)
+                        Toggle(isOn: $includeCredentials) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("包含登录凭据（仅自己保管）")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("勾选后备份含明文会话令牌，切勿发给他人")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(SLTheme.warning)
+                            }
+                        }
+                        .tint(SLTheme.warning)
                     }
                 }
 
@@ -75,6 +89,7 @@ struct BackupView: View {
         .background(SLTheme.background)
         .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: includeCredentials) { _, _ in exported = nil }
         .sheet(isPresented: $showPicker) {
             DocumentPicker(types: [.data]) { url in
                 showPicker = false
@@ -90,7 +105,7 @@ struct BackupView: View {
         message = nil
         defer { working = false }
         do {
-            exported = try model.exportBackup()
+            exported = try model.exportBackup(includeCredentials: includeCredentials)
         } catch {
             failed = true
             message = error.localizedDescription

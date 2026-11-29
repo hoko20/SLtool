@@ -101,10 +101,15 @@ final class PairingService {
                                                                   options: [.skipsHiddenFiles])) ?? []
         let allowed: Set<String> = ["mobiledevicepairing", "plist", "pairing", "txt", "json", ""]
 
-        for file in files {
+        // 只认文件名明确是配对文件的（含 pairing / 配对），避免把任意 plist/json 误当配对文件导入。
+        let candidates = files.filter { file in
+            let base = (file.lastPathComponent as NSString).deletingPathExtension.lowercased()
+            return (base.contains("pairing") || base.contains("配对")) && allowed.contains(file.pathExtension.lowercased())
+        }
+
+        for file in candidates {
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             guard size > 0, size < 512_000 else { continue }
-            guard allowed.contains(file.pathExtension.lowercased()) else { continue }
             guard let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
             if let imported = try? importText(content) {
                 LogStore.shared.info("已自动识别配对文件：\(file.lastPathComponent)")

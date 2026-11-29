@@ -38,7 +38,7 @@ struct ContainerView: View {
                             .foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("这一阶段完成导入、归档与列表。运行容器内应用需要 LiveContainer 运行时，下一阶段接入；届时每个应用会用你自己的证书重签后在本进程内启动。")
+                    Text("当前版本仅支持导入、归档与列表，容器内应用暂不可运行（进程入口接管尚未接入）。未来接入后，每个应用会用你自己的证书重签后在本进程内启动。")
                 }
 
                 if let error {
@@ -122,12 +122,12 @@ struct ContainerView: View {
 
             Spacer(minLength: 4)
 
-            Text("待运行")
+            Text("暂不可运行")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SLTheme.warning)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+                .background(SLTheme.warning.opacity(0.12), in: Capsule())
         }
         .padding(.vertical, 3)
     }

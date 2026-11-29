@@ -65,4 +65,4 @@ xcodebuild -project SLtool.xcodeproj -scheme SLtool -sdk iphoneos \
 - 免费 Apple ID 签发的应用有效期 7 天，到期需刷新。
 - 数据保存在 App 私有目录，卸载 App 会清除；卸载应用后需重新导入 IPA。
 - iOS 17 及以上若安装时提示设备无响应，通常是设备端缺少可用的隧道接口，需要在设备上打开 LocalDevVPN 之类的隧道应用。
-- 最低 iOS 16。
+- 最低 iOS 26（界面使用 iOS 26 的 Liquid Glass API，工程部署目标为 iOS 26.0）。

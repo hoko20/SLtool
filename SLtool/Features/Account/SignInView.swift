@@ -15,18 +15,36 @@ final class SignInViewModel: ObservableObject {
         { [weak self] request in
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TwoFactorResponse, Error>) in
                 Task { @MainActor in
-                    self?.continuation = continuation
-                    self?.twoFactor = request
-                    self?.code = ""
+                    guard let self else {
+                        continuation.resume(throwing: SLToolError.message("登录页面已关闭，验证中断"))
+                        return
+                    }
+                    // SideSign 可能就同一个 2FA 请求回调多次（重试 / 重新发送）。
+                    // 旧 continuation 若不 resume 会让登录永久挂起，先让它带错误结束。
+                    let previous = self.continuation
+                    self.continuation = continuation
+                    self.twoFactor = request
+                    self.code = ""
+                    previous?.resume(throwing: SLToolError.message("验证请求已更新，请重新提交"))
                 }
             }
         }
     }
 
     func respond(_ response: TwoFactorResponse) {
-        continuation?.resume(returning: response)
+        // 先取出并清空，避免并发下重复 resume 同一个 continuation
+        let pending = continuation
         continuation = nil
         twoFactor = nil
+        pending?.resume(returning: response)
+    }
+
+    /// 登录结束（成功、失败或取消）时收尾，防止未响应的 continuation 泄漏
+    func cancelPendingVerification() {
+        let pending = continuation
+        continuation = nil
+        twoFactor = nil
+        pending?.resume(throwing: SLToolError.message("登录已结束，验证请求已取消"))
     }
 
     var phoneNumbers: [TrustedPhoneNumber] {
@@ -473,6 +491,7 @@ struct SignInView: View {
         defer {
             vm.loading = false
             startedAt = nil
+            vm.cancelPendingVerification()
         }
 
         do {

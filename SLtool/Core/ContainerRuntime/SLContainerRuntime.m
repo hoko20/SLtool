@@ -54,12 +54,12 @@ static NSString *const SLContainerErrorDomain = @"SLContainer";
         return NO;
     }
 
-    // 进程入口接管（把控制权交给 LCBootstrap 加载 guest 的 main）在下一阶段实现，
-    // 这里返回可区分的错误码，便于界面明确提示，而不是静默失败。
+    // 进程入口接管（把控制权交给 LCBootstrap 加载 guest 的 main）尚未实现。
+    // 这里返回可区分的错误码与明确文案，避免界面静默失败或误导用户。
     if (error) {
         *error = [NSError errorWithDomain:SLContainerErrorDomain code:4
                                  userInfo:@{NSLocalizedDescriptionKey:
-                                    @"运行时环境已就绪，但进程入口接管尚未接入（下一阶段）"}];
+                                    @"当前版本暂不支持在容器内启动应用：进程入口接管尚未接入。已导入的应用仅作归档保存。"}];
     }
     return NO;
 }
