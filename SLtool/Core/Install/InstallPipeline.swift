@@ -119,7 +119,8 @@ final class InstallPipeline: ObservableObject {
                                  account: account,
                                  pairing: pairing,
                                  settings: settings,
-                                 previous: previous)
+                                 previous: previous,
+                                 isSelfSign: true)
     }
 
     private func packCurrentBundle(in workspace: URL) async throws -> URL {
@@ -174,14 +175,11 @@ final class InstallPipeline: ObservableObject {
               let bundleID = info["CFBundleIdentifier"] as? String else {
             throw SLToolError.message("下载的 IPA 无法解析")
         }
-        let current = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
-        // App ID 被 9401 占用时安装流程会给包名加团队后缀（如 .pjp25lqznx），
-        // 而 CI 产物始终是基础 ID。因此只要两者同属 SLtool 即可：
-        // 完全相等，或下载的是基础 ID、当前是它加后缀，或反之。
-        let baseID = "com.hoko20.SLtool"
-        let isSelf = bundleID == current
-            || (bundleID == baseID && current.hasPrefix(baseID + "."))
-            || (current == baseID && bundleID.hasPrefix(baseID + "."))
+        let current = Bundle.main.bundleIdentifier ?? Settings.selfBaseBundleID
+        // CI 产物始终是基础 ID；本机可能是「团队前缀.基础 ID」或历史遗留的「基础 ID.后缀」。
+        let baseID = Settings.selfBaseBundleID
+        // 只要包含 com.hoko20.SLtool 这段就认定是自身（兼容任意团队前缀/历史后缀）
+        let isSelf = bundleID.contains(baseID) && current.contains(baseID)
         guard isSelf else {
             throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)，当前安装为 \(current)）")
         }
@@ -200,7 +198,8 @@ final class InstallPipeline: ObservableObject {
                          pairing: PairingFile,
                          settings: Settings,
                          previous: InstalledApp?,
-                         reuseStaging: Bool = false) async throws -> InstalledApp {
+                         reuseStaging: Bool = false,
+                         isSelfSign: Bool = false) async throws -> InstalledApp {
         running = true
         completed = []
         errorText = nil
@@ -250,6 +249,20 @@ final class InstallPipeline: ObservableObject {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
 
+            // 自身签名：固定为设置里的「前缀.com.hoko20.SLtool」，避免 9401 随机后缀导致
+            // 每次续签都换包名、占用免费账号 3 个应用名额，且刷新无法覆盖旧记录。
+            if isSelfSign {
+                let fixed = Settings.selfBundleID(prefix: settings.bundleIDPrefix)
+                if bundle.bundleIdentifier != fixed {
+                    try Self.rewriteBundleIdentifier(at: bundle.fileURL, to: fixed)
+                    guard let refreshed = AppBundle(fileURL: appURL) else {
+                        throw SLToolError.message("改写自身包名后无法重新解析应用")
+                    }
+                    bundle = refreshed
+                    LogStore.shared.info("自身签名包名固定为 \(fixed)")
+                }
+            }
+
             // 对应 SideStore 的 verifyApp：包结构、可执行文件、系统版本
             try Self.verify(appURL: appURL, bundle: bundle)
             var bundleID = bundle.bundleIdentifier
@@ -271,6 +284,7 @@ final class InstallPipeline: ObservableObject {
             if let previous,
                let cached = Self.reusableProfiles(previous: previous,
                                                   bundle: bundle,
+                                                  expectedBundleID: bundleID,
                                                   udid: udid,
                                                   certificateSerial: certificate.serial) {
                 reusedLocalProfile = true
@@ -289,12 +303,23 @@ final class InstallPipeline: ObservableObject {
                 let originalMainID = bundle.bundleIdentifier
 
                 advance(.appID, "准备 \(originalMainID)…")
-                let resolvedMain = try await ProvisioningService.shared.ensureAppIDWithFallback(
-                    bundleID: originalMainID,
-                    name: bundle.name,
-                    team: account.team,
-                    session: account.session
-                )
+                let resolvedMain: (bundleID: String, appID: AppID)
+                if isSelfSign {
+                    // 自身签名标识必须固定：被占用时直接提示改前缀，不能随机加后缀
+                    resolvedMain = try await ProvisioningService.shared.ensureAppID(
+                        bundleID: originalMainID,
+                        name: bundle.name,
+                        team: account.team,
+                        session: account.session
+                    )
+                } else {
+                    resolvedMain = try await ProvisioningService.shared.ensureAppIDWithFallback(
+                        bundleID: originalMainID,
+                        name: bundle.name,
+                        team: account.team,
+                        session: account.session
+                    )
+                }
                 if appIDIdentifier.isEmpty { appIDIdentifier = resolvedMain.appID.identifier }
 
                 let finalMainID = resolvedMain.bundleID
@@ -308,12 +333,19 @@ final class InstallPipeline: ObservableObject {
                     let derived = ext.bundleIdentifier.replacingOccurrences(of: originalMainID, with: finalMainID)
                     advance(.appID, "准备 \(derived)…")
 
-                    let resolvedExt = try await ProvisioningService.shared.ensureAppIDWithFallback(
-                        bundleID: derived,
-                        name: ext.name,
-                        team: account.team,
-                        session: account.session
-                    )
+                    let resolvedExt: (bundleID: String, appID: AppID)
+                    if isSelfSign {
+                        resolvedExt = (derived, try await ProvisioningService.shared.ensureAppID(
+                            bundleID: derived, name: ext.name,
+                            team: account.team, session: account.session))
+                    } else {
+                        resolvedExt = try await ProvisioningService.shared.ensureAppIDWithFallback(
+                            bundleID: derived,
+                            name: ext.name,
+                            team: account.team,
+                            session: account.session
+                        )
+                    }
                     if resolvedExt.bundleID != ext.bundleIdentifier {
                         try Self.rewriteBundleIdentifier(at: ext.fileURL, to: resolvedExt.bundleID)
                         renamed = true
@@ -545,12 +577,15 @@ final class InstallPipeline: ObservableObject {
     /// 主应用与全部扩展的描述文件都有效时才复用
     private static func reusableProfiles(previous: InstalledApp,
                                          bundle: AppBundle,
+                                         expectedBundleID: String,
                                          udid: String,
                                          certificateSerial: String) -> [ProvisioningProfile]? {
         func valid(_ data: Data?) -> ProvisioningProfile? {
             guard let data, let profile = try? ProvisioningProfile(data: data) else { return nil }
             guard profile.expirationDate > Date().addingTimeInterval(3600) else { return nil }
             guard profile.deviceIDs.contains(udid) else { return nil }
+            // 前缀变了就必须重新申请，否则签名身份与包名不符会被 installd 拒绝
+            guard profile.bundleIdentifier == expectedBundleID else { return nil }
             guard profile.certificates.contains(where: { $0.serialNumberHex == certificateSerial }) else { return nil }
             return profile
         }

@@ -2,6 +2,7 @@
 #import "LCSharedUtils.h"
 #import "utils.h"
 #include <crt_externs.h>
+#include <sys/stat.h>
 
 static NSString *const SLContainerGroupID = @"group.com.hoko20.SLtool";
 static NSString *const SLContainerErrorDomain = @"SLContainer";
@@ -116,7 +117,11 @@ static void SLGuestStartupHook(void) {
 
     // LC 的 invokeAppMain 读 ~/Documents/Applications/<bundleID>/LCAppInfo.plist
     NSString *guestDir = [applications stringByAppendingPathComponent:bundleID];
-    if ([fm fileExistsAtPath:guestDir]) {
+    // fileExistsAtPath: 会跟随符号链接：链接悬空（目标目录被重新导入／清理）时返回 NO，
+    // 旧链接就不会被删除，createSymbolicLink 随即报「已存在同名文件」。
+    // 用 lstat 判断链接本身，无论是否悬空都能清掉；removeItemAtPath 只删链接不删目标。
+    struct stat linkStat;
+    if (lstat([guestDir fileSystemRepresentation], &linkStat) == 0) {
         if (![fm removeItemAtPath:guestDir error:error]) return nil;
     }
     if (![fm createSymbolicLinkAtPath:guestDir withDestinationPath:bundlePath error:error]) return nil;

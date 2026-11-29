@@ -90,11 +90,29 @@ struct Settings: Codable {
     var ddiMirrorPrefix: String = ""
     /// 自身续签用的 IPA 下载地址（空 = 用当前包重新签名）
     var selfUpdateURL: String = ""
+    /// 自身签名用的 Bundle ID 前缀（一般是证书团队 ID）。
+    /// 留空用 com.hoko20.SLtool；填写后变成「前缀.com.hoko20.SLtool」，标识固定、刷新时覆盖安装。
+    var bundleIDPrefix: String = ""
     /// 安装时移除应用扩展（每个扩展会占用一个 App ID）
     var stripExtensions: Bool = true
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
+
+    static let selfBaseBundleID = "com.hoko20.SLtool"
+
+    /// 自身签名的固定 Bundle ID。前缀一般是证书团队 ID，会自动去掉首尾的点与空白。
+    /// 留空 → com.hoko20.SLtool；填写 ABC → ABC.com.hoko20.SLtool。
+    static func selfBundleID(prefix raw: String) -> String {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !cleaned.isEmpty else { return selfBaseBundleID }
+        // 用户直接粘贴了完整包名（含历史遗留的前后缀）时也兼容，避免拼出重复前缀
+        if cleaned.contains(selfBaseBundleID) {
+            return cleaned
+        }
+        return cleaned + "." + selfBaseBundleID
+    }
 
     static let defaultAnisetteListURL = "https://servers.sidestore.io/servers.json"
 
@@ -117,6 +135,7 @@ struct Settings: Codable {
         enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false
         ddiMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .ddiMirrorPrefix) ?? ""
         selfUpdateURL = try c.decodeIfPresent(String.self, forKey: .selfUpdateURL) ?? ""
+        bundleIDPrefix = try c.decodeIfPresent(String.self, forKey: .bundleIDPrefix) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"

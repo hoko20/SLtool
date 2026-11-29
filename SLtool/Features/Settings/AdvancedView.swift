@@ -230,6 +230,20 @@ struct AdvancedView: View {
                 Text("续签过程不会在 IPA 缓存里留副本，完成后临时文件自动删除。")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
+
+                Divider()
+
+                field(label: "自身签名标识（团队 ID 前缀）",
+                      text: binding(\.bundleIDPrefix),
+                      placeholder: "留空 = com.hoko20.SLtool")
+
+                Text("填团队 ID 得到「团队ID.com.hoko20.SLtool」，标识固定、刷新时覆盖安装。若设备上已装着旧版（如 团队ID.com.hoko20.SLtool.团队ID），直接把那个完整标识粘贴进来即可原样覆盖，不占新名额。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+
+                Text("当前标识：\(Settings.selfBundleID(prefix: model.settings.bundleIDPrefix))")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(SLTheme.accent)
             }
         }
     }
