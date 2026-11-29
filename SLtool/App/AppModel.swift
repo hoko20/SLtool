@@ -54,12 +54,82 @@ final class AppModel: ObservableObject {
         installed = store.read([InstalledApp].self, from: "apps") ?? []
         settings = store.read(Settings.self, from: "settings") ?? Settings()
 
+        registerSelf()
+
         // 重装后本地记录为空时，自动从 Documents 里的授权文件恢复登录态
         if account == nil, let restored = AccountArchiveStore.loadFromDocuments() {
             account = restored.state
             store.write(restored.state, to: "account")
             LogStore.shared.info("已从授权文件恢复登录：\(restored.appleID)")
         }
+    }
+
+    /// 像 SideStore 一样，把自己也显示在「我的应用」里
+    private func registerSelf() {
+        let bundle = Bundle.main
+        guard let bundleID = bundle.bundleIdentifier else { return }
+
+        let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "SLtool"
+        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? AppVersion.marketing
+        let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? AppVersion.build
+
+        let record = InstalledApp(bundleIdentifier: bundleID,
+                                  name: name,
+                                  version: version,
+                                  buildVersion: build,
+                                  icon: nil,
+                                  installedAt: Self.selfInstallDate(),
+                                  expiresAt: Self.selfExpiryDate(),
+                                  ipaFile: "",
+                                  profileUUID: Self.selfProfileUUID(),
+                                  appIDIdentifier: bundleID,
+                                  profileData: Self.selfProfileData(),
+                                  extensionProfiles: nil,
+                                  isSelf: true)
+
+        if let index = installed.firstIndex(where: { $0.bundleIdentifier == bundleID }) {
+            installed[index] = record
+        } else {
+            installed.append(record)
+        }
+        installed.sort { lhs, rhs in
+            if lhs.isCurrentApp != rhs.isCurrentApp { return lhs.isCurrentApp }
+            return lhs.installedAt > rhs.installedAt
+        }
+        persist()
+    }
+
+    // MARK: - 自身信息
+
+    private static func embeddedProfileData() -> Data? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    private static func selfExpiryDate() -> Date {
+        if let data = embeddedProfileData(), let profile = try? ProvisioningProfile(data: data) {
+            return profile.expirationDate
+        }
+        // 极端情况下拿不到描述文件，退化成 7 天，避免显示成已过期
+        return Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
+    }
+
+    private static func selfInstallDate() -> Date {
+        if let data = embeddedProfileData(), let profile = try? ProvisioningProfile(data: data) {
+            return profile.creationDate
+        }
+        return Date()
+    }
+
+    private static func selfProfileUUID() -> String {
+        guard let data = embeddedProfileData(), let profile = try? ProvisioningProfile(data: data) else { return "" }
+        return profile.uuid.uuidString
+    }
+
+    private static func selfProfileData() -> Data? {
+        embeddedProfileData()
     }
 
     func saveSettings() {
@@ -306,7 +376,10 @@ final class AppModel: ObservableObject {
         } else {
             installed.append(record)
         }
-        installed.sort { $0.installedAt > $1.installedAt }
+        installed.sort { lhs, rhs in
+            if lhs.isCurrentApp != rhs.isCurrentApp { return lhs.isCurrentApp }
+            return lhs.installedAt > rhs.installedAt
+        }
         persist()
     }
 

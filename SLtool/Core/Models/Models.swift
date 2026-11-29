@@ -41,9 +41,11 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var profileUUID: String
     var appIDIdentifier: String
     /// 描述文件本体，用于未过期时纯本地重签（老记录没有这个字段）
-    var profileData: Data?
+    var profileData: Data? = nil
     /// 各扩展的描述文件，键为扩展 bundleIdentifier
-    var extensionProfiles: [String: Data]?
+    var extensionProfiles: [String: Data]? = nil
+    /// 是否为 SLtool 自身
+    var isSelf: Bool? = nil
 
     var id: String { bundleIdentifier }
 
@@ -52,6 +54,8 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     }
 
     var isExpiringSoon: Bool { daysLeft <= 2 }
+
+    var isCurrentApp: Bool { isSelf == true }
 }
 
 /// 用户设置

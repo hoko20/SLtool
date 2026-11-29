@@ -322,9 +322,14 @@ private struct AppCard: View {
                 SLAppIcon(data: app.icon, size: 56)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(app.name)
-                        .font(.system(size: 16, weight: .semibold))
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(app.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .lineLimit(1)
+                        if app.isCurrentApp {
+                            SLBadge(text: "本机")
+                        }
+                    }
                     Text("v\(app.version) · \(app.bundleIdentifier)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -334,10 +339,15 @@ private struct AppCard: View {
                 Spacer(minLength: 4)
 
                 Menu {
-                    Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
-                    Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
-                    Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
-                    Button(role: .destructive) { onDelete() } label: { Label("移除", systemImage: "trash") }
+                    if app.isCurrentApp {
+                        Label("当前运行的 SLtool", systemImage: "checkmark.seal")
+                        Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
+                    } else {
+                        Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
+                        Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
+                        Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
+                        Button(role: .destructive) { onDelete() } label: { Label("移除", systemImage: "trash") }
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 14, weight: .bold))
