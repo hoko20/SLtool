@@ -58,6 +58,7 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     static NSString *appGroupID = @"Unknown";
     dispatch_once(&once, ^{
         NSArray* possibleAppGroups = @[
+            @"group.com.hoko20.SLtool",
             [@"group.com.SideStore.SideStore" stringByAppendingPathExtension:[self teamIdentifier]],
             [@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:[self teamIdentifier]]
         ];

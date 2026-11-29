@@ -16,9 +16,29 @@ NS_ASSUME_NONNULL_BEGIN
 /// 校验一个已解包的应用能否交给运行时
 + (BOOL)validateGuestAtPath:(NSString *)bundlePath error:(NSError *_Nullable *_Nullable)error;
 
-/// 启动容器内的应用。
-/// 目前只完成环境校验，进程入口接管在下一阶段接入。
-+ (BOOL)launchGuestAtPath:(NSString *)bundlePath error:(NSError *_Nullable *_Nullable)error;
+/// 写入 JITLess 模式所需的证书密码（SLtool 本地 p12 的密码）。
+/// iOS 26 起 LiveContainer 强制要求该值，否则 guest 无法启动。
++ (BOOL)setCertificatePassword:(NSString *)password error:(NSError *_Nullable *_Nullable)error;
+
+/// 按 LiveContainer 的目录契约准备 guest：
+///   ~/Documents/Applications/<bundleID>  -> 解包后的 .app（符号链接）
+///   <app>/LCAppInfo.plist                -> LC 读取的元数据
+///   ~/Documents/Data/Application/<UUID>  -> guest 的数据容器
+/// 返回本次创建的容器 UUID。
++ (nullable NSString *)prepareGuestAtPath:(NSString *)bundlePath
+                                 bundleID:(NSString *)bundleID
+                                    error:(NSError *_Nullable *_Nullable)error;
+
+/// 重启进入 guest。成功后当前进程会被 SIGKILL，由系统拉起并交给 guest 的 main。
++ (BOOL)launchGuestAtPath:(NSString *)bundlePath
+                 bundleID:(NSString *)bundleID
+                    error:(NSError *_Nullable *_Nullable)error;
+
+/// 上一次 guest 启动失败的错误（宿主 UI 下次起来后读取并展示）
++ (nullable NSString *)guestLaunchError;
+
+/// 清除 guest 启动标记与错误
++ (void)clearGuestLaunchState;
 
 @end
 

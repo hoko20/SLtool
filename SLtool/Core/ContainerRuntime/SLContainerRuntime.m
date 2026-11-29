@@ -1,8 +1,42 @@
 #import "SLContainerRuntime.h"
 #import "LCSharedUtils.h"
+#import "utils.h"
+#include <crt_externs.h>
 
 static NSString *const SLContainerGroupID = @"group.com.hoko20.SLtool";
 static NSString *const SLContainerErrorDomain = @"SLContainer";
+static NSString *const SLCertificatePasswordKey = @"LCCertificatePassword";
+
+// LCBootstrap.m 里的进程级全局：宿主自行拉起 guest 前要先把它们初始化，
+// 否则 launchToGuestAppWithClassicMode 读 lcMainBundle 会拿到 nil。
+extern NSUserDefaults *lcUserDefaults;
+extern NSBundle *lcMainBundle;
+extern NSString *lcAppUrlScheme;
+extern NSString *lcGuestAppId;
+extern int LiveContainerMain(int argc, char *argv[]);
+
+static NSError *SLError(NSInteger code, NSString *message) {
+    return [NSError errorWithDomain:SLContainerErrorDomain code:code
+                           userInfo:@{NSLocalizedDescriptionKey: message}];
+}
+
+/// 进程加载期接管：只有在 userDefaults 里留下 selected 标记（说明是「运行容器应用」触发的重启）
+/// 时才把整个进程交给 LiveContainer。没有标记就什么都不做，SwiftUI 正常启动。
+/// 优先级 101 保证它早于任何 +load / constructor hook 执行。
+__attribute__((constructor(101)))
+static void SLGuestStartupHook(void) {
+    NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:@"selected"];
+    if (selected.length == 0) return;
+
+    int argc = *_NSGetArgc();
+    char **argv = *_NSGetArgv();
+    (void)LiveContainerMain(argc, argv);
+    // 走到这里说明 guest 启动失败或已退出：清掉标记，并把 guest 态全局变量复位，
+    // 否则后加载的 hook constructor 会误以为仍在 guest 里而激活，污染宿主 SwiftUI。
+    lcGuestAppId = nil;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selected"];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selectedContainer"];
+}
 
 @implementation SLContainerRuntime
 
@@ -20,48 +54,119 @@ static NSString *const SLContainerErrorDomain = @"SLContainer";
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:bundlePath isDirectory:&isDir] || !isDir) {
-        if (error) {
-            *error = [NSError errorWithDomain:SLContainerErrorDomain code:1
-                                     userInfo:@{NSLocalizedDescriptionKey: @"找不到容器内的应用目录"}];
-        }
+        if (error) *error = SLError(1, @"找不到容器内的应用目录");
         return NO;
     }
 
     NSString *plist = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plist];
     if (!info[@"CFBundleIdentifier"] || !info[@"CFBundleExecutable"]) {
-        if (error) {
-            *error = [NSError errorWithDomain:SLContainerErrorDomain code:2
-                                     userInfo:@{NSLocalizedDescriptionKey: @"应用信息不完整（缺少 Bundle ID 或主程序）"}];
-        }
+        if (error) *error = SLError(2, @"应用信息不完整（缺少 Bundle ID 或主程序）");
         return NO;
     }
-
     return YES;
 }
 
-+ (BOOL)launchGuestAtPath:(NSString *)bundlePath error:(NSError **)error {
++ (NSUserDefaults *)sl_sharedDefaults {
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:SLContainerGroupID];
+    return defaults ?: NSUserDefaults.standardUserDefaults;
+}
+
++ (BOOL)setCertificatePassword:(NSString *)password error:(NSError **)error {
+    if (password.length == 0) {
+        if (error) *error = SLError(5, @"证书密码为空，无法启用 JITLess 模式");
+        return NO;
+    }
+    NSUserDefaults *defaults = [self sl_sharedDefaults];
+    [defaults setObject:password forKey:SLCertificatePasswordKey];
+    [defaults synchronize];
+    // LCSharedUtils 在 host 侧尚未初始化 lcSharedDefaults，standard 作为兜底
+    [NSUserDefaults.standardUserDefaults setObject:password forKey:SLCertificatePasswordKey];
+    return [defaults objectForKey:SLCertificatePasswordKey] != nil;
+}
+
++ (nullable NSString *)prepareGuestAtPath:(NSString *)bundlePath
+                                 bundleID:(NSString *)bundleID
+                                    error:(NSError **)error {
+    if (![self validateGuestAtPath:bundlePath error:error]) return nil;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *home = NSHomeDirectory();
+    NSString *documents = [home stringByAppendingPathComponent:@"Documents"];
+    NSString *applications = [documents stringByAppendingPathComponent:@"Applications"];
+    NSString *dataRoot = [documents stringByAppendingPathComponent:@"Data/Application"];
+
+    if (![fm createDirectoryAtPath:applications withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    if (![fm createDirectoryAtPath:dataRoot withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+
+    // LC 的 invokeAppMain 读 ~/Documents/Applications/<bundleID>/LCAppInfo.plist
+    NSString *guestDir = [applications stringByAppendingPathComponent:bundleID];
+    if ([fm fileExistsAtPath:guestDir]) {
+        if (![fm removeItemAtPath:guestDir error:error]) return nil;
+    }
+    if (![fm createSymbolicLinkAtPath:guestDir withDestinationPath:bundlePath error:error]) return nil;
+
+    NSString *uuid = [NSUUID UUID].UUIDString;
+    NSMutableDictionary *appInfo = [NSMutableDictionary dictionary];
+    appInfo[@"LCDataUUID"] = uuid;
+    appInfo[@"LCOrignalBundleIdentifier"] = bundleID;
+    appInfo[@"doUseLCBundleId"] = @NO;
+    appInfo[@"is32bit"] = @NO;
+    appInfo[@"helperProcessesSupport"] = @NO;
+    NSString *appInfoPath = [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"];
+    if (![appInfo writeToFile:appInfoPath atomically:YES]) {
+        if (error) *error = SLError(6, @"无法写入容器元数据 LCAppInfo.plist");
+        return nil;
+    }
+
+    NSString *dataDir = [dataRoot stringByAppendingPathComponent:uuid];
+    if (![fm createDirectoryAtPath:dataDir withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    return uuid;
+}
+
++ (BOOL)launchGuestAtPath:(NSString *)bundlePath
+                 bundleID:(NSString *)bundleID
+                    error:(NSError **)error {
     if (![self isAppGroupAvailable]) {
-        if (error) {
-            *error = [NSError errorWithDomain:SLContainerErrorDomain code:3
-                                     userInfo:@{NSLocalizedDescriptionKey:
-                                        @"App Group 不可用：当前的描述文件没有包含 group.com.hoko20.SLtool，容器无法工作"}];
-        }
+        if (error) *error = SLError(3, @"App Group 不可用：当前描述文件没有包含 group.com.hoko20.SLtool，容器无法工作");
+        return NO;
+    }
+    if (![self validateGuestAtPath:bundlePath error:error]) return NO;
+
+    NSUserDefaults *shared = [self sl_sharedDefaults];
+    if (![shared objectForKey:SLCertificatePasswordKey] &&
+        ![NSUserDefaults.standardUserDefaults objectForKey:SLCertificatePasswordKey]) {
+        if (error) *error = SLError(7, @"尚未导入证书密码，无法以 JITLess 模式启动容器应用");
         return NO;
     }
 
-    if (![self validateGuestAtPath:bundlePath error:error]) {
-        return NO;
-    }
+    NSString *uuid = [self prepareGuestAtPath:bundlePath bundleID:bundleID error:error];
+    if (!uuid) return NO;
 
-    // 进程入口接管（把控制权交给 LCBootstrap 加载 guest 的 main）尚未实现。
-    // 这里返回可区分的错误码与明确文案，避免界面静默失败或误导用户。
-    if (error) {
-        *error = [NSError errorWithDomain:SLContainerErrorDomain code:4
-                                 userInfo:@{NSLocalizedDescriptionKey:
-                                    @"当前版本暂不支持在容器内启动应用：进程入口接管尚未接入。已导入的应用仅作归档保存。"}];
-    }
-    return NO;
+    // 清掉上一次的错误，避免 guest 退出回到宿主后仍显示旧错误
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"error"];
+
+    // LiveContainerMain 会在新进程里读这两个键决定接管哪个 guest
+    [NSUserDefaults.standardUserDefaults setObject:bundleID forKey:@"selected"];
+    [NSUserDefaults.standardUserDefaults setObject:uuid forKey:@"selectedContainer"];
+
+    // 让 launchToGuestAppWithClassicMode 能拿到宿主 bundle id
+    lcUserDefaults = NSUserDefaults.standardUserDefaults;
+    lcMainBundle = NSBundle.mainBundle;
+    lcAppUrlScheme = NSBundle.mainBundle.infoDictionary[@"CFBundleURLTypes"][0][@"CFBundleURLSchemes"][0];
+
+    [LCSharedUtils launchToGuestAppWithClassicMode:0];
+    return YES;
+}
+
++ (nullable NSString *)guestLaunchError {
+    return [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+}
+
++ (void)clearGuestLaunchState {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selected"];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selectedContainer"];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"error"];
 }
 
 @end

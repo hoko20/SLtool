@@ -35,10 +35,14 @@ targets:
           - "Core/main.c"
           - "LiveProcess/main.m"
           - "**/Info.plist"
-          # 以下都是 guest 侧代码：带 +load hook，塞进宿主会导致启动即崩溃
-          - "Tweaks/**"
+          # Support / LiveProcess 依赖 SideStore 与 LiveProcess.appex 的私有类，
+          # 宿主里没有这些类，编进来会导致 +load 阶段崩溃
           - "Support/**"
           - "LiveProcess/**"
+          # TweakLoader 的 constructor 没有 lcGuestAppId 守卫，宿主冷启动时会
+          # 读取空的 LC_GLOBAL_TWEAKS_FOLDER 并崩溃。其余 Tweak 的 constructor
+          # 都有 `if(!NSUserDefaults.lcGuestAppId) return;`，宿主启动时自动休眠。
+          - "Tweaks/TweakLoader.m"
       - path: SLtool
         excludes:
           - "Resources/Info.plist"

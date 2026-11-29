@@ -6,6 +6,11 @@ struct ContainerView: View {
     @State private var showPicker = false
     @State private var error: String?
     @State private var confirmDelete: ContainerApp?
+    @State private var launching: String?
+
+    private var runtimeReady: Bool {
+        SLContainerRuntime.isAppGroupAvailable()
+    }
 
     var body: some View {
         NavigationStack {
@@ -38,7 +43,12 @@ struct ContainerView: View {
                             .foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("当前版本仅支持导入、归档与列表，容器内应用暂不可运行（进程入口接管尚未接入）。未来接入后，每个应用会用你自己的证书重签后在本进程内启动。")
+                    if runtimeReady {
+                        Text("点「运行」会以 SLtool 的证书在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
+                    } else {
+                        Text("App Group 不可用，容器无法运行。请确认安装 SLtool 的描述文件包含 group.com.hoko20.SLtool 后重新安装。")
+                            .foregroundStyle(SLTheme.warning)
+                    }
                 }
 
                 if let error {
@@ -122,14 +132,42 @@ struct ContainerView: View {
 
             Spacer(minLength: 4)
 
-            Text("暂不可运行")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(SLTheme.warning)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(SLTheme.warning.opacity(0.12), in: Capsule())
+            Button {
+                Task { await launch(app) }
+            } label: {
+                if launching == app.bundleIdentifier {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 44, height: 26)
+                } else {
+                    Text("运行")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 44, height: 26)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(SLTheme.accent)
+            .disabled(!runtimeReady || launching != nil)
+            .onAppear {
+                // 从 guest 回到宿主时展示上一次的启动错误
+                if let message = manager.consumeLaunchError() {
+                    error = message
+                }
+            }
         }
         .padding(.vertical, 3)
+    }
+
+    private func launch(_ app: ContainerApp) async {
+        launching = app.bundleIdentifier
+        defer { launching = nil }
+        do {
+            try manager.launch(app)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func importApp(_ url: URL) async {

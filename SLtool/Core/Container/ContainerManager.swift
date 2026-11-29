@@ -133,6 +133,30 @@ final class ContainerManager: ObservableObject {
         return contents.first { $0.pathExtension == "app" }
     }
 
+    /// 把容器里的应用交给 LiveContainer 运行时启动。
+    /// 证书密码来自 SLtool 自己的证书（JITLess 模式在 iOS 26+ 是硬性要求）。
+    /// 成功时进程会被重启并直接进 guest，因此本方法正常返回即是失败。
+    func launch(_ app: ContainerApp) throws {
+        guard let bundle = appBundleURL(for: app) else {
+            throw SLToolError.message("找不到 \(app.name) 的应用包，请重新导入")
+        }
+        guard let password = CertificateService.shared.stored()?.password else {
+            throw SLToolError.message("还没有可用的签名证书，请先在「账号」里登录并刷新证书")
+        }
+
+        // 带 NSError** 的 ObjC 方法在 Swift 里导入为 throws
+        try SLContainerRuntime.setCertificatePassword(password)
+        try SLContainerRuntime.launchGuestAtPath(bundle.path, bundleID: app.bundleIdentifier)
+        LogStore.shared.info("容器启动：\(app.name)")
+    }
+
+    /// guest 上次启动失败时写入的错误，宿主界面下次起来后取出来展示
+    func consumeLaunchError() -> String? {
+        guard let message = SLContainerRuntime.guestLaunchError() else { return nil }
+        SLContainerRuntime.clearGuestLaunchState()
+        return message
+    }
+
     private func save() {
         store.write(apps, to: storeKey)
     }
