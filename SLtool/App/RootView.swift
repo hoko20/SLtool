@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum RootTab: String, CaseIterable, Identifiable {
-    case apps, settings
+    case apps, container, settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .apps: return "我的应用"
+        case .container: return "容器"
         case .settings: return "设置"
         }
     }
@@ -15,6 +16,7 @@ enum RootTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .apps: return "square.stack.3d.up.fill"
+        case .container: return "shippingbox.fill"
         case .settings: return "slider.horizontal.3"
         }
     }
@@ -28,6 +30,9 @@ struct RootView: View {
         TabView(selection: $tab) {
             Tab(RootTab.apps.title, systemImage: RootTab.apps.icon, value: .apps) {
                 MyAppsView()
+            }
+            Tab(RootTab.container.title, systemImage: RootTab.container.icon, value: .container) {
+                ContainerView()
             }
             Tab(RootTab.settings.title, systemImage: RootTab.settings.icon, value: .settings) {
                 SettingsView()

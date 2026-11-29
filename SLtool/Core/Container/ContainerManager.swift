@@ -1,0 +1,155 @@
+import Foundation
+import SwiftUI
+
+/// 容器里的一个应用（已解包到 App 私有目录）
+struct ContainerApp: Codable, Identifiable, Hashable {
+    var bundleIdentifier: String
+    var name: String
+    var version: String
+    var buildVersion: String
+    var executable: String
+    var folder: String
+    var icon: Data?
+    var sizeBytes: Int64
+    var importedAt: Date
+
+    var id: String { bundleIdentifier }
+
+    var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
+/// 容器应用库：负责导入、归档、删除。
+/// 运行 guest 应用需要 LiveContainer 运行时，第二阶段接入。
+@MainActor
+final class ContainerManager: ObservableObject {
+    static let shared = ContainerManager()
+
+    @Published private(set) var apps: [ContainerApp] = []
+    @Published private(set) var importing = false
+
+    private let store = Store.shared
+    private let storeKey = "container.apps"
+
+    var root: URL { AppPaths.container }
+
+    private init() {
+        apps = store.read([ContainerApp].self, from: storeKey) ?? []
+    }
+
+    var totalSizeText: String {
+        ByteCountFormatter.string(fromByteCount: apps.reduce(0) { $0 + $1.sizeBytes }, countStyle: .file)
+    }
+
+    @discardableResult
+    func importApp(from url: URL) throws -> ContainerApp {
+        importing = true
+        defer { importing = false }
+
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        let work = AppPaths.work.appendingPathComponent("container-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+
+        try FileManager.default.unzipItem(at: url, to: work)
+
+        let payload = work.appendingPathComponent("Payload")
+        let contents = (try? FileManager.default.contentsOfDirectory(at: payload,
+                                                                    includingPropertiesForKeys: nil,
+                                                                    options: [.skipsHiddenFiles])) ?? []
+        guard let appURL = contents.first(where: { $0.pathExtension == "app" }) else {
+            throw SLToolError.message("IPA 结构不正确（缺少 Payload/*.app）")
+        }
+        guard let info = Bundle(url: appURL)?.infoDictionary,
+              let bundleID = info["CFBundleIdentifier"] as? String,
+              !bundleID.isEmpty else {
+            throw SLToolError.message("读不到应用信息（Info.plist）")
+        }
+
+        let name = (info["CFBundleDisplayName"] as? String)
+            ?? (info["CFBundleName"] as? String)
+            ?? appURL.deletingPathExtension().lastPathComponent
+        let version = info["CFBundleShortVersionString"] as? String ?? "—"
+        let build = info["CFBundleVersion"] as? String ?? "—"
+        let executable = info["CFBundleExecutable"] as? String ?? ""
+
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let folder = Self.safeFolderName(bundleID)
+        let destination = root.appendingPathComponent(folder, isDirectory: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        let storedApp = destination.appendingPathComponent(appURL.lastPathComponent)
+        try FileManager.default.moveItem(at: appURL, to: storedApp)
+
+        let record = ContainerApp(bundleIdentifier: bundleID,
+                                  name: name,
+                                  version: version,
+                                  buildVersion: build,
+                                  executable: executable,
+                                  folder: folder,
+                                  icon: Self.readIcon(appURL: storedApp, info: info),
+                                  sizeBytes: AppPaths.sizeOfDirectory(destination),
+                                  importedAt: Date())
+
+        apps.removeAll { $0.bundleIdentifier == bundleID }
+        apps.insert(record, at: 0)
+        save()
+        LogStore.shared.info("容器导入：\(name) \(version)")
+        return record
+    }
+
+    func remove(_ app: ContainerApp) {
+        try? FileManager.default.removeItem(at: root.appendingPathComponent(app.folder, isDirectory: true))
+        apps.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
+        save()
+        LogStore.shared.info("容器移除：\(app.name)")
+    }
+
+    func appBundleURL(for app: ContainerApp) -> URL? {
+        let dir = root.appendingPathComponent(app.folder, isDirectory: true)
+        let contents = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return contents.first { $0.pathExtension == "app" }
+    }
+
+    private func save() {
+        store.write(apps, to: storeKey)
+    }
+
+    private static func safeFolderName(_ bundleID: String) -> String {
+        bundleID.replacingOccurrences(of: "/", with: "_")
+    }
+
+    private static func readIcon(appURL: URL, info: [String: Any]) -> Data? {
+        var names: [String] = []
+        if let icons = info["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String] {
+            names = files
+        }
+        if let files = info["CFBundleIconFiles"] as? [String] {
+            names.append(contentsOf: files)
+        }
+        names.append("AppIcon60x60@2x")
+
+        for name in names.reversed() {
+            let candidates = ["\(name).png", "\(name)@2x.png", "\(name)@3x.png"]
+            for candidate in candidates {
+                let url = appURL.appendingPathComponent(candidate)
+                if let data = try? Data(contentsOf: url) { return data }
+            }
+        }
+
+        // 兜底：随便找一张 AppIcon 开头的 png
+        let files = (try? FileManager.default.contentsOfDirectory(at: appURL, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension.lowercased() == "png" && file.lastPathComponent.hasPrefix("AppIcon") {
+            if let data = try? Data(contentsOf: file) { return data }
+        }
+        return nil
+    }
+}
