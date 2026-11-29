@@ -320,8 +320,14 @@ final class AppModel: ObservableObject {
     }
 
     func refresh(app: InstalledApp) async throws {
-        guard let account else { throw SLToolError.notSignedIn }
+        guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
+        guard !app.isCurrentApp else {
+            throw SLToolError.message("SLtool 自身不需要刷新")
+        }
+        guard !app.ipaFile.isEmpty else {
+            throw SLToolError.message("这条记录没有缓存的 IPA，请重新选择文件安装")
+        }
 
         let account = try await renewedAccount()
         let updated = try await pipeline.refresh(app: app, account: account, pairing: pairing, settings: settings)
