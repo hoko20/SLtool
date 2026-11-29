@@ -299,6 +299,8 @@ struct MyAppsView: View {
 
             if let task = model.activeTask {
                 taskCard(task)
+                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                            removal: .opacity))
             }
 
             ForEach(model.installed) { app in
@@ -364,6 +366,7 @@ private extension MyAppsView {
 
             ProgressView(value: task.progress)
                 .tint(task.error == nil ? SLTheme.accent : SLTheme.danger)
+                .animation(.easeOut(duration: 0.35), value: task.progress)
 
             if let _ = task.error {
                 HStack(spacing: 10) {
@@ -385,6 +388,8 @@ private extension MyAppsView {
                 .stroke((task.error == nil ? Color.primary : SLTheme.danger).opacity(0.12), lineWidth: 1)
         )
         .opacity(task.running ? 0.85 : 1)
+        .animation(.easeInOut(duration: 0.25), value: task.running)
+        .animation(.easeInOut(duration: 0.25), value: task.error)
     }
 }
 
@@ -417,13 +422,16 @@ private struct AppCard: View {
                         Text(app.name)
                             .font(.system(size: 16, weight: .semibold))
                             .lineLimit(1)
+                        Text("v\(app.version)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
                         if app.isCurrentApp {
                             SLBadge(text: "本机")
                         }
                     }
-                    Text("v\(app.version) · \(app.bundleIdentifier)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    Text(app.bundleIdentifier)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
 

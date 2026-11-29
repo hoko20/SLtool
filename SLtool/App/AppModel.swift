@@ -394,10 +394,12 @@ final class AppModel: ObservableObject {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
-        let account = try await renewedAccount()
-
+        // 先把任务卡亮出来，再去做网络续期，避免"选完文件几秒没动静"
         activeTask = InstallTask(kind: .install(url),
-                                 title: url.deletingPathExtension().lastPathComponent)
+                                 title: url.deletingPathExtension().lastPathComponent,
+                                 subtitle: "准备中…")
+
+        let account = try await renewedAccount()
 
         do {
             let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: settings)

@@ -191,19 +191,40 @@ final class InstallPipeline: ObservableObject {
                 _ = try? await ProvisioningService.shared.ensureDevice(udid: udid, team: account.team, session: account.session)
 
                 // 4.1 先解决 Bundle ID：被别的团队占用时自动加后缀，并改写 Info.plist
+                //     主应用改名后，扩展必须同步改成「新主前缀 + 原后缀」，否则 installd 会拒绝
                 var renamed = false
-                for target in [bundle] + Array(bundle.appExtensions) {
-                    advance(.appID, "准备 \(target.bundleIdentifier)…")
-                    let resolved = try await ProvisioningService.shared.ensureAppIDWithFallback(
-                        bundleID: target.bundleIdentifier,
-                        name: target.name,
+                let originalMainID = bundle.bundleIdentifier
+
+                advance(.appID, "准备 \(originalMainID)…")
+                let resolvedMain = try await ProvisioningService.shared.ensureAppIDWithFallback(
+                    bundleID: originalMainID,
+                    name: bundle.name,
+                    team: account.team,
+                    session: account.session
+                )
+                if appIDIdentifier.isEmpty { appIDIdentifier = resolvedMain.appID.identifier }
+
+                let finalMainID = resolvedMain.bundleID
+                if finalMainID != originalMainID {
+                    try Self.rewriteBundleIdentifier(at: bundle.fileURL, to: finalMainID)
+                    renamed = true
+                    LogStore.shared.info("主应用改名 \(originalMainID) → \(finalMainID)")
+                }
+
+                for ext in bundle.appExtensions {
+                    let derived = ext.bundleIdentifier.replacingOccurrences(of: originalMainID, with: finalMainID)
+                    advance(.appID, "准备 \(derived)…")
+
+                    let resolvedExt = try await ProvisioningService.shared.ensureAppIDWithFallback(
+                        bundleID: derived,
+                        name: ext.name,
                         team: account.team,
                         session: account.session
                     )
-                    if appIDIdentifier.isEmpty { appIDIdentifier = resolved.appID.identifier }
-                    if resolved.bundleID != target.bundleIdentifier {
-                        try Self.rewriteBundleIdentifier(at: target.fileURL, to: resolved.bundleID)
+                    if resolvedExt.bundleID != ext.bundleIdentifier {
+                        try Self.rewriteBundleIdentifier(at: ext.fileURL, to: resolvedExt.bundleID)
                         renamed = true
+                        LogStore.shared.info("扩展改名 \(ext.bundleIdentifier) → \(resolvedExt.bundleID)")
                     }
                 }
 
