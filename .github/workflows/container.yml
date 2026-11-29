@@ -30,6 +30,13 @@ jobs:
           git submodule update --init --recursive --depth 1
           ls
 
+      - name: Prepare dependencies
+        working-directory: container-src
+        run: |
+          set -e
+          sh .github/prepare_dependencies.sh
+          ls Dependencies
+
       - name: Build
         working-directory: container-src
         run: |
