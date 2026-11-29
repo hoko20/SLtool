@@ -1,4 +1,4 @@
-name: Build Unsigned IPA
+﻿name: Build Unsigned IPA
 
 on:
   push:
@@ -50,7 +50,7 @@ jobs:
             build 2>&1 | tee compile.log | grep -E "(error:|BUILD SUCCEEDED|BUILD FAILED)" || true
           if ! grep -q "BUILD SUCCEEDED" compile.log; then
             echo "===== BUILD FAILED ====="
-            grep -E ": error:" compile.log | head -60
+            grep -E ": error:|Undefined symbols|referenced from:|duplicate symbol|ld: " compile.log | head -120
             exit 1
           fi
 
