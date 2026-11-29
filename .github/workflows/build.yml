@@ -13,6 +13,8 @@ jobs:
   build:
     runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -26,6 +28,27 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos
+
+      - name: Bump version
+        run: |
+          set -e
+          # VERSION 文件是版本源：每次构建 patch +1，build 号用递增的 run_number。
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          MAJOR=$(echo "$VERSION" | cut -d. -f1)
+          MINOR=$(echo "$VERSION" | cut -d. -f2)
+          PATCH=$(echo "$VERSION" | cut -d. -f3)
+          NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
+          echo "$NEXT" > VERSION
+
+          echo "MARKETING_VERSION=$NEXT" >> "$GITHUB_ENV"
+          echo "CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION
+          git commit -m "chore: bump version to $NEXT [skip ci]" || true
+          # GITHUB_TOKEN 的 push 不会再触发本 workflow（GitHub 内置保护），不会循环
+          git push origin HEAD:main || true
 
       - name: Install XcodeGen
         run: |
@@ -44,6 +67,8 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -74,6 +99,7 @@ jobs:
           MINOS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" Payload/SLtool.app/Info.plist)
 
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
           echo "BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
 
           ditto -c -k --sequesterRsrc --keepParent Payload "SLtool-unsigned-$VERSION.ipa"
@@ -88,6 +114,29 @@ jobs:
             SLtool-unsigned-*.ipa
             build-info.txt
           retention-days: 30
+
+      # 发布固定直链：tag=latest，asset 文件名固定为 SLtool.ipa。
+      # 这样设置里只需填一次地址，每次构建覆盖同一 asset 即可始终指向最新版。
+      - name: Publish to Release (fixed download link)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cp "SLtool-unsigned-$VERSION.ipa" "SLtool.ipa"
+
+          # 删除同名旧 release 与本地/远端 tag，保证直链只有一个来源
+          gh release delete latest --yes 2>/dev/null || true
+          git tag -d latest 2>/dev/null || true
+          git push --delete origin latest 2>/dev/null || true
+
+          gh release create latest \
+            "SLtool.ipa" "build-info.txt" \
+            --title "SLtool 最新版 ($VERSION)" \
+            --notes "自动构建于 $(date -u +%Y-%m-%dT%H:%M:%SZ) · commit $GITHUB_SHA · bundle=$BUNDLE build=$BUILD minos=26.0" \
+            --target "$GITHUB_SHA"
+
+          echo "固定直链：https://github.com/${{ github.repository }}/releases/download/latest/SLtool.ipa"
+          gh release view latest --json assets,tagName,url
 
       - name: Upload compile log on failure
         if: failure()
