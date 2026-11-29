@@ -25,6 +25,15 @@ enum BackupService {
             copied += 1
         }
 
+        // 附带本机状态：配对文件、账号授权、设置
+        let stateDir = work.appendingPathComponent("State", isDirectory: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        for name in ["pairing.json", "account.json", "settings.json", "anisette.json"] {
+            let source = AppPaths.support.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: source.path) else { continue }
+            try? FileManager.default.copyItem(at: source, to: stateDir.appendingPathComponent(name))
+        }
+
         let manifest = BackupManifest(apps: apps)
         let data = try JSONEncoder.sl.encode(manifest)
         try data.write(to: work.appendingPathComponent("backup.json"))
@@ -63,6 +72,17 @@ enum BackupService {
             try? FileManager.default.removeItem(at: destination)
             try? FileManager.default.copyItem(at: source, to: destination)
         }
+
+        // 恢复本机状态（不会覆盖已存在的较新文件，除配对文件外）
+        let stateDir = work.appendingPathComponent("State", isDirectory: true)
+        if let files = try? FileManager.default.contentsOfDirectory(at: stateDir, includingPropertiesForKeys: nil) {
+            for file in files {
+                let destination = AppPaths.support.appendingPathComponent(file.lastPathComponent)
+                try? FileManager.default.removeItem(at: destination)
+                try? FileManager.default.copyItem(at: file, to: destination)
+            }
+        }
+        PairingService.shared.reload()
 
         LogStore.shared.info("已读取备份：\(manifest.apps.count) 条记录")
         return manifest.apps

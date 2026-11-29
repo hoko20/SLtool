@@ -57,6 +57,10 @@ final class AppModel: ObservableObject {
         registerSelf()
 
         // 重装后本地记录为空时，自动从 Documents 里的授权文件恢复登录态
+        if PairingService.shared.current == nil {
+            PairingService.shared.adoptFromDocuments()
+        }
+
         if account == nil, let restored = AccountArchiveStore.loadFromDocuments() {
             account = restored.state
             store.write(restored.state, to: "account")

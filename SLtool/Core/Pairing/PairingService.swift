@@ -55,6 +55,34 @@ final class PairingService {
         return file
     }
 
+    func reload() {
+        current = Store.shared.read(PairingFile.self, from: storeKey)
+    }
+
+    /// 「文件」App → SLtool 里丢进来的配对文件，启动时自动识别
+    @discardableResult
+    func adoptFromDocuments() -> PairingFile? {
+        if let current { return current }
+
+        let docs = AppPaths.documents
+        let files = (try? FileManager.default.contentsOfDirectory(at: docs,
+                                                                  includingPropertiesForKeys: [.fileSizeKey],
+                                                                  options: [.skipsHiddenFiles])) ?? []
+        let allowed: Set<String> = ["mobiledevicepairing", "plist", "pairing", "txt", "json", ""]
+
+        for file in files {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size > 0, size < 512_000 else { continue }
+            guard allowed.contains(file.pathExtension.lowercased()) else { continue }
+            guard let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            if let imported = try? importText(content) {
+                LogStore.shared.info("已自动识别配对文件：\(file.lastPathComponent)")
+                return imported
+            }
+        }
+        return nil
+    }
+
     func clear() {
         current = nil
         Store.shared.remove(storeKey)

@@ -10,6 +10,7 @@ struct MyAppsView: View {
     /// 同一个 view 上挂两个 .sheet 会互相顶掉，这里用单一入口
     enum ActiveSheet: Identifiable {
         case picker
+        case pairing
         case install(URL)
         case refresh(InstalledApp)
         case signIn
@@ -17,6 +18,7 @@ struct MyAppsView: View {
         var id: String {
             switch self {
             case .picker: return "picker"
+            case .pairing: return "pairing"
             case .install(let url): return url.absoluteString
             case .refresh(let app): return "refresh-" + app.bundleIdentifier
             case .signIn: return "sign-in"
@@ -72,8 +74,8 @@ struct MyAppsView: View {
             .refreshable { await model.refreshAll() }
             .onChange(of: model.pendingImportURL) { _, url in
                 guard let url else { return }
-                activeSheet = .install(url)
                 model.pendingImportURL = nil
+                startInstall(url)
             }
             .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
                 switch sheet {
@@ -83,6 +85,8 @@ struct MyAppsView: View {
                         activeSheet = nil
                     }
                     .ignoresSafeArea()
+                case .pairing:
+                    NavigationStack { PairingView() }
                 case .install(let url):
                     InstallProgressView(source: .file(url))
                         .presentationDetents([.medium, .large])
@@ -118,8 +122,22 @@ struct MyAppsView: View {
         pickedURL = nil
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            activeSheet = .install(url)
+            startInstall(url)
         }
+    }
+
+    /// 安装前先确认账号与配对文件，缺什么就去补什么，而不是弹一个必然失败的进度面板
+    private func startInstall(_ url: URL) {
+        guard model.signedIn else {
+            activeSheet = .signIn
+            return
+        }
+        guard model.pairing != nil else {
+            activeSheet = .pairing
+            model.banner = "安装需要配对文件，请先导入"
+            return
+        }
+        activeSheet = .install(url)
     }
 
     // MARK: - 顶部
@@ -289,7 +307,14 @@ struct MyAppsView: View {
 
             ForEach(model.installed) { app in
                 AppCard(app: app,
-                        onRefresh: { activeSheet = .refresh(app) },
+                        onRefresh: {
+                            if model.pairing == nil {
+                                activeSheet = .pairing
+                                model.banner = "刷新需要配对文件，请先导入"
+                            } else {
+                                activeSheet = .refresh(app)
+                            }
+                        },
                         onOpen: { model.openApp(app) },
                         onJIT: { Task { await model.enableJIT(app) } },
                         onDelete: { confirmDelete = app })

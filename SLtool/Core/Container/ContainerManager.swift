@@ -43,14 +43,29 @@ final class ContainerManager: ObservableObject {
     }
 
     @discardableResult
-    func importApp(from url: URL) throws -> ContainerApp {
+    func importApp(from url: URL) async throws -> ContainerApp {
         importing = true
         defer { importing = false }
 
+        let root = self.root
+        let work = AppPaths.work.appendingPathComponent("container-\(UUID().uuidString)", isDirectory: true)
+
+        // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住
+        let record = try await Task.detached(priority: .userInitiated) {
+            try ContainerManager.extract(from: url, root: root, work: work)
+        }.value
+
+        apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
+        apps.insert(record, at: 0)
+        save()
+        LogStore.shared.info("容器导入：\(record.name) \(record.version)")
+        return record
+    }
+
+    private nonisolated static func extract(from url: URL, root: URL, work: URL) throws -> ContainerApp {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        let work = AppPaths.work.appendingPathComponent("container-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
 
@@ -77,7 +92,7 @@ final class ContainerManager: ObservableObject {
         let executable = info["CFBundleExecutable"] as? String ?? ""
 
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let folder = Self.safeFolderName(bundleID)
+        let folder = safeFolderName(bundleID)
         let destination = root.appendingPathComponent(folder, isDirectory: true)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
@@ -87,21 +102,15 @@ final class ContainerManager: ObservableObject {
         let storedApp = destination.appendingPathComponent(appURL.lastPathComponent)
         try FileManager.default.moveItem(at: appURL, to: storedApp)
 
-        let record = ContainerApp(bundleIdentifier: bundleID,
-                                  name: name,
-                                  version: version,
-                                  buildVersion: build,
-                                  executable: executable,
-                                  folder: folder,
-                                  icon: Self.readIcon(appURL: storedApp, info: info),
-                                  sizeBytes: AppPaths.sizeOfDirectory(destination),
-                                  importedAt: Date())
-
-        apps.removeAll { $0.bundleIdentifier == bundleID }
-        apps.insert(record, at: 0)
-        save()
-        LogStore.shared.info("容器导入：\(name) \(version)")
-        return record
+        return ContainerApp(bundleIdentifier: bundleID,
+                            name: name,
+                            version: version,
+                            buildVersion: build,
+                            executable: executable,
+                            folder: folder,
+                            icon: readIcon(appURL: storedApp, info: info),
+                            sizeBytes: AppPaths.sizeOfDirectory(destination),
+                            importedAt: Date())
     }
 
     func remove(_ app: ContainerApp) {

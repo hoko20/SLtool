@@ -53,6 +53,21 @@ struct ContainerView: View {
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
             .navigationTitle("容器")
+            .overlay {
+                if manager.importing {
+                    ZStack {
+                        Color.black.opacity(0.18).ignoresSafeArea()
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在解包导入…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(22)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -69,7 +84,7 @@ struct ContainerView: View {
             .sheet(isPresented: $showPicker) {
                 DocumentPicker(types: [.data]) { url in
                     showPicker = false
-                    importApp(url)
+                    Task { await importApp(url) }
                 }
                 .ignoresSafeArea()
             }
@@ -117,9 +132,9 @@ struct ContainerView: View {
         .padding(.vertical, 3)
     }
 
-    private func importApp(_ url: URL) {
+    private func importApp(_ url: URL) async {
         do {
-            let record = try manager.importApp(from: url)
+            let record = try await manager.importApp(from: url)
             error = nil
             LogStore.shared.info("容器已导入 \(record.name)")
         } catch {
