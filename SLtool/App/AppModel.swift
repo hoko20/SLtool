@@ -334,12 +334,52 @@ final class AppModel: ObservableObject {
             banner = "请先登录 Apple ID"
             return
         }
-        for app in installed {
+
+        // 自身无法自我刷新；没有缓存包的记录也跳过
+        let targets = installed.filter { !$0.isCurrentApp && !$0.ipaFile.isEmpty }
+        guard !targets.isEmpty else {
+            banner = "没有需要刷新的应用"
+            return
+        }
+
+        var succeeded = 0
+        var failures: [String] = []
+        for app in targets {
             do {
                 try await refresh(app: app)
+                succeeded += 1
             } catch {
-                banner = "\(app.name) 刷新失败：\(error.localizedDescription)"
+                failures.append(app.name)
+                LogStore.shared.warn("\(app.name) 刷新失败：\(error.localizedDescription)")
             }
+        }
+
+        if failures.isEmpty {
+            banner = "已刷新 \(succeeded) 个应用"
+        } else {
+            banner = "刷新完成：成功 \(succeeded) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
+        }
+    }
+
+    /// 用新的 Anisette 续期会话；失败就明确提示重新登录
+    private func renewedAccount() async throws -> AccountState {
+        guard let current = account else { throw SLToolError.notSignedIn }
+        do {
+            let result = try await AuthService.shared.verify(account: current.account,
+                                                             session: current.session,
+                                                             settings: settings)
+            var updated = current
+            updated.account = result.account
+            updated.session = result.session
+            self.account = updated
+            persist()
+            syncArchive()
+            sessionCheck = .valid
+            return updated
+        } catch {
+            let message = error.localizedDescription
+            sessionCheck = .invalid(message)
+            throw SLToolError.message("登录会话已失效：\(message)。请到登录页重新登录一次")
         }
     }
 
