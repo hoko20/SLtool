@@ -35,6 +35,8 @@ targets:
           - "Core/main.c"
           - "LiveProcess/main.m"
           - "**/Info.plist"
+          - "Tweaks/DocumentPicker.m"
+          - "Tweaks/UIKit+GuestHooks.m"
       - path: SLtool
         excludes:
           - "Resources/Info.plist"
@@ -53,7 +55,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         OTHER_LDFLAGS: "-ObjC"
         SWIFT_OBJC_BRIDGING_HEADER: SLtool/Core/ContainerRuntime/SLtool-Bridging-Header.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support /Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime"
 
         STRIP_INSTALLED_PRODUCT: YES
         DEPLOYMENT_POSTPROCESSING: YES
