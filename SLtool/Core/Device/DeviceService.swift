@@ -68,19 +68,33 @@ final class DeviceService: ObservableObject {
                 try? await Minimuxer.shared.core.stop()
                 try? await Minimuxer.shared.emproxy.stop()
 
-                let peer = settings.overrideTunnelPeerIP.isEmpty
-                    ? (config.tunnelPeerIp ?? "")
-                    : settings.overrideTunnelPeerIP
-                Minimuxer.shared.emproxy.setHandshakeClient(host: peer,
-                                                            port: MinimuxerConstants.lockdowndPort,
-                                                            enabled: !peer.isEmpty)
-                LogStore.shared.info("启动回环隧道…")
-                try await Minimuxer.shared.emproxy.start()
+                // 与 SideStore 一致：默认不启 EMProxy，走 LocalDevVPN 提供的真实隧道；
+                // 只有显式打开 enableEMP 时才在本机起回环代理
+                if settings.enableEMP {
+                    let peer = settings.overrideTunnelPeerIP.isEmpty
+                        ? (config.tunnelPeerIp ?? "")
+                        : settings.overrideTunnelPeerIP
+                    Minimuxer.shared.emproxy.setHandshakeClient(host: peer,
+                                                                port: MinimuxerConstants.lockdowndPort,
+                                                                enabled: !peer.isEmpty)
+                    LogStore.shared.info("启动本机 EMProxy…")
+                    try await Minimuxer.shared.emproxy.start()
+                } else {
+                    LogStore.shared.info("使用 LocalDevVPN 隧道（未启用 EMProxy）")
+                }
 
                 LogStore.shared.info("启动设备通道…（\(pairing.modeText)）")
-                // 由 minimuxer 自己识别格式（与 SideStore 相同，preferred 传空即可）
-                try await Minimuxer.shared.core.start(pairingFile: pairing.content,
-                                                      mountPath: AppPaths.documents.path)
+                do {
+                    try await Minimuxer.shared.core.start(pairingFile: pairing.content,
+                                                          mountPath: AppPaths.documents.path)
+                } catch {
+                    // 远程配对偶发握手失败，等一秒重试一次（对应 SideStore 的 withRemotePairingRetry）
+                    guard pairing.isRemote else { throw error }
+                    LogStore.shared.warn("远程配对握手失败，1.5 秒后重试：\(error.localizedDescription)")
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    try await Minimuxer.shared.core.start(pairingFile: pairing.content,
+                                                          mountPath: AppPaths.documents.path)
+                }
                 didStart = true
             }
 

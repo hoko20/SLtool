@@ -67,6 +67,8 @@ struct Settings: Codable {
     var anisetteOverrides: String = ""
     var xcodeVersion: String = "26.0 (26A242)"
     var useLocalVPN: Bool = true
+    /// 是否启用 App 内 EMProxy；SideStore 默认关闭，交给 LocalDevVPN 的真实隧道
+    var enableEMP: Bool = false
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
@@ -89,6 +91,7 @@ struct Settings: Codable {
         anisetteOverrides = try c.decodeIfPresent(String.self, forKey: .anisetteOverrides) ?? ""
         xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"
         useLocalVPN = try c.decodeIfPresent(Bool.self, forKey: .useLocalVPN) ?? true
+        enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
         deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000

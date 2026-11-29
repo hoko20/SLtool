@@ -6,6 +6,7 @@ struct AdvancedView: View {
     @State private var xcodeVersion = ""
     @State private var overrideIP = ""
     @State private var useLocalVPN = true
+    @State private var enableEMP = false
     @State private var saved = false
     @State private var cleared = false
     @State private var testing = false
@@ -70,9 +71,22 @@ struct AdvancedView: View {
                         }
                         .tint(SLTheme.accent)
 
-                        Text("iOS 26 需要设备端存在可用的隧道接口。若连接一直失败，请先打开 LocalDevVPN 之类的隧道应用再试。")
+                        Text("iOS 17 及以上需要 LocalDevVPN 提供隧道：先打开它、等它显示已连接，再回这里测试。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+
+                        Divider()
+
+                        Toggle(isOn: $enableEMP) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("启用 EMProxy（高级）")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text("在 App 内起回环代理。SideStore 默认关闭，只有没装 LocalDevVPN 时才需要；开着反而更容易连不上")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(SLTheme.accent)
 
                         Divider()
 
@@ -122,6 +136,7 @@ struct AdvancedView: View {
                     model.settings.xcodeVersion = xcodeVersion.trimmingCharacters(in: .whitespaces)
                     model.settings.overrideTunnelPeerIP = overrideIP.trimmingCharacters(in: .whitespaces)
                     model.settings.useLocalVPN = useLocalVPN
+                    model.settings.enableEMP = enableEMP
                     model.saveSettings()
                     DeviceService.shared.reset()
                     saved = true
@@ -136,6 +151,7 @@ struct AdvancedView: View {
             xcodeVersion = model.settings.xcodeVersion
             overrideIP = model.settings.overrideTunnelPeerIP
             useLocalVPN = model.settings.useLocalVPN
+            enableEMP = model.settings.enableEMP
         }
     }
 
