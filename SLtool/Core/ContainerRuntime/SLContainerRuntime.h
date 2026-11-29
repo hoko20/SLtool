@@ -7,11 +7,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// guest 应用与本机数据都放在 App Group 容器里。
 @interface SLContainerRuntime : NSObject
 
-/// App Group 是否可用（容器依赖它存放 guest 应用与数据）
+/// 兼容旧调用。App Group 不再是运行前提，免费账号下恒为 YES。
 + (BOOL)isAppGroupAvailable;
 
-/// App Group 的实际路径，不可用时为 nil
+/// App Group 的实际路径，不可用时为 nil（免费账号描述文件不含 App Group）
 + (nullable NSString *)appGroupPath;
+
+/// 容器是否可运行：JITLess 证书密码已写入（iOS 26 强制要求）
++ (BOOL)isRuntimeReady;
 
 /// 校验一个已解包的应用能否交给运行时
 + (BOOL)validateGuestAtPath:(NSString *)bundlePath error:(NSError *_Nullable *_Nullable)error;

@@ -175,8 +175,15 @@ final class InstallPipeline: ObservableObject {
             throw SLToolError.message("下载的 IPA 无法解析")
         }
         let current = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
-        guard bundleID == current else {
-            throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)，应为 \(current)）")
+        // App ID 被 9401 占用时安装流程会给包名加团队后缀（如 .pjp25lqznx），
+        // 而 CI 产物始终是基础 ID。因此只要两者同属 SLtool 即可：
+        // 完全相等，或下载的是基础 ID、当前是它加后缀，或反之。
+        let baseID = "com.hoko20.SLtool"
+        let isSelf = bundleID == current
+            || (bundleID == baseID && current.hasPrefix(baseID + "."))
+            || (current == baseID && bundleID.hasPrefix(baseID + "."))
+        guard isSelf else {
+            throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)，当前安装为 \(current)）")
         }
         guard let executable = info["CFBundleExecutable"] as? String,
               !executable.isEmpty,

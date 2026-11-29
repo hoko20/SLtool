@@ -9,7 +9,9 @@ struct ContainerView: View {
     @State private var launching: String?
 
     private var runtimeReady: Bool {
-        SLContainerRuntime.isAppGroupAvailable()
+        // 本地有证书即可运行：点「运行」时会把密码写进 standard defaults 供 JITLess 使用。
+        // 不检查密码是否已写过，否则首次有证书时按钮会一直灰着。
+        CertificateService.shared.stored() != nil
     }
 
     var body: some View {
@@ -46,7 +48,7 @@ struct ContainerView: View {
                     if runtimeReady {
                         Text("点「运行」会以 SLtool 的证书在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
                     } else {
-                        Text("App Group 不可用，容器无法运行。请确认安装 SLtool 的描述文件包含 group.com.hoko20.SLtool 后重新安装。")
+                        Text("还没有可用的签名证书，容器无法以 JITLess 模式运行。请先在「账号」里登录并刷新证书。")
                             .foregroundStyle(SLTheme.warning)
                     }
                 }

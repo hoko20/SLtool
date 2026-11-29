@@ -55,7 +55,10 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 
 + (NSString *)appGroupID {
     static dispatch_once_t once;
-    static NSString *appGroupID = @"Unknown";
+    // 无有效 App Group 时必须返回 nil：这样 [[NSUserDefaults alloc] initWithSuiteName:nil]
+    // 会回退到 standardUserDefaults，JITLess 证书密码才能被 LCBootstrap 读到。
+    // 免费账号描述文件不含 App Group，返回字面量 "Unknown" 会拿到一个不共享的 suite。
+    static NSString *appGroupID = nil;
     dispatch_once(&once, ^{
         NSArray* possibleAppGroups = @[
             @"group.com.hoko20.SLtool",

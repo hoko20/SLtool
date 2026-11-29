@@ -41,13 +41,20 @@ static void SLGuestStartupHook(void) {
 @implementation SLContainerRuntime
 
 + (BOOL)isAppGroupAvailable {
-    return [self appGroupPath] != nil;
+    // 兼容旧调用：App Group 不再是运行的硬前提，只要沙盒可写即可。
+    return [self appGroupPath] != nil || NSHomeDirectory().length > 0;
 }
 
 + (NSString *)appGroupPath {
     NSURL *url = [[NSFileManager defaultManager]
                   containerURLForSecurityApplicationGroupIdentifier:SLContainerGroupID];
     return url.path;
+}
+
+/// 真正的运行前提：证书密码已写入（iOS 26 JITLess 强制要求）。
++ (BOOL)isRuntimeReady {
+    return [NSUserDefaults.standardUserDefaults objectForKey:SLCertificatePasswordKey] != nil
+        || [[self sl_sharedDefaults] objectForKey:SLCertificatePasswordKey] != nil;
 }
 
 + (BOOL)validateGuestAtPath:(NSString *)bundlePath error:(NSError **)error {
@@ -127,10 +134,8 @@ static void SLGuestStartupHook(void) {
 + (BOOL)launchGuestAtPath:(NSString *)bundlePath
                  bundleID:(NSString *)bundleID
                     error:(NSError **)error {
-    if (![self isAppGroupAvailable]) {
-        if (error) *error = SLError(3, @"App Group 不可用：当前描述文件没有包含 group.com.hoko20.SLtool，容器无法工作");
-        return NO;
-    }
+    // App Group 对免费账号不可用，但 guest 已放在本地沙盒，LC 优先读本地路径，
+    // 不再把它作为硬前提。真正的硬前提是 JITLess 证书密码（iOS 26 强制）。
     if (![self validateGuestAtPath:bundlePath error:error]) return NO;
 
     NSUserDefaults *shared = [self sl_sharedDefaults];
