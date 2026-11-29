@@ -11,7 +11,7 @@
 #import <mach-o/dyld.h>
 #import "utils.h"
 #import "Tweaks/Tweaks.h"
-#import "../SideStoreSupport/XPCServer.h"
+#import "XPCServer.h"
 #import "LivePlugInSupport/PrivateXPC.h"
 #import "LivePlugInSupport/LivePlugInServer.h"
 #import "LCSharedUtils.h"

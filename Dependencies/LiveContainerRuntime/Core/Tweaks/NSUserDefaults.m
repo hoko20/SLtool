@@ -9,7 +9,7 @@
 #import "LCMachOUtils.h"
 #import "LCSharedUtils.h"
 #import "utils.h"
-#import "../../litehook/src/litehook.h"
+#import "litehook.h"
 #include "Tweaks.h"
 @import ObjectiveC;
 @import MachO;

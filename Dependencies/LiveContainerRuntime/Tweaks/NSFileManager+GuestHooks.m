@@ -2,7 +2,7 @@
 #import "utils.h"
 #import "LCSharedUtils.h"
 #import "Tweaks.h"
-#include "../../litehook/src/litehook.h"
+#include "litehook.h"
 #include "../LCMachOUtils.h"
 #include <dlfcn.h>
 
