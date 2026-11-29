@@ -257,6 +257,40 @@ final class AppModel: ObservableObject {
         banner = "\(app.name) 已移除"
     }
 
+    func enableJIT(_ app: InstalledApp) async {
+        if !device.isReady { _ = await connectDevice() }
+        guard device.isReady else {
+            banner = "设备未连接，无法启用 JIT"
+            return
+        }
+        do {
+            try await device.enableJIT(bundleID: app.bundleIdentifier)
+            banner = "\(app.name) 已启用 JIT，正在打开"
+            openApp(app)
+        } catch {
+            banner = "JIT 失败：\(error.localizedDescription)"
+        }
+    }
+
+    func exportBackup() throws -> URL {
+        try BackupService.export(apps: installed)
+    }
+
+    func restoreBackup(from url: URL) throws -> Int {
+        let records = try BackupService.importBackup(from: url)
+        for record in records {
+            if let index = installed.firstIndex(where: { $0.bundleIdentifier == record.bundleIdentifier }) {
+                installed[index] = record
+            } else {
+                installed.append(record)
+            }
+        }
+        installed.sort { $0.installedAt > $1.installedAt }
+        persist()
+        banner = "已恢复 \(records.count) 条安装记录"
+        return records.count
+    }
+
     func openApp(_ app: InstalledApp) {
         guard let url = URL(string: "\(app.bundleIdentifier)://") else { return }
         UIApplication.shared.open(url, options: [:]) { ok in

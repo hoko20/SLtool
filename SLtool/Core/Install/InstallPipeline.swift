@@ -83,14 +83,16 @@ final class InstallPipeline: ObservableObject {
             var appIDIdentifier = previous?.appIDIdentifier ?? ""
             var reusedLocalProfile = false
 
-            if bundle.appExtensions.isEmpty,
-               let previous,
-               let cached = Self.reusableProfile(previous, udid: udid, certificateSerial: certificate.serial) {
+            if let previous,
+               let cached = Self.reusableProfiles(previous: previous,
+                                                  bundle: bundle,
+                                                  udid: udid,
+                                                  certificateSerial: certificate.serial) {
                 reusedLocalProfile = true
-                profiles = [cached]
+                profiles = cached
                 advance(.appID, "复用已登记的 App ID")
-                advance(.profile, "复用本地描述文件（不联网）")
-                LogStore.shared.info("命中本地描述文件，本次刷新不联网")
+                advance(.profile, "复用本地描述文件（不联网，共 \(cached.count) 份）")
+                LogStore.shared.info("命中本地描述文件 \(cached.count) 份，本次刷新不联网")
             }
 
             if !reusedLocalProfile {
@@ -150,7 +152,8 @@ final class InstallPipeline: ObservableObject {
                                 ipaFile: cacheName,
                                 profileUUID: profiles.first?.uuid.uuidString ?? "",
                                 appIDIdentifier: appIDIdentifier,
-                                profileData: profiles.first?.data)
+                                profileData: profiles.first?.data,
+                                extensionProfiles: extensionProfileMap(profiles))
         } catch {
             let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             errorText = text
@@ -161,16 +164,37 @@ final class InstallPipeline: ObservableObject {
 
     // MARK: - 工具
 
-    /// 仅当描述文件仍有效、包含当前设备与证书时才复用
-    private static func reusableProfile(_ app: InstalledApp,
-                                        udid: String,
-                                        certificateSerial: String) -> ProvisioningProfile? {
-        guard let data = app.profileData,
-              let profile = try? ProvisioningProfile(data: data) else { return nil }
-        guard profile.expirationDate > Date().addingTimeInterval(3600) else { return nil }
-        guard profile.deviceIDs.contains(udid) else { return nil }
-        guard profile.certificates.contains(where: { $0.serialNumberHex == certificateSerial }) else { return nil }
-        return profile
+    private func extensionProfileMap(_ profiles: [ProvisioningProfile]) -> [String: Data]? {
+        guard profiles.count > 1 else { return nil }
+        var map: [String: Data] = [:]
+        for profile in profiles.dropFirst() {
+            map[profile.bundleIdentifier] = profile.data
+        }
+        return map.isEmpty ? nil : map
+    }
+
+    /// 主应用与全部扩展的描述文件都有效时才复用
+    private static func reusableProfiles(previous: InstalledApp,
+                                         bundle: AppBundle,
+                                         udid: String,
+                                         certificateSerial: String) -> [ProvisioningProfile]? {
+        func valid(_ data: Data?) -> ProvisioningProfile? {
+            guard let data, let profile = try? ProvisioningProfile(data: data) else { return nil }
+            guard profile.expirationDate > Date().addingTimeInterval(3600) else { return nil }
+            guard profile.deviceIDs.contains(udid) else { return nil }
+            guard profile.certificates.contains(where: { $0.serialNumberHex == certificateSerial }) else { return nil }
+            return profile
+        }
+
+        guard let main = valid(previous.profileData) else { return nil }
+        var result = [main]
+
+        for ext in bundle.appExtensions {
+            guard let data = previous.extensionProfiles?[ext.bundleIdentifier],
+                  let profile = valid(data) else { return nil }
+            result.append(profile)
+        }
+        return result
     }
 
     private func advance(_ next: InstallStep, _ text: String) {

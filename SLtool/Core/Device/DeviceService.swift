@@ -109,6 +109,12 @@ final class DeviceService: ObservableObject {
         LogStore.shared.info("安装完成 \(bundleID)")
     }
 
+    /// 为已安装应用启用 JIT（attach 调试器后由系统放开内存限制）
+    func enableJIT(bundleID: String) async throws {
+        try await Minimuxer.shared.core.debugApp(appId: bundleID)
+        LogStore.shared.info("已为 \(bundleID) 启用 JIT")
+    }
+
     func remove(bundleID: String) async throws {
         try await Minimuxer.shared.core.removeApp(bundleId: bundleID)
         LogStore.shared.info("已卸载 \(bundleID)")

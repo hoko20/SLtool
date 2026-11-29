@@ -42,6 +42,8 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var appIDIdentifier: String
     /// 描述文件本体，用于未过期时纯本地重签（老记录没有这个字段）
     var profileData: Data?
+    /// 各扩展的描述文件，键为扩展 bundleIdentifier
+    var extensionProfiles: [String: Data]?
 
     var id: String { bundleIdentifier }
 

@@ -175,6 +175,14 @@ struct SettingsView: View {
     private var toolsSection: some View {
         Section("其他") {
             NavigationLink {
+                BackupView()
+            } label: {
+                SLRow(icon: "archivebox.fill",
+                      title: "备份与恢复",
+                      subtitle: "导出安装记录与 IPA，不含应用内数据")
+            }
+
+            NavigationLink {
                 LogsView()
             } label: {
                 SLRow(icon: "text.alignleft", title: "运行日志", subtitle: "排查安装与登录问题")

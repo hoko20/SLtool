@@ -76,14 +76,17 @@ struct PairingView: View {
         .background(SLTheme.background)
         .navigationTitle("配对文件")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
-            do {
-                guard let url = try result.get().first else { return }
-                _ = try PairingService.shared.importFile(at: url)
-                error = nil
-            } catch {
-                self.error = error.localizedDescription
+        .sheet(isPresented: $showImporter) {
+            DocumentPicker(types: [.data]) { url in
+                showImporter = false
+                do {
+                    _ = try PairingService.shared.importFile(at: url)
+                    error = nil
+                } catch {
+                    self.error = error.localizedDescription
+                }
             }
+            .ignoresSafeArea()
         }
     }
 }

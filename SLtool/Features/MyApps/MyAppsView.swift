@@ -4,17 +4,19 @@ import UniformTypeIdentifiers
 struct MyAppsView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var showImporter = false
+    @State private var pickedURL: URL?
     @State private var confirmDelete: InstalledApp?
 
     /// 同一个 view 上挂两个 .sheet 会互相顶掉，这里用单一入口
     enum ActiveSheet: Identifiable {
+        case picker
         case install(URL)
         case refresh(InstalledApp)
         case signIn
 
         var id: String {
             switch self {
+            case .picker: return "picker"
             case .install(let url): return url.absoluteString
             case .refresh(let app): return "refresh-" + app.bundleIdentifier
             case .signIn: return "sign-in"
@@ -57,7 +59,7 @@ struct MyAppsView: View {
                             activeSheet = .signIn
                             return
                         }
-                        showImporter = true
+                        activeSheet = .picker
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 15, weight: .bold))
@@ -73,19 +75,14 @@ struct MyAppsView: View {
                 activeSheet = .install(url)
                 model.pendingImportURL = nil
             }
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: ipaTypes,
-                          allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    activeSheet = .install(url)
-                case .failure(let error):
-                    model.banner = error.localizedDescription
-                }
-            }
-            .sheet(item: $activeSheet) { sheet in
+            .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
                 switch sheet {
+                case .picker:
+                    DocumentPicker(types: ipaTypes) { url in
+                        pickedURL = url
+                        activeSheet = nil
+                    }
+                    .ignoresSafeArea()
                 case .install(let url):
                     InstallProgressView(source: .file(url))
                         .presentationDetents([.medium, .large])
@@ -112,6 +109,16 @@ struct MyAppsView: View {
             } message: {
                 Text("会从设备卸载该应用，并删除本地缓存的 IPA。")
             }
+        }
+    }
+
+    /// 选完文件先把选择器关掉，再弹安装进度；直接切换 sheet 会被系统忽略
+    private func handleSheetDismiss() {
+        guard let url = pickedURL else { return }
+        pickedURL = nil
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            activeSheet = .install(url)
         }
     }
 
@@ -246,7 +253,7 @@ struct MyAppsView: View {
                          title: "还没有应用",
                          message: "点右上角 + 选择 IPA 文件，安装完成后会出现在这里")
             SLPrimaryButton(title: "选择 IPA 文件", systemImage: "doc.badge.plus", enabled: model.signedIn) {
-                if model.signedIn { showImporter = true } else { activeSheet = .signIn }
+                if model.signedIn { activeSheet = .picker } else { activeSheet = .signIn }
             }
         }
         .padding(18)
@@ -284,6 +291,7 @@ struct MyAppsView: View {
                 AppCard(app: app,
                         onRefresh: { activeSheet = .refresh(app) },
                         onOpen: { model.openApp(app) },
+                        onJIT: { Task { await model.enableJIT(app) } },
                         onDelete: { confirmDelete = app })
             }
         }
@@ -295,6 +303,7 @@ private struct AppCard: View {
     let app: InstalledApp
     let onRefresh: () -> Void
     let onOpen: () -> Void
+    let onJIT: () -> Void
     let onDelete: () -> Void
 
     private var expiryColor: Color {
@@ -327,6 +336,7 @@ private struct AppCard: View {
                 Menu {
                     Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
                     Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
+                    Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
                     Button(role: .destructive) { onDelete() } label: { Label("移除", systemImage: "trash") }
                 } label: {
                     Image(systemName: "ellipsis")
