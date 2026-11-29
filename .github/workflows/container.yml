@@ -1,0 +1,92 @@
+name: Build Container (LiveContainer based)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: container
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout SLtool
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Fetch LiveContainer
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/LiveContainer/LiveContainer.git container-src
+          cd container-src
+          git submodule update --init --recursive --depth 1
+          ls
+
+      - name: Build
+        working-directory: container-src
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project LiveContainer.xcodeproj \
+            -scheme LiveContainer \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            LIVECONTAINER_BUNDLE_IDENTIFIER=com.hoko20.SLtool.Container \
+            build 2>&1 | tee compile.log | grep -E "(error:|BUILD SUCCEEDED|BUILD FAILED)" || true
+          if ! grep -q "BUILD SUCCEEDED" compile.log; then
+            echo "===== BUILD FAILED ====="
+            grep -E ": error:" compile.log | head -40
+            exit 1
+          fi
+
+      - name: Package
+        run: |
+          set -e
+          APP=$(find container-src/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "app=$APP"
+          test -d "$APP"
+
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" "Payload/SLtoolContainer.app"
+
+          plutil -replace CFBundleDisplayName -string "SLtool 容器" "Payload/SLtoolContainer.app/Info.plist" 2>/dev/null \
+            || plutil -insert CFBundleDisplayName -string "SLtool 容器" "Payload/SLtoolContainer.app/Info.plist"
+          plutil -replace CFBundleName -string "SLtoolContainer" "Payload/SLtoolContainer.app/Info.plist" 2>/dev/null || true
+
+          codesign --force --deep --sign - --timestamp=none \
+            --entitlements SLtool/Resources/SLtool.entitlements \
+            "Payload/SLtoolContainer.app" || true
+
+          ditto -c -k --sequesterRsrc --keepParent Payload "SLtool-容器-$(date +%Y%m%d).ipa"
+          ls -lh SLtool-容器-*.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "Payload/SLtoolContainer.app/Info.plist" > container-info.txt
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "Payload/SLtoolContainer.app/Info.plist" >> container-info.txt
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SLtool-Container
+          path: |
+            SLtool-容器-*.ipa
+            container-info.txt
+          retention-days: 30
+
+      - name: Upload log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-log
+          path: container-src/compile.log
+          retention-days: 7
