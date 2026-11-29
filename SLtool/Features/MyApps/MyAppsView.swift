@@ -210,7 +210,7 @@ struct MyAppsView: View {
                 quotaChip(icon: "seal.fill",
                           title: "证书",
                           value: model.certificateExpiryText,
-                          tint: model.certificateExpiry == nil ? SLTheme.warning : .white)
+                          tint: certificateTint)
                 quotaChip(icon: "app.badge.checkmark",
                           title: "App ID",
                           value: model.appIDUsageText,
@@ -239,13 +239,21 @@ struct MyAppsView: View {
         .shadow(color: SLTheme.accent.opacity(0.25), radius: 18, y: 10)
     }
 
+    private var certificateTint: Color {
+        guard let expiry = model.certificateExpiry else { return Color(red: 1.0, green: 0.84, blue: 0.4) }
+        let days = Calendar.current.dateComponents([.day], from: Date(), to: expiry).day ?? 0
+        return days <= 30 ? Color(red: 1.0, green: 0.84, blue: 0.4) : .white
+    }
+
     private func quotaChip(icon: String, title: String, value: String, tint: Color) -> some View {
         Button {
             sheet = .quota
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.system(size: 9))
