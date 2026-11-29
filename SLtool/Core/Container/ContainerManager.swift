@@ -130,11 +130,11 @@ final class ContainerManager: ObservableObject {
         store.write(apps, to: storeKey)
     }
 
-    private static func safeFolderName(_ bundleID: String) -> String {
+    private nonisolated static func safeFolderName(_ bundleID: String) -> String {
         bundleID.replacingOccurrences(of: "/", with: "_")
     }
 
-    private static func readIcon(appURL: URL, info: [String: Any]) -> Data? {
+    private nonisolated static func readIcon(appURL: URL, info: [String: Any]) -> Data? {
         var names: [String] = []
         if let icons = info["CFBundleIcons"] as? [String: Any],
            let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
