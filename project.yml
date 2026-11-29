@@ -30,6 +30,11 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: Dependencies/LiveContainerRuntime
+        excludes:
+          - "Core/main.c"
+          - "LiveProcess/main.m"
+          - "**/Info.plist"
       - path: SLtool
         excludes:
           - "Resources/Info.plist"
@@ -47,6 +52,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         OTHER_LDFLAGS: "-ObjC"
+        SWIFT_OBJC_BRIDGING_HEADER: SLtool/Core/ContainerRuntime/SLtool-Bridging-Header.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime"
+
         STRIP_INSTALLED_PRODUCT: YES
         DEPLOYMENT_POSTPROCESSING: YES
         DEBUG_INFORMATION_FORMAT: dwarf
