@@ -14,6 +14,30 @@ final class CertificateService {
         return record
     }
 
+    /// 序列号归一化：只留十六进制，忽略大小写与前导零差异
+    static func normalizedSerial(_ value: String) -> String {
+        let hex = value.uppercased().filter { $0.isHexDigit }
+        return hex.drop(while: { $0 == "0" }).isEmpty ? hex : String(hex.drop(while: { $0 == "0" }))
+    }
+
+    /// 先按门户 ID 匹配，再按归一化序列号（兼容前缀/格式差异）
+    private static func match(cached: CertificateRecord,
+                              in portalCertificates: [X509Certificate]) -> X509Certificate? {
+        if !cached.portalID.isEmpty,
+           let byID = portalCertificates.first(where: { $0.identifier == cached.portalID }) {
+            return byID
+        }
+
+        let target = normalizedSerial(cached.serial)
+        if let exact = portalCertificates.first(where: { normalizedSerial($0.serialNumberHex) == target }) {
+            return exact
+        }
+
+        // 兜底：比较后 16 位，规避不同来源的补零/截断
+        let suffix = String(target.suffix(16))
+        return portalCertificates.first { normalizedSerial($0.serialNumberHex).hasSuffix(suffix) }
+    }
+
     func stored() -> CertificateRecord? {
         Store.shared.read(CertificateRecord.self, from: storeKey)
     }
@@ -27,14 +51,22 @@ final class CertificateService {
         var needsNewCertificate = forceNew
 
         if !needsNewCertificate, let cached = cached(for: team.identifier) {
-            // 本地缓存可能已被吊销（Apple 或其它工具），必须回门户核对
+            // 本地缓存可能已被吊销，回门户核对；序列号格式各家不一致，做归一化比较
             let portalCertificates = (try? await portal.fetchCertificates(for: team, session: session)) ?? []
-            let stillExists = portalCertificates.contains { $0.serialNumberHex.lowercased() == cached.serial.lowercased() }
-            if stillExists {
-                LogStore.shared.info("复用本地证书 \(cached.serial)")
+
+            if let match = Self.match(cached: cached, in: portalCertificates) {
+                LogStore.shared.info("复用本地证书 \(cached.serial)（门户序列号 \(match.serialNumberHex)）")
+                // 顺便把缺失的门户 ID 补进本地记录
+                if cached.portalID.isEmpty, let identifier = match.identifier, !identifier.isEmpty {
+                    var updated = cached
+                    updated.portalID = identifier
+                    Store.shared.write(updated, to: storeKey)
+                    return updated
+                }
                 return cached
             }
-            LogStore.shared.warn("本地证书 \(cached.serial) 已不在门户上（可能被吊销），重新申请")
+
+            LogStore.shared.warn("本地证书 \(cached.serial) 不在门户列表中（共 \(portalCertificates.count) 张），需要重建")
             needsNewCertificate = true
         }
 
