@@ -15,6 +15,23 @@ struct InstallProgressView: View {
 
     let source: Source?
 
+    /// 列表里立刻能看到的名称：从文件名或已有记录取
+    private var targetName: String {
+        switch source {
+        case .file(let url): return url.deletingPathExtension().lastPathComponent
+        case .refresh(let app): return app.name
+        case .none: return ""
+        }
+    }
+
+    private var progressValue: Double {
+        let total = Double(InstallStep.allCases.count)
+        guard total > 0 else { return 0 }
+        let finished = Double(pipeline.completed.count)
+        let current = pipeline.step == nil ? 0 : 0.5
+        return min(1, max(0, (finished + current) / total))
+    }
+
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var pipeline = InstallPipeline.shared
@@ -26,6 +43,7 @@ struct InstallProgressView: View {
     var body: some View {
         VStack(spacing: 18) {
             header
+            progressBar
             stepList
 
             if let message = localError ?? pipeline.errorText {
@@ -50,6 +68,22 @@ struct InstallProgressView: View {
         .padding(.top, 6)
         .interactiveDismissDisabled(pipeline.running)
         .task { await run() }
+    }
+
+    private var progressBar: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(targetName)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(Int(progressValue * 100))%")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView(value: progressValue)
+                .tint(SLTheme.accent)
+        }
     }
 
     private var header: some View {
