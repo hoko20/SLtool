@@ -33,7 +33,9 @@ final class PairingService {
     }
 
     func importText(_ content: String) throws -> PairingFile {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 从某些编辑器/聊天软件粘贴时会带上 BOM，导致 plist 解析失败
+        trimmed = trimmed.replacingOccurrences(of: "\u{FEFF}", with: "")
         guard !trimmed.isEmpty else { throw SLToolError.message("配对文件内容为空") }
 
         guard let data = trimmed.data(using: .utf8),

@@ -41,7 +41,7 @@ final class AppModel: ObservableObject {
     }
 
     var signedIn: Bool { account != nil }
-    var pairing: PairingFile? { PairingService.shared.current }
+    @Published private(set) var pairing: PairingFile?
     var deviceState: DeviceService.State { device.state }
     var deviceUDID: String? { device.udid }
     var isBusy: Bool { pipeline.running }
@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
         if PairingService.shared.current == nil {
             PairingService.shared.adoptFromDocuments()
         }
+        pairing = PairingService.shared.current
 
         if account == nil, let restored = AccountArchiveStore.loadFromDocuments() {
             account = restored.state
@@ -134,6 +135,11 @@ final class AppModel: ObservableObject {
 
     private static func selfProfileData() -> Data? {
         embeddedProfileData()
+    }
+
+    /// 导入/清除配对文件后同步界面状态
+    func reloadPairing() {
+        pairing = PairingService.shared.current
     }
 
     func saveSettings() {
@@ -389,12 +395,12 @@ final class AppModel: ObservableObject {
 
     // MARK: - 维护
 
+    /// 只清缓存文件（IPA 缓存、容器临时目录），保留安装记录
     func clearCache() {
         try? FileManager.default.removeItem(at: AppPaths.ipaCache)
+        try? FileManager.default.removeItem(at: AppPaths.work)
         _ = AppPaths.prepare()
-        installed.removeAll()
-        persist()
-        banner = "缓存已清理"
+        banner = "缓存已清理，安装记录已保留"
     }
 
     var cacheSizeText: String {

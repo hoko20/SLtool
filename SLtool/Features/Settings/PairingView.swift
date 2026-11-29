@@ -8,6 +8,7 @@ struct PairingView: View {
     @State private var showImporter = false
     @State private var pasted = ""
     @State private var error: String?
+    @State private var message: String?
 
     var body: some View {
         ScrollView {
@@ -47,10 +48,14 @@ struct PairingView: View {
 
                     Button("导入粘贴内容") {
                         do {
-                            _ = try PairingService.shared.importText(pasted)
+                            let imported = try PairingService.shared.importText(pasted)
                             pasted = ""
                             error = nil
+                            model.reloadPairing()
+                            message = "已保存配对文件（\(imported.summary)）"
+                            LogStore.shared.info("配对文件已通过粘贴导入")
                         } catch {
+                            message = nil
                             self.error = error.localizedDescription
                         }
                     }
@@ -58,15 +63,31 @@ struct PairingView: View {
                     .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
+                if let message {
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(SLTheme.success)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SLTheme.success.opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 if let error {
                     Text(error)
                         .font(.system(size: 12))
                         .foregroundStyle(SLTheme.danger)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SLTheme.danger.opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
                 if model.pairing != nil {
                     Button("清除配对文件", role: .destructive) {
                         PairingService.shared.clear()
+                        model.reloadPairing()
+                        message = "已清除配对文件"
                     }
                     .font(.system(size: 13))
                 }
@@ -80,9 +101,12 @@ struct PairingView: View {
             DocumentPicker(types: [.data]) { url in
                 showImporter = false
                 do {
-                    _ = try PairingService.shared.importFile(at: url)
+                    let imported = try PairingService.shared.importFile(at: url)
                     error = nil
+                    model.reloadPairing()
+                    message = "已保存配对文件（\(imported.summary)）"
                 } catch {
+                    message = nil
                     self.error = error.localizedDescription
                 }
             }

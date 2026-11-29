@@ -8,7 +8,7 @@ enum RootTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .apps: return "我的应用"
-        case .container: return "容器"
+        case .container: return "APP"
         case .settings: return "设置"
         }
     }

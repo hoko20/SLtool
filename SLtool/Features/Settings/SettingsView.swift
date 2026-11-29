@@ -202,7 +202,7 @@ struct SettingsView: View {
                 SLRow(icon: "trash",
                       tint: SLTheme.warning,
                       title: "清理本地缓存",
-                      subtitle: "缓存的 IPA 与安装记录",
+                      subtitle: "只清缓存 IPA，不影响安装记录",
                       value: model.cacheSizeText,
                       showsChevron: false)
             }

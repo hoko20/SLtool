@@ -4,29 +4,21 @@ import UniformTypeIdentifiers
 struct MyAppsView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var pickedURL: URL?
     @State private var confirmDelete: InstalledApp?
 
     /// 同一个 view 上挂两个 .sheet 会互相顶掉，这里用单一入口
-    enum ActiveSheet: Identifiable {
+    /// 用一个常驻 sheet 内部切换内容：
+    /// 之前用 item 切换会在选择器关闭动画还没结束时被系统忽略，表现就是"选完文件没反应"。
+    enum SheetMode: Equatable {
+        case none
         case picker
         case pairing
         case install(URL)
         case refresh(InstalledApp)
         case signIn
-
-        var id: String {
-            switch self {
-            case .picker: return "picker"
-            case .pairing: return "pairing"
-            case .install(let url): return url.absoluteString
-            case .refresh(let app): return "refresh-" + app.bundleIdentifier
-            case .signIn: return "sign-in"
-            }
-        }
     }
 
-    @State private var activeSheet: ActiveSheet?
+    @State private var sheet: SheetMode = .none
 
     /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
     /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
@@ -58,10 +50,10 @@ struct MyAppsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         guard model.signedIn else {
-                            activeSheet = .signIn
+                            sheet = .signIn
                             return
                         }
-                        activeSheet = .picker
+                        sheet = .picker
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 15, weight: .bold))
@@ -77,27 +69,9 @@ struct MyAppsView: View {
                 model.pendingImportURL = nil
                 startInstall(url)
             }
-            .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
-                switch sheet {
-                case .picker:
-                    DocumentPicker(types: ipaTypes, asCopy: false) { url in
-                        pickedURL = url
-                        activeSheet = nil
-                    }
-                    .ignoresSafeArea()
-                case .pairing:
-                    NavigationStack { PairingView() }
-                case .install(let url):
-                    InstallProgressView(source: .file(url))
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.hidden)
-                case .refresh(let app):
-                    InstallProgressView(source: .refresh(app))
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.hidden)
-                case .signIn:
-                    SignInView()
-                }
+            .sheet(isPresented: Binding(get: { sheet != .none },
+                                       set: { if !$0 { sheet = .none } })) {
+                sheetContent
             }
             .confirmationDialog("移除 \(confirmDelete?.name ?? "")？",
                                 isPresented: Binding(get: { confirmDelete != nil },
@@ -116,28 +90,43 @@ struct MyAppsView: View {
         }
     }
 
-    /// 选完文件先把选择器关掉，再弹安装进度；直接切换 sheet 会被系统忽略
-    private func handleSheetDismiss() {
-        guard let url = pickedURL else { return }
-        pickedURL = nil
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            startInstall(url)
+    @ViewBuilder
+    private var sheetContent: some View {
+        switch sheet {
+        case .none:
+            EmptyView()
+        case .picker:
+            DocumentPicker(types: ipaTypes, asCopy: false) { url in
+                startInstall(url)
+            }
+            .ignoresSafeArea()
+        case .pairing:
+            NavigationStack { PairingView() }
+        case .install(let url):
+            InstallProgressView(source: .file(url))
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.hidden)
+        case .refresh(let app):
+            InstallProgressView(source: .refresh(app))
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.hidden)
+        case .signIn:
+            SignInView()
         }
     }
 
-    /// 安装前先确认账号与配对文件，缺什么就去补什么，而不是弹一个必然失败的进度面板
+    /// 在同一个 sheet 里直接换成安装进度，不再关闭再打开
     private func startInstall(_ url: URL) {
         guard model.signedIn else {
-            activeSheet = .signIn
+            sheet = .signIn
             return
         }
         guard model.pairing != nil else {
-            activeSheet = .pairing
+            sheet = .pairing
             model.banner = "安装需要配对文件，请先导入"
             return
         }
-        activeSheet = .install(url)
+        withAnimation { sheet = .install(url) }
     }
 
     // MARK: - 顶部
@@ -238,7 +227,7 @@ struct MyAppsView: View {
 
     private var signInPrompt: some View {
         Button {
-            activeSheet = .signIn
+            sheet = .signIn
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "key.fill")
@@ -271,7 +260,7 @@ struct MyAppsView: View {
                          title: "还没有应用",
                          message: "点右上角 + 选择 IPA 文件，安装完成后会出现在这里")
             SLPrimaryButton(title: "选择 IPA 文件", systemImage: "doc.badge.plus", enabled: model.signedIn) {
-                if model.signedIn { activeSheet = .picker } else { activeSheet = .signIn }
+                if model.signedIn { sheet = .picker } else { sheet = .signIn }
             }
         }
         .padding(18)
@@ -309,10 +298,10 @@ struct MyAppsView: View {
                 AppCard(app: app,
                         onRefresh: {
                             if model.pairing == nil {
-                                activeSheet = .pairing
+                                sheet = .pairing
                                 model.banner = "刷新需要配对文件，请先导入"
                             } else {
-                                activeSheet = .refresh(app)
+                                sheet = .refresh(app)
                             }
                         },
                         onOpen: { model.openApp(app) },

@@ -52,7 +52,7 @@ struct ContainerView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
-            .navigationTitle("容器")
+            .navigationTitle("APP")
             .overlay {
                 if manager.importing {
                     ZStack {
