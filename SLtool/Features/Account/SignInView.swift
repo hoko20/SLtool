@@ -52,7 +52,19 @@ struct SignInView: View {
 
     @State private var outcome: Outcome?
     @State private var startedAt: Date?
-    @State private var showAnisetteServers = false
+    enum SheetKind: Identifiable {
+        case anisette
+        case importer
+
+        var id: String {
+            switch self {
+            case .anisette: return "anisette"
+            case .importer: return "importer"
+            }
+        }
+    }
+
+    @State private var activeSheet: SheetKind?
 
     var body: some View {
         NavigationStack {
@@ -67,6 +79,8 @@ struct SignInView: View {
                     }
 
                     anisetteRow
+
+                    importRow
 
                     if let outcome {
                         outcomeCard(outcome)
@@ -94,8 +108,17 @@ struct SignInView: View {
                         .disabled(vm.loading)
                 }
             }
-            .sheet(isPresented: $showAnisetteServers) {
-                NavigationStack { AnisetteServersView() }
+            .sheet(item: $activeSheet) { kind in
+                switch kind {
+                case .anisette:
+                    NavigationStack { AnisetteServersView() }
+                case .importer:
+                    DocumentPicker(types: [.json, .data]) { url in
+                        activeSheet = nil
+                        Task { await importArchive(url) }
+                    }
+                    .ignoresSafeArea()
+                }
             }
         }
     }
@@ -158,9 +181,44 @@ struct SignInView: View {
         return "自动选择"
     }
 
+    private var importRow: some View {
+        Button {
+            activeSheet = .importer
+        } label: {
+            HStack(spacing: 11) {
+                Image(systemName: "doc.badge.arrow.up")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(SLTheme.accent)
+                    .frame(width: 30, height: 30)
+                    .background(SLTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("导入账号授权文件")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text("从之前导出的 JSON 恢复登录，不用输密码和验证码")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 6)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.4))
+            }
+            .padding(11)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.loading)
+        .opacity(vm.loading ? 0.55 : 1)
+    }
+
     private var anisetteRow: some View {
         Button {
-            showAnisetteServers = true
+            activeSheet = .anisette
         } label: {
             HStack(spacing: 11) {
                 Image(systemName: "server.rack")
@@ -318,6 +376,26 @@ struct SignInView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(color.opacity(0.25), lineWidth: 1)
         )
+    }
+
+    private func importArchive(_ url: URL) async {
+        outcome = nil
+        do {
+            try await model.restoreArchive(from: url)
+            let account = model.account?.account.appleID ?? ""
+            let team = model.account?.team.name ?? ""
+            withAnimation {
+                outcome = .success("已恢复 \(account) · \(team)")
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                dismiss()
+            }
+        } catch {
+            withAnimation {
+                outcome = .failure(error.localizedDescription)
+            }
+        }
     }
 
     private func signIn() async {

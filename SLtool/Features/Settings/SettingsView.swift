@@ -80,6 +80,14 @@ struct SettingsView: View {
                           showsChevron: false)
                 }
                 .buttonStyle(.plain)
+
+                NavigationLink {
+                    AccountCredentialsView()
+                } label: {
+                    SLRow(icon: "key.fill",
+                          title: "导入账号授权文件",
+                          subtitle: "已有 JSON 的话可以免登录恢复")
+                }
             }
         } header: {
             Text("账号")
