@@ -87,9 +87,17 @@ static void SLGuestStartupHook(void) {
     NSUserDefaults *defaults = [self sl_sharedDefaults];
     [defaults setObject:password forKey:SLCertificatePasswordKey];
     [defaults synchronize];
-    // LCSharedUtils 在 host 侧尚未初始化 lcSharedDefaults，standard 作为兜底
-    [NSUserDefaults.standardUserDefaults setObject:password forKey:SLCertificatePasswordKey];
-    return [defaults objectForKey:SLCertificatePasswordKey] != nil;
+    // guest 进程里 appGroupID 为 nil → lcSharedDefaults 回退 standard。
+    // 必须显式 synchronize：紧接着 launch 会 SIGKILL 重启，异步落盘会丢。
+    NSUserDefaults *standard = NSUserDefaults.standardUserDefaults;
+    [standard setObject:password forKey:SLCertificatePasswordKey];
+    [standard synchronize];
+
+    // 终极兜底：直接写文件。guest 启动后从 ~/Documents/LCCertificatePassword 读，
+    // 完全绕开 NSUserDefaults 的落盘时序问题。
+    NSString *passwordFile = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/LCCertificatePassword"];
+    [password writeToFile:passwordFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return [standard objectForKey:SLCertificatePasswordKey] != nil;
 }
 
 + (nullable NSString *)prepareGuestAtPath:(NSString *)bundlePath

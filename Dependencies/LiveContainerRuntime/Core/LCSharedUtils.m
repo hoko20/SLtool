@@ -123,8 +123,17 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 }
 
 + (NSString *)certificatePassword {
+    NSString *key = @"LCCertificatePassword";
     NSUserDefaults* nud = NSUserDefaults.lcSharedDefaults ?: NSUserDefaults.standardUserDefaults;
-    return [nud objectForKey:@"LCCertificatePassword"];
+    NSString *password = [nud objectForKey:key];
+    if (password.length) return password;
+    // 免费账号无 App Group，lcSharedDefaults 回退 standard；SIGKILL 重启可能丢
+    // 异步落盘，所以 SLtool 还会把密码写成文件，这里直接兜底读取。
+    password = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    if (password.length) return password;
+    NSString *file = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/LCCertificatePassword"];
+    password = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+    return password.length ? password : nil;
 }
 
 + (BOOL)launchToGuestAppWithClassicMode:(NSUInteger)classicMode {
