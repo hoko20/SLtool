@@ -249,17 +249,20 @@ final class InstallPipeline: ObservableObject {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
 
-            // 自身签名：固定为设置里的「前缀.com.hoko20.SLtool」，避免 9401 随机后缀导致
-            // 每次续签都换包名、占用免费账号 3 个应用名额，且刷新无法覆盖旧记录。
+            // 自身签名：标识必须与设备上当前安装的那份完全一致（SideStore 的做法）。
+            // 已安装记录的 bundleIdentifier 优先，设置里的前缀只在首次安装/记录丢失时生效。
+            // 若下载包标识不同却强行改写，会被当作新 App 安装，撑爆免费账号 3 个名额。
+            var originalSelfBundleID: String? = nil
             if isSelfSign {
-                let fixed = Settings.selfBundleID(prefix: settings.bundleIDPrefix)
+                let fixed = Self.selfTargetBundleID(previous: previous, settings: settings)
+                originalSelfBundleID = bundle.bundleIdentifier
                 if bundle.bundleIdentifier != fixed {
                     try Self.rewriteBundleIdentifier(at: bundle.fileURL, to: fixed)
                     guard let refreshed = AppBundle(fileURL: appURL) else {
                         throw SLToolError.message("改写自身包名后无法重新解析应用")
                     }
                     bundle = refreshed
-                    LogStore.shared.info("自身签名包名固定为 \(fixed)")
+                    LogStore.shared.info("自身签名沿用已安装标识 \(fixed)（下载包原标识 \(originalSelfBundleID ?? "")）")
                 }
             }
 
@@ -306,12 +309,13 @@ final class InstallPipeline: ObservableObject {
                 let resolvedMain: (bundleID: String, appID: AppID)
                 if isSelfSign {
                     // 自身签名标识必须固定：被占用时直接提示改前缀，不能随机加后缀
-                    resolvedMain = try await ProvisioningService.shared.ensureAppID(
+                    let appID = try await ProvisioningService.shared.ensureAppID(
                         bundleID: originalMainID,
                         name: bundle.name,
                         team: account.team,
                         session: account.session
                     )
+                    resolvedMain = (originalMainID, appID)
                 } else {
                     resolvedMain = try await ProvisioningService.shared.ensureAppIDWithFallback(
                         bundleID: originalMainID,
@@ -563,11 +567,24 @@ final class InstallPipeline: ObservableObject {
         return removed
     }
 
+    /// 自身签名目标标识：优先沿用已安装记录（SideStore 的 app.bundleIdentifier 规则），
+    /// 没有记录时才根据设置前缀构造。这样刷新永远覆盖同一个 App。
+    private static func selfTargetBundleID(previous: InstalledApp?, settings: Settings) -> String {
+        if let installed = previous?.bundleIdentifier, installed.contains(Settings.selfBaseBundleID) {
+            return installed
+        }
+        return Settings.selfBundleID(prefix: settings.bundleIDPrefix)
+    }
+
     private static func rewriteBundleIdentifier(at appURL: URL, to newID: String) throws {
         let plistURL = appURL.appendingPathComponent("Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
               var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             throw SLToolError.message("无法读取 \(appURL.lastPathComponent) 的 Info.plist")
+        }
+        // 与 SideStore 一致：把 IPA 原始标识留作元数据，避免下次被当成新 App
+        if let original = plist["CFBundleIdentifier"] as? String, original != newID {
+            plist["SLtoolOriginalBundleID"] = original
         }
         plist["CFBundleIdentifier"] = newID
         let output = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
