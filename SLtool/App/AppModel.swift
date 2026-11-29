@@ -614,6 +614,7 @@ final class AppModel: ObservableObject {
             return
         }
         try? FileManager.default.removeItem(at: AppPaths.ipaCache.appendingPathComponent(app.ipaFile))
+        try? FileManager.default.removeItem(at: AppPaths.staging.appendingPathComponent(app.bundleIdentifier))
         installed.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
         persist()
         banner = "\(app.name) 已移除"
@@ -681,12 +682,13 @@ final class AppModel: ObservableObject {
     func clearCache() {
         try? FileManager.default.removeItem(at: AppPaths.ipaCache)
         try? FileManager.default.removeItem(at: AppPaths.work)
+        try? FileManager.default.removeItem(at: AppPaths.staging)
         _ = AppPaths.prepare()
         banner = "缓存已清理，安装记录已保留"
     }
 
     var cacheSizeText: String {
-        let bytes = AppPaths.sizeOfDirectory(AppPaths.ipaCache)
+        let bytes = AppPaths.sizeOfDirectory(AppPaths.ipaCache) + AppPaths.sizeOfDirectory(AppPaths.staging)
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }

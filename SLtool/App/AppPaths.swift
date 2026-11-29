@@ -12,6 +12,9 @@ enum AppPaths {
     /// 缓存的 IPA，用于刷新时重签
     static var ipaCache: URL { support.appendingPathComponent("IPAs", isDirectory: true) }
 
+    /// 刷新时复用的已解包目录
+    static var staging: URL { support.appendingPathComponent("Staging", isDirectory: true) }
+
     /// 容器应用库（已解包的应用）
     static var container: URL { support.appendingPathComponent("Container", isDirectory: true) }
 
@@ -28,7 +31,7 @@ enum AppPaths {
     @discardableResult
     static func prepare() -> Bool {
         var ok = true
-        for url in [support, ipaCache, container, work] {
+        for url in [support, ipaCache, container, staging, work] {
             do {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             } catch {

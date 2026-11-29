@@ -41,7 +41,13 @@ final class InstallPipeline: ObservableObject {
               ((try? cacheURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0 else {
             throw SLToolError.message("缓存的 IPA 已丢失（可能清理过缓存），请重新选择文件安装")
         }
-        return try await perform(ipaURL: cacheURL, cacheName: app.ipaFile, account: account, pairing: pairing, settings: settings, previous: app)
+        return try await perform(ipaURL: cacheURL,
+                                 cacheName: app.ipaFile,
+                                 account: account,
+                                 pairing: pairing,
+                                 settings: settings,
+                                 previous: app,
+                                 reuseStaging: true)
     }
 
     /// 把自己重新签一遍再装回去（续签自身）
@@ -131,7 +137,8 @@ final class InstallPipeline: ObservableObject {
                          account: AccountState,
                          pairing: PairingFile,
                          settings: Settings,
-                         previous: InstalledApp?) async throws -> InstalledApp {
+                         previous: InstalledApp?,
+                         reuseStaging: Bool = false) async throws -> InstalledApp {
         running = true
         completed = []
         errorText = nil
@@ -145,14 +152,28 @@ final class InstallPipeline: ObservableObject {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         do {
-            // 1. 解包
-            advance(.unpack, "读取 IPA…")
-            let unpacked = workspace.appendingPathComponent("unpacked", isDirectory: true)
-            do {
-                try FileManager.default.unzipItem(at: ipaURL, to: unpacked)
-            } catch {
-                LogStore.shared.error("解包失败：\(error.localizedDescription)")
-                throw SLToolError.message("这个文件无法解压，可能不是有效的 IPA 或已损坏")
+            // 1. 解包（刷新时优先复用上次的解包目录）
+            let stagingRoot = Self.stagingRoot(for: previous?.bundleIdentifier)
+            var unpacked: URL
+            var usedStaging = false
+
+            if reuseStaging,
+               let stagingRoot,
+               FileManager.default.fileExists(atPath: stagingRoot.appendingPathComponent("Payload").path),
+               (try? findApp(in: stagingRoot)) != nil {
+                advance(.unpack, "复用已解包目录…")
+                unpacked = stagingRoot
+                usedStaging = true
+                LogStore.shared.info("复用暂存目录，跳过解包")
+            } else {
+                advance(.unpack, "读取 IPA…")
+                unpacked = workspace.appendingPathComponent("unpacked", isDirectory: true)
+                do {
+                    try FileManager.default.unzipItem(at: ipaURL, to: unpacked)
+                } catch {
+                    LogStore.shared.error("解包失败：\(error.localizedDescription)")
+                    throw SLToolError.message("这个文件无法解压，可能不是有效的 IPA 或已损坏")
+                }
             }
             let appURL = try findApp(in: unpacked)
 
@@ -288,6 +309,10 @@ final class InstallPipeline: ObservableObject {
             let icon = bundle.iconURL.flatMap { try? Data(contentsOf: $0) }
             let expiry = profiles.first?.expirationDate ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
 
+            if !usedStaging {
+                Self.saveStaging(from: unpacked, for: bundleID)
+            }
+
             let record = InstalledApp(bundleIdentifier: bundleID,
                                       name: bundle.name,
                                       version: bundle.version,
@@ -319,6 +344,11 @@ final class InstallPipeline: ObservableObject {
 
             return record
         } catch {
+            // 复用暂存时出错，说明目录可能被改坏，丢掉以便下次重新解包
+            if let previous, let root = Self.stagingRoot(for: previous.bundleIdentifier) {
+                try? FileManager.default.removeItem(at: root)
+            }
+
             let text = Self.friendly(error)
 
             // 签名身份失效：本地证书大概率已被吊销，清掉缓存让下次自动重建
@@ -358,15 +388,37 @@ final class InstallPipeline: ObservableObject {
         LogStore.shared.info("[\(next.title)] \(text)")
     }
 
+    private static func stagingRoot(for bundleID: String?) -> URL? {
+        guard let bundleID, !bundleID.isEmpty else { return nil }
+        let folder = bundleID.replacingOccurrences(of: "/", with: "_")
+        return AppPaths.staging.appendingPathComponent(folder, isDirectory: true)
+    }
+
+    /// 把这次解包（已签名）的目录留作下次刷新的暂存
+    private static func saveStaging(from unpacked: URL, for bundleID: String) {
+        guard let target = stagingRoot(for: bundleID) else { return }
+        try? FileManager.default.createDirectory(at: AppPaths.staging, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: target)
+        try? FileManager.default.moveItem(at: unpacked, to: target)
+    }
+
     /// IPA 里包含多少个应用扩展（用于安装前提示占用 App ID 数量）
     nonisolated static func extensionCount(inIPA url: URL) -> Int {
-        guard let archive = Archive(url: url, accessMode: .read) else { return 0 }
+        // 选择器给的是外部文件，必须自己开安全作用域，否则 Archive 打不开
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        guard let archive = Archive(url: url, accessMode: .read) else {
+            LogStore.shared.warn("无法读取 IPA 目录，跳过扩展检测")
+            return 0
+        }
+
         var set = Set<String>()
         for entry in archive {
-            guard entry.path.hasPrefix("Payload/"), entry.path.contains(".app/PlugIns/") else { continue }
-            if entry.path.hasSuffix(".appex/") {
-                set.insert(entry.path)
-            }
+            // zip 里通常没有独立的目录条目，按“文件路径里的 .appex/”反推
+            guard entry.path.hasPrefix("Payload/"),
+                  let range = entry.path.range(of: ".appex/") else { continue }
+            set.insert(String(entry.path[..<range.upperBound]))
         }
         return set.count
     }
