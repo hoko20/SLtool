@@ -9,7 +9,7 @@
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
 #import "utils.h"
-#import "Tweaks/Tweaks.h"
+#import "Tweaks.h"
 #import "XPCServer.h"
 #import "LivePlugInSupport/PrivateXPC.h"
 #import "LivePlugInSupport/LivePlugInServer.h"
