@@ -35,8 +35,10 @@ targets:
           - "Core/main.c"
           - "LiveProcess/main.m"
           - "**/Info.plist"
-          - "Tweaks/DocumentPicker.m"
-          - "Tweaks/UIKit+GuestHooks.m"
+          # 以下都是 guest 侧代码：带 +load hook，塞进宿主会导致启动即崩溃
+          - "Tweaks/**"
+          - "Support/**"
+          - "LiveProcess/**"
       - path: SLtool
         excludes:
           - "Resources/Info.plist"
