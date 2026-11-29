@@ -90,6 +90,8 @@ struct Settings: Codable {
     var ddiMirrorPrefix: String = ""
     /// 自身续签用的 IPA 下载地址（空 = 用当前包重新签名）
     var selfUpdateURL: String = ""
+    /// 安装时移除应用扩展（每个扩展会占用一个 App ID）
+    var stripExtensions: Bool = false
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
@@ -115,6 +117,7 @@ struct Settings: Codable {
         enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false
         ddiMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .ddiMirrorPrefix) ?? ""
         selfUpdateURL = try c.decodeIfPresent(String.self, forKey: .selfUpdateURL) ?? ""
+        stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? false
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
         deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000

@@ -24,9 +24,18 @@ final class CertificateService {
 
     /// 拿到可用证书：有缓存就复用，没有就吊销旧的并新建。
     func ensure(team: Team, session: Session, forceNew: Bool = false) async throws -> CertificateRecord {
-        if !forceNew, let cached = cached(for: team.identifier) {
-            LogStore.shared.info("复用本地证书 \(cached.serial)")
-            return cached
+        var needsNewCertificate = forceNew
+
+        if !needsNewCertificate, let cached = cached(for: team.identifier) {
+            // 本地缓存可能已被吊销（Apple 或其它工具），必须回门户核对
+            let portalCertificates = (try? await portal.fetchCertificates(for: team, session: session)) ?? []
+            let stillExists = portalCertificates.contains { $0.serialNumberHex.lowercased() == cached.serial.lowercased() }
+            if stillExists {
+                LogStore.shared.info("复用本地证书 \(cached.serial)")
+                return cached
+            }
+            LogStore.shared.warn("本地证书 \(cached.serial) 已不在门户上（可能被吊销），重新申请")
+            needsNewCertificate = true
         }
 
         LogStore.shared.info("读取云端证书列表…")

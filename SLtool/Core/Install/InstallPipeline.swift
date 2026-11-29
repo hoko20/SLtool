@@ -155,6 +155,14 @@ final class InstallPipeline: ObservableObject {
                 throw SLToolError.message("这个文件无法解压，可能不是有效的 IPA 或已损坏")
             }
             let appURL = try findApp(in: unpacked)
+
+            if settings.stripExtensions {
+                let removed = Self.stripExtensions(at: appURL)
+                if removed > 0 {
+                    LogStore.shared.info("已移除 \(removed) 个应用扩展以节省 App ID")
+                }
+            }
+
             guard var bundle = AppBundle(fileURL: appURL) else {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
@@ -319,6 +327,9 @@ final class InstallPipeline: ObservableObject {
         if raw.contains("(1100)") || raw.localizedCaseInsensitiveContains("session has expired") {
             return "登录会话已过期（1100）。已尝试自动续期仍失败，请到登录页重新登录一次"
         }
+        if raw.contains("0xe8008018") || raw.localizedCaseInsensitiveContains("identity used to sign") {
+            return "签名证书已失效（0xe8008018）：证书可能被吊销，到「设置 → 签名证书」点重新创建后再装"
+        }
         if raw.contains("(9401)") || raw.localizedCaseInsensitiveContains("is not available") {
             return "包名被占用（9401）：\(raw)"
         }
@@ -332,6 +343,22 @@ final class InstallPipeline: ObservableObject {
         step = next
         detail = text
         LogStore.shared.info("[\(next.title)] \(text)")
+    }
+
+    /// 删掉 PlugIns 下的 appex，避免每个扩展都占一个 App ID
+    @discardableResult
+    private static func stripExtensions(at appURL: URL) -> Int {
+        let plugins = appURL.appendingPathComponent("PlugIns", isDirectory: true)
+        guard let items = try? FileManager.default.contentsOfDirectory(at: plugins,
+                                                                      includingPropertiesForKeys: nil) else { return 0 }
+        var removed = 0
+        for item in items where item.pathExtension == "appex" {
+            if (try? FileManager.default.removeItem(at: item)) != nil {
+                removed += 1
+            }
+        }
+        if removed > 0 { try? FileManager.default.removeItem(at: plugins) }
+        return removed
     }
 
     private static func rewriteBundleIdentifier(at appURL: URL, to newID: String) throws {

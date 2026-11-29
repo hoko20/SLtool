@@ -39,6 +39,7 @@ struct AdvancedView: View {
                 anisetteCard
                 tunnelCard
                 ddiCard
+                installCard
                 selfCard
                 diagnoseCard
             }
@@ -182,6 +183,25 @@ struct AdvancedView: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+            }
+        }
+    }
+
+    // MARK: - 安装选项
+
+    private var installCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: binding(\.stripExtensions)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("安装时移除应用扩展")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("小组件、分享扩展等每个都要占一个 App ID，免费账号只有 10 个。开启后这些功能会失效，但更省名额")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(SLTheme.accent)
             }
         }
     }

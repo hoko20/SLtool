@@ -138,11 +138,16 @@ final class ProvisioningService {
         // 与 SideStore 一致：让 Apple 按团队现有的证书/设备自动生成，不手传 ID
         LogStore.shared.info("向 Apple 申请描述文件（团队级）…")
         do {
-            return try await portal.downloadProvisioningProfile(for: appID,
-                                                                isTeamProfile: true,
-                                                                type: .iOS,
-                                                                team: team,
-                                                                session: session)
+            let profile = try await portal.downloadProvisioningProfile(for: appID,
+                                                                       isTeamProfile: true,
+                                                                       type: .iOS,
+                                                                       team: team,
+                                                                       session: session)
+            let containsOurCert = profile.certificates.contains { $0.serialNumberHex.lowercased() == certificateSerial.lowercased() }
+            if containsOurCert {
+                return profile
+            }
+            LogStore.shared.warn("团队级描述文件不含本地证书，改为按证书显式创建")
         } catch {
             LogStore.shared.warn("团队级申请失败，回退手动创建：\(error.localizedDescription)")
         }
