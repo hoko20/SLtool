@@ -3,144 +3,43 @@ import SwiftUI
 struct AdvancedView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var xcodeVersion = ""
-    @State private var overrideIP = ""
-    @State private var useLocalVPN = true
-    @State private var enableEMP = false
-    @State private var saved = false
-    @State private var cleared = false
+    @State private var mirrorMode: MirrorMode = .github
+    @State private var customPrefix = ""
     @State private var testing = false
     @State private var testResult: String?
     @State private var testOK = false
 
+    enum MirrorMode: String, CaseIterable, Identifiable {
+        case github, ghproxy, ghfast, custom
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .github: return "直连"
+            case .ghproxy: return "gh-proxy"
+            case .ghfast: return "ghfast"
+            case .custom: return "自定义"
+            }
+        }
+
+        var prefix: String {
+            switch self {
+            case .github: return ""
+            case .ghproxy: return "https://gh-proxy.com/"
+            case .ghfast: return "https://ghfast.top/"
+            case .custom: return ""
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                SLCard {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Anisette")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("登录前需要向 Anisette 服务器申请设备数据。默认从 SideStore 的服务器列表里自动挑选可用节点，失败会自动切换。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-
-                        NavigationLink {
-                            AnisetteServersView()
-                        } label: {
-                            SLRow(icon: "server.rack",
-                                  title: "Anisette 服务器",
-                                  subtitle: "列表地址、节点选择与检测",
-                                  value: model.settings.pinnedAnisetteServer.isEmpty ? "自动" : "已固定")
-                        }
-
-                        field(title: "Xcode 版本标识", text: $xcodeVersion, placeholder: "26.0 (26A242)")
-
-                        HStack(spacing: 8) {
-                            Text("最近可用：")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            Text(AnisetteService.shared.lastServer ?? "尚未成功连接")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(SLTheme.accent)
-                                .lineLimit(1)
-                        }
-
-                        Button {
-                            AnisetteService.shared.clearCache()
-                            cleared = true
-                        } label: {
-                            Label(cleared ? "Anisette 缓存已清除" : "清除 Anisette 缓存",
-                                  systemImage: "arrow.counterclockwise")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(SLTheme.danger)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                SLCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: $useLocalVPN) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("使用本机隧道")
-                                    .font(.system(size: 14, weight: .semibold))
-                                Text("通过 127.0.0.1 回环通道连接设备")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tint(SLTheme.accent)
-
-                        Text("iOS 17 及以上需要 LocalDevVPN 提供隧道：先打开它、等它显示已连接，再回这里测试。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-
-                        Divider()
-
-                        Toggle(isOn: $enableEMP) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("启用 EMProxy（高级）")
-                                    .font(.system(size: 14, weight: .semibold))
-                                Text("在 App 内起回环代理。SideStore 默认关闭，只有没装 LocalDevVPN 时才需要；开着反而更容易连不上")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tint(SLTheme.accent)
-
-                        Divider()
-
-                        field(title: "覆盖隧道对端 IP", text: $overrideIP, placeholder: "留空自动发现")
-                    }
-                }
-
-                SLCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("连接诊断")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("会尝试启动隧道并连接本机设备，失败原因直接显示在下面。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            Task { await runDiagnose() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if testing {
-                                    ProgressView().scaleEffect(0.7)
-                                } else {
-                                    Image(systemName: "stethoscope")
-                                }
-                                Text(testing ? "测试中…" : "测试设备连接")
-                            }
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(SLTheme.accent)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(testing)
-
-                        if let testResult {
-                            Text(testResult)
-                                .font(.system(size: 11))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .foregroundStyle(testOK ? SLTheme.success : SLTheme.danger)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background((testOK ? SLTheme.success : SLTheme.danger).opacity(0.1),
-                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                    }
-                }
-
-                SLPrimaryButton(title: saved ? "已保存" : "保存设置", systemImage: "checkmark.circle.fill") {
-                    model.settings.xcodeVersion = xcodeVersion.trimmingCharacters(in: .whitespaces)
-                    model.settings.overrideTunnelPeerIP = overrideIP.trimmingCharacters(in: .whitespaces)
-                    model.settings.useLocalVPN = useLocalVPN
-                    model.settings.enableEMP = enableEMP
-                    model.saveSettings()
-                    DeviceService.shared.reset()
-                    saved = true
-                }
+                anisetteCard
+                tunnelCard
+                ddiCard
+                diagnoseCard
             }
             .padding(18)
         }
@@ -148,10 +47,216 @@ struct AdvancedView: View {
         .navigationTitle("连接与高级")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            xcodeVersion = model.settings.xcodeVersion
-            overrideIP = model.settings.overrideTunnelPeerIP
-            useLocalVPN = model.settings.useLocalVPN
-            enableEMP = model.settings.enableEMP
+            customPrefix = model.settings.ddiMirrorPrefix
+            mirrorMode = Self.mode(for: model.settings.ddiMirrorPrefix)
+        }
+    }
+
+    // MARK: - Anisette
+
+    private var anisetteCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Anisette")
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    Text(model.settings.pinnedAnisetteServer.isEmpty ? "自动" : "已固定")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SLTheme.accent)
+                }
+
+                NavigationLink {
+                    AnisetteServersView()
+                } label: {
+                    SLRow(icon: "server.rack",
+                          title: "服务器节点",
+                          subtitle: "列表地址、节点选择与检测",
+                          value: "管理")
+                }
+
+                field(label: "Xcode 版本标识",
+                      text: binding(\.xcodeVersion),
+                      placeholder: "26.0 (26A242)")
+
+                if let last = AnisetteService.shared.lastServer {
+                    HStack(spacing: 6) {
+                        Text("最近可用")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(last)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(SLTheme.accent)
+                            .lineLimit(1)
+                    }
+                }
+
+                Button {
+                    AnisetteService.shared.clearCache()
+                    model.banner = "Anisette 缓存已清除"
+                } label: {
+                    Label("清除 Anisette 缓存", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SLTheme.danger)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - 隧道
+
+    private var tunnelCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Toggle(isOn: binding(\.useLocalVPN)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("使用本机隧道")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("设备通过 LocalDevVPN 的隧道访问，保持开启")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(SLTheme.accent)
+
+                Toggle(isOn: binding(\.enableEMP)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("启用 EMProxy（高级）")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("SideStore 默认关闭。没装 LocalDevVPN 时才需要，开着更容易连不上")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(SLTheme.accent)
+
+                Divider()
+
+                field(label: "覆盖隧道对端 IP",
+                      text: binding(\.overrideTunnelPeerIP),
+                      placeholder: "留空自动发现（常见 10.7.0.1）")
+
+                Text("开关与输入即时生效，不用再点保存。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    // MARK: - DDI 镜像
+
+    private var ddiCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("开发者镜像（DDI）下载源")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("安装应用前需要下载一次 DDI。直连 GitHub 在国内常被拦，可以换镜像。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                Picker("镜像", selection: $mirrorMode) {
+                    ForEach(MirrorMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: mirrorMode) { _, mode in
+                    if mode != .custom {
+                        model.settings.ddiMirrorPrefix = mode.prefix
+                        model.saveSettings()
+                    }
+                }
+
+                if mirrorMode == .custom {
+                    field(label: "自定义前缀",
+                          text: Binding(get: { customPrefix },
+                                        set: { customPrefix = $0
+                                               model.settings.ddiMirrorPrefix = $0
+                                               model.saveSettings() }),
+                          placeholder: "https://你的镜像/")
+                }
+
+                Text("当前：\(model.settings.ddiMirrorPrefix.isEmpty ? "直连 raw.githubusercontent.com" : model.settings.ddiMirrorPrefix)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    // MARK: - 诊断
+
+    private var diagnoseCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("连接诊断")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("会启动隧道、连接设备并检查 DDI，失败原因直接显示在下面。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    Task { await runDiagnose() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if testing {
+                            ProgressView().scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "stethoscope")
+                        }
+                        Text(testing ? "测试中…" : "测试设备连接")
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(SLTheme.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(testing)
+
+                if let testResult {
+                    Text(testResult)
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(testOK ? SLTheme.success : SLTheme.danger)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background((testOK ? SLTheme.success : SLTheme.danger).opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
+    }
+
+    // MARK: - 工具
+
+    private func binding<T>(_ keyPath: WritableKeyPath<Settings, T>) -> Binding<T> {
+        Binding(get: { model.settings[keyPath: keyPath] },
+                set: { model.settings[keyPath: keyPath] = $0
+                       model.saveSettings()
+                       DeviceService.shared.reset() })
+    }
+
+    private func field(label: String, text: Binding<String>, placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.system(size: 12, design: .monospaced))
+                .padding(11)
+                .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private static func mode(for prefix: String) -> MirrorMode {
+        switch prefix {
+        case "": return .github
+        case MirrorMode.ghproxy.prefix: return .ghproxy
+        case MirrorMode.ghfast.prefix: return .ghfast
+        default: return .custom
         }
     }
 
@@ -174,21 +279,6 @@ struct AdvancedView: View {
         } catch {
             testOK = false
             testResult = error.localizedDescription
-        }
-    }
-
-    private func field(title: String, text: Binding<String>, placeholder: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField(placeholder, text: text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .font(.system(size: 12, design: .monospaced))
-                .padding(11)
-                .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }

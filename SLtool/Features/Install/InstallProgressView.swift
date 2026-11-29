@@ -31,6 +31,11 @@ struct InstallProgressView: View {
         }
     }
 
+    private var icon: Data? {
+        if case .refresh(let app) = source { return app.icon }
+        return nil
+    }
+
     private var progressValue: Double {
         let total = Double(InstallStep.allCases.count)
         guard total > 0 else { return 0 }
@@ -39,123 +44,172 @@ struct InstallProgressView: View {
         return min(1, max(0, (finished + current) / total))
     }
 
+    private var statusText: String {
+        if pipeline.running { return "进行中" }
+        return failed ? "已中断" : "已完成"
+    }
+
+    private var statusColor: Color {
+        if pipeline.running { return SLTheme.accent }
+        return failed ? SLTheme.danger : SLTheme.success
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    progressBar
-                    stepList
+        ZStack {
+            SLTheme.background.ignoresSafeArea()
 
-                    if let message = localError ?? pipeline.errorText {
-                        Text(message)
-                            .font(.system(size: 12))
-                            .foregroundStyle(SLTheme.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(SLTheme.danger.opacity(0.1),
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    } else if !pipeline.detail.isEmpty {
-                        Text(pipeline.detail)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        summaryCard
+                        stepsCard
+                        messageCard
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
-            }
-            .scrollIndicators(.hidden)
+                .scrollIndicators(.hidden)
 
-            footer
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .padding(.bottom, 18)
-                .background(.bar)
+                footer
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 18)
+            }
         }
+        .presentationBackground(.clear)
         .interactiveDismissDisabled(pipeline.running)
         .task { await run() }
     }
 
-    // MARK: - 内容
+    // MARK: - 概览
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(source?.title ?? "处理中")
-                    .font(.system(size: 20, weight: .bold))
-                Spacer()
-                Text(pipeline.running ? "进行中" : (failed ? "已中断" : "已完成"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(failed ? SLTheme.danger : (pipeline.running ? SLTheme.accent : SLTheme.success))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        (failed ? SLTheme.danger : (pipeline.running ? SLTheme.accent : SLTheme.success)).opacity(0.12),
-                        in: Capsule()
-                    )
+    private var summaryCard: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                SLAppIcon(data: icon, size: 52)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(targetName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                    Text(source?.title ?? "处理中")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(statusText)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(statusColor.opacity(0.15), in: Capsule())
             }
-            Text(pipeline.running ? "请保持屏幕常亮，不要切到后台" : (failed ? "请查看下方原因" : "可以关闭了"))
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+
+            VStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("\(Int(progressValue * 100))")
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText())
+                        .monospacedDigit()
+                    Text("%")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(pipeline.running ? "请保持屏幕常亮" : (failed ? "查看下方原因" : "可以关闭了"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+
+                ProgressView(value: progressValue)
+                    .progressViewStyle(.linear)
+                    .tint(SLTheme.accent)
+                    .scaleEffect(x: 1, y: 1.6, anchor: .center)
+                    .clipShape(Capsule())
+            }
         }
+        .padding(18)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
-    private var progressBar: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text(targetName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Spacer()
-                Text("\(Int(progressValue * 100))%")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            ProgressView(value: progressValue)
-                .tint(SLTheme.accent)
-        }
-    }
+    // MARK: - 步骤
 
-    private var stepList: some View {
+    private var stepsCard: some View {
         VStack(spacing: 0) {
             ForEach(InstallStep.allCases) { step in
-                HStack(spacing: 10) {
+                HStack(spacing: 11) {
                     indicator(for: step)
+
                     Text(step.title)
                         .font(.system(size: 14, weight: pipeline.step == step ? .semibold : .regular))
                         .foregroundStyle(pipeline.step == step ? Color.primary : Color.secondary)
-                    Spacer()
+
+                    Spacer(minLength: 4)
+
+                    if pipeline.step == step, let detail = currentDetail(for: step) {
+                        Text(detail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 9)
+                .padding(.horizontal, 14)
 
                 if step != InstallStep.allCases.last {
-                    Divider().padding(.leading, 32).opacity(0.5)
+                    Divider().padding(.leading, 46).opacity(0.4)
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 4)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func currentDetail(for step: InstallStep) -> String? {
+        guard pipeline.step == step, !pipeline.detail.isEmpty else { return nil }
+        return pipeline.detail
     }
 
     @ViewBuilder
     private func indicator(for step: InstallStep) -> some View {
         if pipeline.completed.contains(step) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 18))
+                .font(.system(size: 20))
                 .foregroundStyle(SLTheme.success)
         } else if pipeline.step == step {
-            ProgressView().frame(width: 18, height: 18)
+            ProgressView().frame(width: 20, height: 20)
         } else {
             Image(systemName: "circle")
-                .font(.system(size: 18))
-                .foregroundStyle(Color.secondary.opacity(0.35))
+                .font(.system(size: 20))
+                .foregroundStyle(Color.secondary.opacity(0.28))
         }
     }
+
+    // MARK: - 消息
+
+    @ViewBuilder
+    private var messageCard: some View {
+        if let message = localError ?? pipeline.errorText {
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(SLTheme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .glassEffect(.regular.tint(SLTheme.danger.opacity(0.18)),
+                             in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        } else if !pipeline.detail.isEmpty, !pipeline.running {
+            Text(pipeline.detail)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+
+    // MARK: - 底部
 
     @ViewBuilder
     private var footer: some View {
@@ -167,16 +221,20 @@ struct InstallProgressView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .glassEffect(.regular, in: Capsule())
         } else if failed {
             HStack(spacing: 10) {
-                Button("关闭") { dismiss() }
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(Color.primary.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(.primary)
-                    .buttonStyle(.plain)
+                Button {
+                    dismiss()
+                } label: {
+                    Text("关闭")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
                 SLPrimaryButton(title: "重试") {
                     failed = false

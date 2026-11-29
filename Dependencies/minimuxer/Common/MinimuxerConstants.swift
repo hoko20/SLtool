@@ -29,10 +29,28 @@ public enum MinimuxerConstants {
     public static let pkgPath = "PublicStaging"
     public static let usbmuxdEnvKey = "USBMUXD_SOCKET_ADDRESS"
 
-    public static let pre17VersionsURL  = "https://raw.githubusercontent.com/jkcoxson/JitStreamer/master/versions.json"
-    public static let ddiImageURL       = "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg"
-    public static let ddiTrustcacheURL  = "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg.trustcache"
-    public static let ddiManifestURL    = "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist"
+    // 允许宿主 App 通过 UserDefaults 覆盖下载地址（例如使用国内镜像）
+    private static func override(_ key: String, _ fallback: String) -> String {
+        if let value = UserDefaults.standard.string(forKey: key), !value.isEmpty { return value }
+        return fallback
+    }
+
+    public static var pre17VersionsURL: String {
+        override("Minimuxer.pre17VersionsURL",
+                 "https://raw.githubusercontent.com/jkcoxson/JitStreamer/master/versions.json")
+    }
+    public static var ddiImageURL: String {
+        override("Minimuxer.ddiImageURL",
+                 "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg")
+    }
+    public static var ddiTrustcacheURL: String {
+        override("Minimuxer.ddiTrustcacheURL",
+                 "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg.trustcache")
+    }
+    public static var ddiManifestURL: String {
+        override("Minimuxer.ddiManifestURL",
+                 "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist")
+    }
 
     // WirelessPair Constants
     public static let defaultHostName = "SideStore"

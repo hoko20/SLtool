@@ -53,6 +53,7 @@ final class AppModel: ObservableObject {
         account = store.read(AccountState.self, from: "account")
         installed = store.read([InstalledApp].self, from: "apps") ?? []
         settings = store.read(Settings.self, from: "settings") ?? Settings()
+        applyDDIMirror()
 
         registerSelf()
 
@@ -144,6 +145,29 @@ final class AppModel: ObservableObject {
 
     func saveSettings() {
         persist()
+        applyDDIMirror()
+    }
+
+    /// minimuxer 的 DDI 下载地址在 UserDefaults 里可覆盖
+    func applyDDIMirror() {
+        let prefix = settings.ddiMirrorPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaults = UserDefaults.standard
+
+        let remote = "https://raw.githubusercontent.com"
+        let image = remote + "/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg"
+        let trust = remote + "/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg.trustcache"
+        let manifest = remote + "/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist"
+
+        if prefix.isEmpty {
+            for key in ["Minimuxer.ddiImageURL", "Minimuxer.ddiTrustcacheURL", "Minimuxer.ddiManifestURL"] {
+                defaults.removeObject(forKey: key)
+            }
+            return
+        }
+
+        defaults.set(prefix + image, forKey: "Minimuxer.ddiImageURL")
+        defaults.set(prefix + trust, forKey: "Minimuxer.ddiTrustcacheURL")
+        defaults.set(prefix + manifest, forKey: "Minimuxer.ddiManifestURL")
     }
 
     private func persist() {

@@ -193,6 +193,9 @@ final class DeviceService: ObservableObject {
         if raw.contains("NoVPN") || raw.localizedCaseInsensitiveContains("utun interface") {
             return "没有检测到 LocalDevVPN 的隧道。请先打开 LocalDevVPN 并等它连上，再回到这里重试"
         }
+        if raw.contains("DownloadImage") || raw.localizedCaseInsensitiveContains("Failed to download file") {
+            return "下载开发者磁盘镜像（DDI）失败，通常是访问 GitHub 受限。到「设置 → 连接与高级」把 DDI 镜像切成 ghproxy 或填自定义前缀后重试"
+        }
         if raw.contains("NoDevice") || raw.localizedCaseInsensitiveContains("tunnel peer IP") {
             return "隧道已建立，但找不到设备地址。确认 LocalDevVPN 显示已连接；仍失败就到「设置 → 连接与高级」把「覆盖隧道对端 IP」填成 10.7.0.1"
         }
