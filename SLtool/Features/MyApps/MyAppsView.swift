@@ -115,6 +115,14 @@ struct MyAppsView: View {
     }
 
     /// 在同一个 sheet 里直接换成安装进度，不再关闭再打开
+    private func selfRefresh() async {
+        do {
+            try await model.refreshSelf()
+        } catch {
+            model.banner = error.localizedDescription
+        }
+    }
+
     private func startInstall(_ url: URL) {
         guard model.signedIn else {
             sheet = .signIn
@@ -305,6 +313,7 @@ struct MyAppsView: View {
                         },
                         onOpen: { model.openApp(app) },
                         onJIT: { Task { await model.enableJIT(app) } },
+                        onSelfRefresh: { Task { await selfRefresh() } },
                         onDelete: { confirmDelete = app })
             }
         }
@@ -317,6 +326,7 @@ private struct AppCard: View {
     let onRefresh: () -> Void
     let onOpen: () -> Void
     let onJIT: () -> Void
+    let onSelfRefresh: () -> Void
     let onDelete: () -> Void
 
     private var expiryColor: Color {
@@ -354,6 +364,7 @@ private struct AppCard: View {
                 Menu {
                     if app.isCurrentApp {
                         Label("当前运行的 SLtool", systemImage: "checkmark.seal")
+                        Button { onSelfRefresh() } label: { Label("刷新自身（续签 7 天）", systemImage: "arrow.clockwise") }
                         Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
                     } else {
                         Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }

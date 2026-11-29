@@ -44,6 +44,42 @@ final class InstallPipeline: ObservableObject {
         return try await perform(ipaURL: cacheURL, cacheName: app.ipaFile, account: account, pairing: pairing, settings: settings, previous: app)
     }
 
+    /// 把自己重新签一遍再装回去（续签自身）
+    func installSelf(account: AccountState,
+                     pairing: PairingFile,
+                     settings: Settings,
+                     previous: InstalledApp?) async throws -> InstalledApp {
+        let workspace = AppPaths.work.appendingPathComponent("self-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        advance(.unpack, "打包当前 SLtool…")
+        let stage = workspace.appendingPathComponent("stage", isDirectory: true)
+        let payload = stage.appendingPathComponent("Payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
+
+        let appName = Bundle.main.bundleURL.lastPathComponent
+        try FileManager.default.copyItem(at: Bundle.main.bundleURL,
+                                         to: payload.appendingPathComponent(appName))
+
+        let ipa = workspace.appendingPathComponent("self.ipa")
+        try FileManager.default.zipItem(at: stage, to: ipa, shouldKeepParent: false)
+
+        let cacheName = "self.ipa"
+        let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
+        if FileManager.default.fileExists(atPath: cacheURL.path) {
+            try? FileManager.default.removeItem(at: cacheURL)
+        }
+        try FileManager.default.copyItem(at: ipa, to: cacheURL)
+
+        return try await perform(ipaURL: cacheURL,
+                                 cacheName: cacheName,
+                                 account: account,
+                                 pairing: pairing,
+                                 settings: settings,
+                                 previous: previous)
+    }
+
     // MARK: - 主流程
 
     private func perform(ipaURL: URL,
@@ -169,26 +205,39 @@ final class InstallPipeline: ObservableObject {
             try FileManager.default.zipItem(at: unpacked, to: signedIPA, shouldKeepParent: false)
             let data = try Data(contentsOf: signedIPA)
 
-            // 7. 安装
-            advance(.transfer, "传输到设备…")
-            advance(.install, "安装中…")
-            try await DeviceService.shared.install(ipaData: data, bundleID: bundleID)
-
             let icon = bundle.iconURL.flatMap { try? Data(contentsOf: $0) }
             let expiry = profiles.first?.expirationDate ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
 
-            return InstalledApp(bundleIdentifier: bundleID,
-                                name: bundle.name,
-                                version: bundle.version,
-                                buildVersion: bundle.buildVersion,
-                                icon: icon,
-                                installedAt: Date(),
-                                expiresAt: expiry,
-                                ipaFile: cacheName,
-                                profileUUID: profiles.first?.uuid.uuidString ?? "",
-                                appIDIdentifier: appIDIdentifier,
-                                profileData: profiles.first?.data,
-                                extensionProfiles: extensionProfileMap(profiles))
+            let record = InstalledApp(bundleIdentifier: bundleID,
+                                      name: bundle.name,
+                                      version: bundle.version,
+                                      buildVersion: bundle.buildVersion,
+                                      icon: icon,
+                                      installedAt: Date(),
+                                      expiresAt: expiry,
+                                      ipaFile: cacheName,
+                                      profileUUID: profiles.first?.uuid.uuidString ?? "",
+                                      appIDIdentifier: appIDIdentifier,
+                                      profileData: profiles.first?.data,
+                                      extensionProfiles: extensionProfileMap(profiles),
+                                      isSelf: previous?.isSelf)
+
+            // 7. 安装
+            advance(.transfer, "传输到设备…")
+            advance(.install, "安装中…")
+
+            if previous?.isSelf == true {
+                // 先把新记录暂存，重启后再确认；并让出前台，否则 installd 无法替换本进程
+                SelfRefreshService.stage(record)
+                Task {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    SelfRefreshService.suspendToHomeScreen()
+                }
+            }
+
+            try await DeviceService.shared.install(ipaData: data, bundleID: bundleID)
+
+            return record
         } catch {
             let text = Self.friendly(error)
             errorText = text

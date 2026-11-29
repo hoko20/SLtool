@@ -57,6 +57,16 @@ final class AppModel: ObservableObject {
 
         registerSelf()
 
+        if let staged = SelfRefreshService.takeReconciled() {
+            if let index = installed.firstIndex(where: { $0.bundleIdentifier == staged.bundleIdentifier }) {
+                installed[index] = staged
+            } else {
+                installed.append(staged)
+            }
+            persist()
+            banner = "SLtool 已续签，有效期延长到 \(Self.dateText(staged.expiresAt))"
+        }
+
         // 重装后本地记录为空时，自动从 Documents 里的授权文件恢复登录态
         if PairingService.shared.current == nil {
             PairingService.shared.adoptFromDocuments()
@@ -341,9 +351,9 @@ final class AppModel: ObservableObject {
             return
         }
 
-        // 自身无法自我刷新；没有缓存包的记录也跳过
         let targets = installed.filter { !$0.isCurrentApp && !$0.ipaFile.isEmpty }
-        guard !targets.isEmpty else {
+        let includeSelf = installed.contains { $0.isCurrentApp }
+        guard !targets.isEmpty || includeSelf else {
             banner = "没有需要刷新的应用"
             return
         }
@@ -360,11 +370,42 @@ final class AppModel: ObservableObject {
             }
         }
 
+        if includeSelf {
+            do {
+                try await refreshSelf()
+                succeeded += 1
+            } catch {
+                failures.append("SLtool 自身")
+                LogStore.shared.warn("自身续签失败：\(error.localizedDescription)")
+            }
+        }
+
         if failures.isEmpty {
             banner = "已刷新 \(succeeded) 个应用"
         } else {
             banner = "刷新完成：成功 \(succeeded) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
         }
+    }
+
+    /// 续签 SLtool 自身：把自己的包重签后装回去，数据保留
+    func refreshSelf() async throws {
+        guard signedIn else { throw SLToolError.notSignedIn }
+        guard let pairing else { throw SLToolError.pairingMissing }
+
+        let current = installed.first(where: { $0.isCurrentApp })
+        let account = try await renewedAccount()
+        let record = try await pipeline.installSelf(account: account,
+                                                    pairing: pairing,
+                                                    settings: settings,
+                                                    previous: current)
+        upsert(record)
+        banner = "SLtool 已续签，重新打开后生效"
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 
     /// 用新的 Anisette 续期会话；失败就明确提示重新登录
