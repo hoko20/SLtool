@@ -48,11 +48,10 @@ final class ContainerManager: ObservableObject {
         defer { importing = false }
 
         let root = self.root
-        let work = AppPaths.work.appendingPathComponent("container-\(UUID().uuidString)", isDirectory: true)
 
         // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住
         let record = try await Task.detached(priority: .userInitiated) {
-            try ContainerManager.extract(from: url, root: root, work: work)
+            try ContainerManager.extract(from: url, root: root)
         }.value
 
         apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
@@ -62,16 +61,21 @@ final class ContainerManager: ObservableObject {
         return record
     }
 
-    private nonisolated static func extract(from url: URL, root: URL, work: URL) throws -> ContainerApp {
+    private nonisolated static func extract(from url: URL, root: URL) throws -> ContainerApp {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: work) }
+        // 解到 Application Support 下的临时目录：和最终位置同一分区，后面 move 只是改名，不产生拷贝
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let staging = root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
 
-        try FileManager.default.unzipItem(at: url, to: work)
+        let started = Date()
+        try FileManager.default.unzipItem(at: url, to: staging)
+        let unzipMS = Int(Date().timeIntervalSince(started) * 1000)
 
-        let payload = work.appendingPathComponent("Payload")
+        let payload = staging.appendingPathComponent("Payload")
         let contents = (try? FileManager.default.contentsOfDirectory(at: payload,
                                                                     includingPropertiesForKeys: nil,
                                                                     options: [.skipsHiddenFiles])) ?? []
@@ -91,7 +95,6 @@ final class ContainerManager: ObservableObject {
         let build = info["CFBundleVersion"] as? String ?? "—"
         let executable = info["CFBundleExecutable"] as? String ?? ""
 
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let folder = safeFolderName(bundleID)
         let destination = root.appendingPathComponent(folder, isDirectory: true)
         if FileManager.default.fileExists(atPath: destination.path) {
@@ -102,6 +105,10 @@ final class ContainerManager: ObservableObject {
         let storedApp = destination.appendingPathComponent(appURL.lastPathComponent)
         try FileManager.default.moveItem(at: appURL, to: storedApp)
 
+        let size = AppPaths.sizeOfDirectory(destination)
+        let totalMS = Int(Date().timeIntervalSince(started) * 1000)
+        LogStore.shared.info("容器解包完成：\(unzipMS) ms，统计体积 \(totalMS - unzipMS) ms，共 \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))")
+
         return ContainerApp(bundleIdentifier: bundleID,
                             name: name,
                             version: version,
@@ -109,7 +116,7 @@ final class ContainerManager: ObservableObject {
                             executable: executable,
                             folder: folder,
                             icon: readIcon(appURL: storedApp, info: info),
-                            sizeBytes: AppPaths.sizeOfDirectory(destination),
+                            sizeBytes: size,
                             importedAt: Date())
     }
 

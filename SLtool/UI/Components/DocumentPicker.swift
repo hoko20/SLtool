@@ -5,11 +5,12 @@ import UniformTypeIdentifiers
 /// 直接在同一视图上挂 .fileImporter + .sheet 会互相顶掉，导致点了没反应。
 struct DocumentPicker: UIViewControllerRepresentable {
     var types: [UTType] = [.data]
+    /// true 会先整份复制到临时目录（小文件更安全）；大文件应传 false，直接读原地址，避免多一次拷贝
+    var asCopy: Bool = true
     var onPick: (URL) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // asCopy: true 会把文件复制到 App 临时目录，省掉安全作用域的问题
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator

@@ -80,7 +80,7 @@ struct MyAppsView: View {
             .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
                 switch sheet {
                 case .picker:
-                    DocumentPicker(types: ipaTypes) { url in
+                    DocumentPicker(types: ipaTypes, asCopy: false) { url in
                         pickedURL = url
                         activeSheet = nil
                     }

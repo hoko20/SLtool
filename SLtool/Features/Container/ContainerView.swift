@@ -82,7 +82,7 @@ struct ContainerView: View {
                 }
             }
             .sheet(isPresented: $showPicker) {
-                DocumentPicker(types: [.data]) { url in
+                DocumentPicker(types: [.data], asCopy: false) { url in
                     showPicker = false
                     Task { await importApp(url) }
                 }
