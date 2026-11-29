@@ -20,6 +20,10 @@
 
 static int (*orig_fcntl)(int fildes, int cmd, void *param) = 0;
 
+// 全工程唯一定义（头文件里是 extern 声明）
+int (*sl_orig_dyld_fcntl)(int fildes, int cmd, void *param) = 0;
+int (*sl_orig_dyld_mmap)(int fildes, int cmd, void *param) = 0;
+
 // Originated from _kernelrpc_mach_vm_protect_trap
 ASM(
 .global _builtin_vm_protect \n
@@ -122,23 +126,23 @@ void init_bypassDyldLibValidation(void) {
 
     searchDyldFunctions();
 
-    assert(orig_dyld_mmap);
-    assert(orig_dyld_fcntl);
+    assert(sl_orig_dyld_mmap);
+    assert(sl_orig_dyld_fcntl);
 
-    redirectFunction("dyld_fcntl", orig_dyld_fcntl, hooked___fcntl);
-    redirectFunction("dyld_mmap", orig_dyld_mmap, hooked_mmap);
+    redirectFunction("dyld_fcntl", sl_orig_dyld_fcntl, hooked___fcntl);
+    redirectFunction("dyld_mmap", sl_orig_dyld_mmap, hooked_mmap);
 }
 
 void searchDyldFunctions(void) {
-    if(orig_dyld_fcntl && orig_dyld_mmap) return;
+    if(sl_orig_dyld_fcntl && sl_orig_dyld_mmap) return;
     
     // TODO: cache offset and litehook_find_dsc_symbol
     char *dyldBase = (char *)_alt_dyld_get_all_image_infos()->dyldImageLoadAddress;
-    orig_dyld_fcntl = (void *)searchDyldFunction(dyldBase, fcntlSig, sizeof(fcntlSig));
-    orig_dyld_mmap = (void *)searchDyldFunction(dyldBase, mmapSig, sizeof(mmapSig));
+    sl_orig_dyld_fcntl = (void *)searchDyldFunction(dyldBase, fcntlSig, sizeof(fcntlSig));
+    sl_orig_dyld_mmap = (void *)searchDyldFunction(dyldBase, mmapSig, sizeof(mmapSig));
     
     // dopamine already hooked it, try to find its hook instead
-    if(!orig_dyld_fcntl) {
+    if(!sl_orig_dyld_fcntl) {
         char* fcntlAddr = 0;
         // search all syscalls and see if the the instruction before it is a branch instruction
         for(int i=0; i < 0x80000; i+=4) {
@@ -157,7 +161,7 @@ void searchDyldFunctions(void) {
             int32_t offset = ((int32_t)((*inst)<<6))>>4;
             NSLog(@"[DyldLVBypass] Dopamine hook offset = %x", offset);
             orig_fcntl = (void*)((char*)fcntlAddr + offset);
-            orig_dyld_fcntl = (void *)fcntlAddr;
+            sl_orig_dyld_fcntl = (void *)fcntlAddr;
         } else {
             NSLog(@"[DyldLVBypass] Dopamine hook not found");
         }

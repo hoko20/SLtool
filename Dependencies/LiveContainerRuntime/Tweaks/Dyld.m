@@ -591,7 +591,7 @@ void *jitless_hook_dlopen(const char *path, int mode) {
     
     // hook dyld's mmap
     arm_debug_state64_t hookDebugState = origDebugState;
-    hookDebugState.__bvr[0] = (uint64_t)orig_dyld_mmap;
+    hookDebugState.__bvr[0] = (uint64_t)sl_orig_dyld_mmap;
     hookDebugState.__bcr[0] = 0x1e5;
     thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&hookDebugState, ARM_DEBUG_STATE64_COUNT);
     
@@ -701,7 +701,7 @@ kern_return_t catch_mach_exception_raise_state( mach_port_t exception_port, exce
     arm_thread_state64_t *new = (arm_thread_state64_t *)new_state;
     uint64_t pc = arm_thread_state64_get_pc(*old);
     // TODO: merge with dyld bypass?
-    if(pc == (uint64_t)orig_dyld_mmap) {
+    if(pc == (uint64_t)sl_orig_dyld_mmap) {
         *new = *old;
         *new_stateCnt = old_stateCnt;
         arm_thread_state64_set_pc_fptr(*new, jitless_hook_mmap);
