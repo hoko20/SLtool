@@ -1,7 +1,7 @@
 @import UIKit;
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
-#import "../LiveContainer/utils.h"
+#import "utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
 

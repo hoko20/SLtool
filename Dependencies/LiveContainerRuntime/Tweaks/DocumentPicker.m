@@ -1,8 +1,8 @@
 @import UniformTypeIdentifiers;
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
-#import "../LiveContainer/utils.h"
-#import "../LiveContainer/FoundationPrivate.h"
+#import "utils.h"
+#import "FoundationPrivate.h"
 
 BOOL fixFilePicker;
 __attribute__((constructor))

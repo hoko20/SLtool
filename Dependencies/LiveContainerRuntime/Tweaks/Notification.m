@@ -6,7 +6,7 @@
 //
 
 #import "UserNotifications/UserNotifications.h"
-#import "../LiveContainer/utils.h"
+#import "utils.h"
 @interface UNUserNotificationCenter(private)
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @end
