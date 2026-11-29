@@ -1,11 +1,11 @@
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <objc/message.h>
-#import "../FoundationPrivate.h"
+#import "FoundationPrivate.h"
 #import "PlugInKitPrivate.h"
 #import "LivePlugInServer.h"
-#import "../utils.h"
-#import "../LCSharedUtils.h"
+#import "utils.h"
+#import "LCSharedUtils.h"
 #import "Tweaks.h"
 
 static NSURL *guestExtensionsAppURL;

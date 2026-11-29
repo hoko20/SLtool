@@ -10,8 +10,8 @@
 #import "litehook.h"
 #import "LCMachOUtils.h"
 #include "mach_excServer.h"
-#import "../utils.h"
-#import "../dyld_bypass_validation.h"
+#import "utils.h"
+#import "dyld_bypass_validation.h"
 @import Darwin;
 @import Foundation;
 @import MachO;

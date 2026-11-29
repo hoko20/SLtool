@@ -3,7 +3,7 @@
 #import "LCSharedUtils.h"
 #import "Tweaks.h"
 #include "litehook.h"
-#include "../LCMachOUtils.h"
+#include "LCMachOUtils.h"
 #include <dlfcn.h>
 
 BOOL isolateAppGroup = NO;
