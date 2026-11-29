@@ -78,10 +78,9 @@ final class DeviceService: ObservableObject {
                 try await Minimuxer.shared.emproxy.start()
 
                 LogStore.shared.info("启动设备通道…（\(pairing.modeText)）")
-                let preferred: PairingProtocol? = pairing.isRemote ? .rppairing : .lockdown
+                // 由 minimuxer 自己识别格式（与 SideStore 相同，preferred 传空即可）
                 try await Minimuxer.shared.core.start(pairingFile: pairing.content,
-                                                      mountPath: AppPaths.documents.path,
-                                                      preferred: preferred)
+                                                      mountPath: AppPaths.documents.path)
                 didStart = true
             }
 
