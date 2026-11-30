@@ -37,6 +37,9 @@ NS_ASSUME_NONNULL_BEGIN
                  bundleID:(NSString *)bundleID
                     error:(NSError *_Nullable *_Nullable)error;
 
+/// 上一次 guest 启动是否失败。宿主冷启动后据此自动跳回 APP 页展示错误。
++ (BOOL)guestLaunchDidFail;
+
 /// 上一次 guest 启动失败的错误（宿主 UI 下次起来后读取并展示）
 + (nullable NSString *)guestLaunchError;
 

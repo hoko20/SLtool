@@ -41,15 +41,17 @@ struct RootView: View {
         .tint(SLTheme.accent)
         .overlay(alignment: .top) {
             if let banner = model.banner {
-                Text(banner)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
+                SLToast(text: banner)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.black.opacity(0.78), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 0.5))
-                    .padding(.top, 4)
+                    .padding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .onAppear {
+            // guest 启动失败后进程被系统重拉，默认落在「我的应用」页。
+            // 检测到失败标记就自动切回 APP 页，让 ContainerView 显示 LiveContainer 返回的具体错误。
+            if SLContainerRuntime.guestLaunchDidFail() {
+                tab = .container
             }
         }
         .onOpenURL { url in

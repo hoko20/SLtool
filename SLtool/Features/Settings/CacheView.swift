@@ -138,23 +138,26 @@ struct CacheView: View {
         .background(SLTheme.background)
         .navigationTitle("缓存管理")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("确认清理？", isPresented: $showConfirm) {
-            Button("取消", role: .cancel) { confirmItems.removeAll() }
-            Button("清理", role: .destructive) {
-                let items = confirmItems
-                confirmItems.removeAll()
-                performClean(items)
+        .overlay {
+            if showConfirm {
+                SLConfirmDialog(title: "确认清理？",
+                                message: "即将清理：\(confirmItems.map(\.title).joined(separator: "、"))。\n\n凭据类项目清理后需要重新登录或重新配对，请确认已保存所需信息。",
+                                confirmTitle: "清理",
+                                confirmRole: .destructive) {
+                    let items = confirmItems
+                    confirmItems.removeAll()
+                    showConfirm = false
+                    performClean(items)
+                } onCancel: {
+                    confirmItems.removeAll()
+                    showConfirm = false
+                }
             }
-        } message: {
-            Text("即将清理：\(confirmItems.map(\.title).joined(separator: "、"))。\n\n凭据类项目清理后需要重新登录或重新配对，请确认已保存所需信息。")
         }
         .overlay(alignment: .bottom) {
             if let toast {
-                Text(toast)
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
+                SLToast(text: toast, style: .success)
+                    .padding(.horizontal, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .padding(.bottom, 24)
                     .task {

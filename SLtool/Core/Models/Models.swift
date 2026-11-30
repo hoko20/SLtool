@@ -46,8 +46,14 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var extensionProfiles: [String: Data]? = nil
     /// 是否为 SLtool 自身
     var isSelf: Bool? = nil
+    /// 已停用（备份数据后从设备卸载，释放免费账号名额；记录保留，可随时激活恢复）
+    var isDeactivated: Bool? = nil
+    /// 停用前备份的数据目录名（Documents/Library 等由 Minimuxer 导出到 App Group）
+    var deactivatedBackup: String? = nil
 
     var id: String { bundleIdentifier }
+
+    var deactivated: Bool { isDeactivated == true }
 
     var daysLeft: Int {
         max(0, Calendar.current.dateComponents([.day], from: Date(), to: expiresAt).day ?? 0)
@@ -63,6 +69,8 @@ struct InstallTask: Identifiable {
     enum Kind: Equatable {
         case install(URL)
         case refresh(InstalledApp)
+        case resign(InstalledApp)
+        case reinstall(InstalledApp)
         case selfRefresh
     }
 

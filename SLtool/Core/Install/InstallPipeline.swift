@@ -79,7 +79,12 @@ final class InstallPipeline: ObservableObject {
         }
     }
 
-    func refresh(app: InstalledApp, account: AccountState, pairing: PairingFile, settings: Settings) async throws -> InstalledApp {
+    func refresh(app: InstalledApp,
+                 account: AccountState,
+                 pairing: PairingFile,
+                 settings: Settings,
+                 forceRenewProfiles: Bool = false,
+                 reuseStaging: Bool = true) async throws -> InstalledApp {
         guard !app.ipaFile.isEmpty else {
             throw SLToolError.message("这条记录没有缓存的 IPA，请重新选择文件安装")
         }
@@ -90,13 +95,17 @@ final class InstallPipeline: ObservableObject {
               ((try? cacheURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0 else {
             throw SLToolError.message("缓存的 IPA 已丢失（可能清理过缓存），请重新选择文件安装")
         }
+        if forceRenewProfiles, let root = Self.stagingRoot(for: app.bundleIdentifier) {
+            try? FileManager.default.removeItem(at: root)
+        }
         return try await perform(ipaURL: cacheURL,
                                  cacheName: app.ipaFile,
                                  account: account,
                                  pairing: pairing,
                                  settings: settings,
                                  previous: app,
-                                 reuseStaging: true)
+                                 reuseStaging: reuseStaging && !forceRenewProfiles,
+                                 forceRenewProfiles: forceRenewProfiles)
     }
 
     /// 把自己重新签一遍再装回去（续签自身）
@@ -210,7 +219,8 @@ final class InstallPipeline: ObservableObject {
                          previous: InstalledApp?,
                          reuseStaging: Bool = false,
                          isSelfSign: Bool = false,
-                         forceUseTeamID: Bool = false) async throws -> InstalledApp {
+                         forceUseTeamID: Bool = false,
+                         forceRenewProfiles: Bool = false) async throws -> InstalledApp {
         // 是否给标识加团队后缀：自身签名和导入安装各有独立开关；冲突重试时强制开启
         let useTeamID: Bool
         if isSelfSign {
@@ -301,16 +311,18 @@ final class InstallPipeline: ObservableObject {
             advance(.prepare, "连接设备…")
             let udid = try await DeviceService.shared.connect(pairing: pairing, settings: settings)
 
-            // 3. 证书（本地有就不联网）
-            let certificate = try await CertificateService.shared.ensure(team: account.team, session: account.session)
+            // 3. 证书（重签时强制换新，普通刷新本地有就不联网）
+            let certificate = try await CertificateService.shared.ensure(team: account.team,
+                                                                        session: account.session,
+                                                                        forceNew: forceRenewProfiles)
             let keyStore = try CertificateService.shared.keyStore(from: certificate)
 
-            // 4. 描述文件：能复用本机缓存就完全不联网
+            // 4. 描述文件：能复用本机缓存就完全不联网（重签时强制重新申请）
             var profiles: [ProvisioningProfile] = []
             var appIDIdentifier = previous?.appIDIdentifier ?? ""
             var reusedLocalProfile = false
 
-            if let previous,
+            if let previous, !forceRenewProfiles,
                let cached = Self.reusableProfiles(previous: previous,
                                                   bundle: bundle,
                                                   expectedBundleID: bundleID,

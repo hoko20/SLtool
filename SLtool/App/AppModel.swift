@@ -103,7 +103,7 @@ final class AppModel: ObservableObject {
         switch task.kind {
         case .selfRefresh:
             return app.isCurrentApp
-        case .refresh(let target):
+        case .refresh(let target), .resign(let target), .reinstall(let target):
             return target.id == app.id
         case .install:
             return false
@@ -145,6 +145,10 @@ final class AppModel: ObservableObject {
             try? await install(ipa: url)
         case .refresh(let app):
             try? await refresh(app: app)
+        case .resign(let app):
+            try? await resign(app: app)
+        case .reinstall(let app):
+            try? await reinstall(app: app)
         case .selfRefresh:
             try? await refreshSelf()
         }
@@ -797,13 +801,135 @@ final class AppModel: ObservableObject {
     }
 
     func openApp(_ app: InstalledApp) {
-        guard let url = URL(string: "\(app.bundleIdentifier)://") else { return }
-        UIApplication.shared.open(url, options: [:]) { ok in
-            guard !ok else { return }
-            Task { @MainActor in
-                self.banner = "\(app.name) 未注册 \(app.bundleIdentifier):// 打开方式，请在桌面手动打开"
-            }
+        if AppOpenService.open(bundleID: app.bundleIdentifier) { return }
+        banner = "无法打开 \(app.name)，请在桌面手动打开"
+    }
+
+    // MARK: - SideStore 风格 App 操作
+
+    /// 重签：强制申请新证书与描述文件后重新签名安装（对应 SideStore 的 Resign）。
+    /// 与「刷新」的区别：刷新优先复用未过期的本地 profile，几乎不联网；重签一定换新签名身份。
+    func resign(app: InstalledApp) async throws {
+        guard signedIn else { throw SLToolError.notSignedIn }
+        guard let pairing else { throw SLToolError.pairingMissing }
+        guard !app.ipaFile.isEmpty else {
+            throw SLToolError.message("这条记录没有缓存的 IPA，请用「重新安装」或重新导入")
         }
+        activeTask = InstallTask(kind: .resign(app), title: app.name, subtitle: "准备重签…")
+        do {
+            let account = try await renewedAccount()
+            let updated = try await pipeline.refresh(app: app,
+                                                     account: account,
+                                                     pairing: pairing,
+                                                     settings: settings,
+                                                     forceRenewProfiles: true)
+            upsert(updated)
+            banner = "\(updated.name) 已重签（新证书）"
+            completeTask()
+        } catch {
+            failTask(error)
+            throw error
+        }
+    }
+
+    /// 重新安装：从缓存 IPA 完整重装一遍（对应 SideStore 的 Reinstall From Cache）。
+    func reinstall(app: InstalledApp) async throws {
+        guard signedIn else { throw SLToolError.notSignedIn }
+        guard let pairing else { throw SLToolError.pairingMissing }
+        guard !app.ipaFile.isEmpty else {
+            throw SLToolError.message("没有缓存的 IPA，请重新选择文件安装")
+        }
+        activeTask = InstallTask(kind: .reinstall(app), title: app.name, subtitle: "准备重装…")
+        do {
+            let account = try await renewedAccount()
+            // 不复用暂存：走一次完整解包，等价于全新安装
+            let updated = try await pipeline.refresh(app: app,
+                                                     account: account,
+                                                     pairing: pairing,
+                                                     settings: settings,
+                                                     reuseStaging: false)
+            upsert(updated)
+            banner = "\(updated.name) 已重新安装"
+            completeTask()
+        } catch {
+            failTask(error)
+            throw error
+        }
+    }
+
+    /// 停用：从设备卸载以释放免费账号名额，但保留安装记录与缓存 IPA，可随时激活恢复。
+    /// 注意：应用内部数据无法备份（需要设备侧辅助 App），激活后是全新安装状态。
+    func deactivate(app: InstalledApp) async {
+        if !device.isReady { _ = await connectDevice() }
+        guard device.isReady else {
+            banner = "设备未连接，无法停用；请先连接设备"
+            return
+        }
+        do {
+            try await device.remove(bundleID: app.bundleIdentifier)
+        } catch {
+            banner = "停用失败：\(error.localizedDescription)"
+            return
+        }
+        if let index = installed.firstIndex(where: { $0.id == app.id }) {
+            installed[index].isDeactivated = true
+        }
+        persist()
+        banner = "\(app.name) 已停用，名额已释放；数据不会保留"
+    }
+
+    /// 激活：把已停用的应用重新装回设备。
+    func activate(app: InstalledApp) async throws {
+        guard signedIn else { throw SLToolError.notSignedIn }
+        guard let pairing else { throw SLToolError.pairingMissing }
+        guard !app.ipaFile.isEmpty else {
+            throw SLToolError.message("没有缓存的 IPA，无法重新激活，请重新导入")
+        }
+        activeTask = InstallTask(kind: .reinstall(app), title: app.name, subtitle: "正在激活…")
+        do {
+            let account = try await renewedAccount()
+            let updated = try await pipeline.refresh(app: app,
+                                                     account: account,
+                                                     pairing: pairing,
+                                                     settings: settings,
+                                                     reuseStaging: false)
+            var record = updated
+            record.isDeactivated = false
+            upsert(record)
+            banner = "\(record.name) 已重新激活（全新安装，原数据不保留）"
+            completeTask()
+        } catch {
+            failTask(error)
+            throw error
+        }
+    }
+
+    /// 单 App 备份：把该应用的 IPA 与安装记录打包成一个 zip（不含应用内部数据）。
+    func backupApp(_ app: InstalledApp) throws -> URL {
+        try BackupService.export(apps: [app], includeCredentials: false)
+    }
+
+    /// 应用详情数据（供 Info 页展示）
+    func appInfo(_ app: InstalledApp) -> [(title: String, value: String)] {
+        var rows: [(String, String)] = [
+            ("名称", app.name),
+            ("Bundle ID", app.bundleIdentifier),
+            ("版本", "\(app.version) (\(app.buildVersion))"),
+            ("安装时间", Self.dateText(app.installedAt)),
+            ("到期时间", Self.dateText(app.expiresAt)),
+            ("剩余天数", "\(app.daysLeft) 天"),
+            ("App ID", app.appIDIdentifier.isEmpty ? "—" : app.appIDIdentifier),
+            ("描述文件 UUID", app.profileUUID.isEmpty ? "—" : app.profileUUID),
+            ("状态", app.deactivated ? "已停用" : (app.isCurrentApp ? "SLtool 自身" : "已安装")),
+            ("缓存 IPA", app.ipaFile.isEmpty ? "无" : app.ipaFile)
+        ]
+        if let profile = app.profileData, let parsed = try? ProvisioningProfile(data: profile) {
+            rows.append(("描述文件名称", parsed.name))
+            rows.append(("团队 ID", parsed.teamIdentifier))
+            rows.append(("描述文件有效期", Self.dateText(parsed.expirationDate)))
+            rows.append(("已登记设备", "\(parsed.deviceIDs.count) 台"))
+        }
+        return rows
     }
 
     private func upsert(_ record: InstalledApp) {

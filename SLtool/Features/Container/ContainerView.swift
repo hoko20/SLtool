@@ -9,6 +9,7 @@ struct ContainerView: View {
     @State private var confirmDelete: ContainerApp?
     @State private var launching: String?
     @State private var preparingCertificate = false
+    @State private var showDeleteConfirm = false
 
     private var signedIn: Bool { model.signedIn }
     private var runtimeReady: Bool { signedIn && model.certificateReady }
@@ -29,6 +30,7 @@ struct ContainerView: View {
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
                                         confirmDelete = app
+                                        showDeleteConfirm = true
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -116,17 +118,28 @@ struct ContainerView: View {
                 }
                 .ignoresSafeArea()
             }
-            .confirmationDialog("删除 \(confirmDelete?.name ?? "")？",
-                                isPresented: Binding(get: { confirmDelete != nil },
-                                                     set: { if !$0 { confirmDelete = nil } }),
-                                titleVisibility: .visible) {
-                Button("从容器删除", role: .destructive) {
-                    if let app = confirmDelete { manager.remove(app) }
-                    confirmDelete = nil
+            .task {
+                // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
+                // guest 失败重拉后 RootView 会把本页切到前台，必须保证错误一定被消费展示。
+                if let message = manager.consumeLaunchError() {
+                    error = message
                 }
-                Button("取消", role: .cancel) { confirmDelete = nil }
-            } message: {
-                Text("只删除本机容器里的副本，不影响已安装到桌面的应用。")
+                model.syncContainerCertificateIfAvailable()
+            }
+            .overlay {
+                if showDeleteConfirm, let app = confirmDelete {
+                    SLConfirmDialog(title: "删除 \(app.name)？",
+                                    message: "只删除本机容器里的副本，不影响已安装到桌面的应用。",
+                                    confirmTitle: "从容器删除",
+                                    confirmRole: .destructive) {
+                        manager.remove(app)
+                        confirmDelete = nil
+                        showDeleteConfirm = false
+                    } onCancel: {
+                        confirmDelete = nil
+                        showDeleteConfirm = false
+                    }
+                }
             }
         }
     }
@@ -167,14 +180,6 @@ struct ContainerView: View {
             .buttonBorderShape(.capsule)
             .tint(runtimeReady ? SLTheme.accent : .gray)
             .disabled(!runtimeReady || launching != nil)
-            .onAppear {
-                // 从 guest 回到宿主时展示上一次的启动错误
-                if let message = manager.consumeLaunchError() {
-                    error = message
-                }
-                // 证书可能在后台补齐，回到本页时同步一次密码，避免误判为未就绪
-                model.syncContainerCertificateIfAvailable()
-            }
         }
         .padding(.vertical, 3)
     }

@@ -9,6 +9,7 @@
 static NSString *const SLContainerGroupID = @"group.com.hoko20.SLtool";
 static NSString *const SLContainerErrorDomain = @"SLContainer";
 static NSString *const SLCertificatePasswordKey = @"LCCertificatePassword";
+static NSString *const SLGuestLaunchFailedKey = @"slGuestLaunchFailed";
 
 // LCBootstrap.m 里的进程级全局：宿主自行拉起 guest 前要先把它们初始化，
 // 否则 launchToGuestAppWithClassicMode 读 lcMainBundle 会拿到 nil。
@@ -33,9 +34,21 @@ static void SLGuestStartupHook(void) {
 
     int argc = *_NSGetArgc();
     char **argv = *_NSGetArgv();
-    (void)LiveContainerMain(argc, argv);
-    // 走到这里说明 guest 启动失败或已退出：清掉标记，并把 guest 态全局变量复位，
-    // 否则后加载的 hook constructor 会误以为仍在 guest 里而激活，污染宿主 SwiftUI。
+    int result = LiveContainerMain(argc, argv);
+
+    // LiveContainerMain 只有在 guest 正常退出时才会返回（guest 运行时进程被它接管）。
+    // 返回非 0 或留下 error 都算失败，必须打上标记，让宿主 UI 起来后能跳回 APP 页并展示原因。
+    // 关键：这里不能像以前那样静默清掉 error，否则用户只会看到"闪一下回到我的应用页"。
+    NSString *guestError = [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+    if (result != 0 || guestError.length > 0) {
+        if (guestError.length == 0) {
+            guestError = [NSString stringWithFormat:@"容器应用启动失败（退出码 %d）", result];
+            [NSUserDefaults.standardUserDefaults setObject:guestError forKey:@"error"];
+        }
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
+    }
+    // guest 态全局变量复位，否则后加载的 hook constructor 会误以为仍在 guest 里而激活，
+    // 污染宿主 SwiftUI。
     lcGuestAppId = nil;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selected"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selectedContainer"];
@@ -209,6 +222,10 @@ static void SLGuestStartupHook(void) {
     return YES;
 }
 
++ (BOOL)guestLaunchDidFail {
+    return [NSUserDefaults.standardUserDefaults boolForKey:SLGuestLaunchFailedKey];
+}
+
 + (nullable NSString *)guestLaunchError {
     return [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
 }
@@ -217,6 +234,7 @@ static void SLGuestStartupHook(void) {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selected"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selectedContainer"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"error"];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SLGuestLaunchFailedKey];
 }
 
 @end

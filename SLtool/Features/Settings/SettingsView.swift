@@ -30,11 +30,18 @@ struct SettingsView: View {
             .background(SLTheme.background)
             .navigationTitle("设置")
             .sheet(isPresented: $showSignIn) { SignInView() }
-            .confirmationDialog("退出当前 Apple ID？", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("退出", role: .destructive) { model.signOut() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("已安装的应用仍然保留，但需要重新登录才能刷新。授权文件不会被删除。")
+            .overlay {
+                if confirmSignOut {
+                    SLConfirmDialog(title: "退出当前 Apple ID？",
+                                    message: "已安装的应用仍然保留，但需要重新登录才能刷新。授权文件不会被删除。",
+                                    confirmTitle: "退出",
+                                    confirmRole: .destructive) {
+                        model.signOut()
+                        confirmSignOut = false
+                    } onCancel: {
+                        confirmSignOut = false
+                    }
+                }
             }
         }
     }

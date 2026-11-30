@@ -15,12 +15,17 @@ struct MyAppsView: View {
         case pairing
         case signIn
         case quota
+        case appInfo
     }
 
     @State private var sheet: SheetMode = .none
+    @State private var infoApp: InstalledApp?
+    @State private var shareURL: URL?
     @State private var pendingIPA: URL?
     @State private var pendingExtensionCount = 0
     @State private var showExtensionChoice = false
+    @State private var showDeleteConfirm = false
+    @State private var showConflictConfirm = false
 
     /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
     /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
@@ -75,48 +80,69 @@ struct MyAppsView: View {
                 model.pendingImportURL = nil
                 Task { await prepareInstall(url) }
             }
+            .onChange(of: model.bundleIDConflict?.id) { _, id in
+                showConflictConfirm = id != nil
+            }
+            .onChange(of: infoApp?.id) { _, id in
+                if id != nil { sheet = .appInfo }
+            }
+            .sheet(isPresented: Binding(get: { shareURL != nil },
+                                        set: { if !$0 { shareURL = nil } })) {
+                if let shareURL {
+                    ShareLink(item: shareURL) {
+                        Label("分享备份文件", systemImage: "square.and.arrow.up")
+                    }
+                    .presentationDetents([.medium])
+                }
+            }
             .sheet(isPresented: Binding(get: { sheet != .none },
                                        set: { if !$0 { sheet = .none } })) {
                 sheetContent
             }
-            .confirmationDialog("这个包含 \(pendingExtensionCount) 个应用扩展",
-                                isPresented: $showExtensionChoice,
-                                titleVisibility: .visible) {
-                Button("移除扩展安装（省 \(pendingExtensionCount) 个 App ID）") {
-                    if let url = pendingIPA { startInstall(url, strip: true) }
-                }
-                Button("保留扩展（功能完整，占用更多名额）") {
-                    if let url = pendingIPA { startInstall(url, strip: false) }
-                }
-                Button("取消", role: .cancel) { pendingIPA = nil }
-            } message: {
-                Text("免费账号只有 10 个 App ID，每个扩展各占一个。小组件、分享菜单这类功能会被移除。")
-            }
-            .confirmationDialog("移除 \(confirmDelete?.name ?? "")？",
-                                isPresented: Binding(get: { confirmDelete != nil },
-                                                     set: { if !$0 { confirmDelete = nil } }),
-                                titleVisibility: .visible) {
-                Button("移除应用及记录", role: .destructive) {
-                    if let app = confirmDelete {
-                        Task { await model.delete(app: app) }
+            .overlay {
+                if showExtensionChoice {
+                    SLConfirmDialog(title: "这个 IPA 包含 \(pendingExtensionCount) 个应用扩展",
+                                    message: "免费账号只有 10 个 App ID，每个扩展各占一个。移除后小组件、分享菜单这类功能会失效。",
+                                    confirmTitle: "移除扩展安装（省 \(pendingExtensionCount) 个名额）",
+                                    confirmRole: .primary) {
+                        if let url = pendingIPA { startInstall(url, strip: true) }
+                        showExtensionChoice = false
+                    } onCancel: {
+                        if let url = pendingIPA { startInstall(url, strip: false) }
+                        showExtensionChoice = false
                     }
-                    confirmDelete = nil
-                }
-                Button("取消", role: .cancel) { confirmDelete = nil }
-            } message: {
-                Text("会从设备卸载该应用，并删除本地缓存的 IPA。")
-            }
-            .confirmationDialog("标识已被其他账号占用",
-                                isPresented: Binding(get: { model.bundleIDConflict != nil },
-                                                     set: { if !$0 { model.bundleIDConflict = nil } }),
-                                titleVisibility: .visible) {
-                Button("改用团队 ID 标识重装") {
-                    Task { await model.installWithTeamID() }
-                }
-                Button("取消", role: .cancel) { model.bundleIDConflict = nil }
-            } message: {
-                if let conflict = model.bundleIDConflict {
-                    Text("原始标识 \(conflict.original) 已被占用，无法用当前标识安装。\n\n改用 \(conflict.suggested) 可避开冲突，应用数据不会与旧版共享。")
+                    .overlay(alignment: .bottom) {
+                        Button("保留扩展（功能完整，占用更多名额）") {
+                            if let url = pendingIPA { startInstall(url, strip: false) }
+                            showExtensionChoice = false
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SLTheme.accent)
+                        .padding(.bottom, 8)
+                    }
+                } else if showDeleteConfirm, let app = confirmDelete {
+                    SLConfirmDialog(title: "移除 \(app.name)？",
+                                    message: "会从设备卸载该应用，并删除本地缓存的 IPA。应用数据不会被保留。",
+                                    confirmTitle: "移除应用及记录",
+                                    confirmRole: .destructive) {
+                        Task { await model.delete(app: app) }
+                        confirmDelete = nil
+                        showDeleteConfirm = false
+                    } onCancel: {
+                        confirmDelete = nil
+                        showDeleteConfirm = false
+                    }
+                } else if showConflictConfirm, let conflict = model.bundleIDConflict {
+                    SLConfirmDialog(title: "标识已被其他账号占用",
+                                    message: "原始标识 \(conflict.original) 已被占用，无法用当前标识安装。\n\n改用 \(conflict.suggested) 可避开冲突，应用数据不会与旧版共享。",
+                                    confirmTitle: "改用团队 ID 标识重装",
+                                    confirmRole: .primary) {
+                        Task { await model.installWithTeamID() }
+                        showConflictConfirm = false
+                    } onCancel: {
+                        model.bundleIDConflict = nil
+                        showConflictConfirm = false
+                    }
                 }
             }
         }
@@ -138,6 +164,18 @@ struct MyAppsView: View {
             SignInView()
         case .quota:
             QuotaView()
+        case .appInfo:
+            if let infoApp {
+                NavigationStack { AppInfoView(app: infoApp) }
+            }
+        }
+    }
+
+    private func exportBackup(_ app: InstalledApp) {
+        do {
+            shareURL = try model.backupApp(app)
+        } catch {
+            model.banner = "备份失败：\(error.localizedDescription)"
         }
     }
 
@@ -410,7 +448,13 @@ struct MyAppsView: View {
                         onOpen: { model.openApp(app) },
                         onJIT: { Task { await model.enableJIT(app) } },
                         onSelfRefresh: { Task { await selfRefresh() } },
-                        onDelete: { confirmDelete = app })
+                        onResign: { Task { try? await model.resign(app: app) } },
+                        onReinstall: { Task { try? await model.reinstall(app: app) } },
+                        onDeactivate: { Task { await model.deactivate(app: app) } },
+                        onActivate: { Task { try? await model.activate(app: app) } },
+                        onBackup: { exportBackup(app) },
+                        onInfo: { infoApp = app },
+                        onDelete: { confirmDelete = app; showDeleteConfirm = true })
             }
         }
     }
@@ -492,6 +536,12 @@ private struct AppCard: View {
     let onOpen: () -> Void
     let onJIT: () -> Void
     let onSelfRefresh: () -> Void
+    let onResign: () -> Void
+    let onReinstall: () -> Void
+    let onDeactivate: () -> Void
+    let onActivate: () -> Void
+    let onBackup: () -> Void
+    let onInfo: () -> Void
     let onDelete: () -> Void
 
     private var expiryColor: Color {
@@ -520,6 +570,9 @@ private struct AppCard: View {
                         if app.isCurrentApp {
                             SLBadge(text: "本机")
                         }
+                        if app.deactivated {
+                            SLBadge(text: "已停用", color: SLTheme.warning)
+                        }
                     }
                     Text(app.bundleIdentifier)
                         .font(.system(size: 10, design: .monospaced))
@@ -532,13 +585,36 @@ private struct AppCard: View {
                 Menu {
                     if app.isCurrentApp {
                         Label("当前运行的 SLtool", systemImage: "checkmark.seal")
-                        Button { onSelfRefresh() } label: { Label("刷新自身（续签 7 天）", systemImage: "arrow.clockwise") }
-                        Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
+                        Button { onSelfRefresh() } label: { Label("续签自身", systemImage: "arrow.clockwise") }
+                        Button { onOpen() } label: { Label("打开", systemImage: "arrow.up.forward.app") }
+                        Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
+                    } else if app.deactivated {
+                        // 已停用：只提供激活 / 信息 / 移除记录
+                        Section("已停用（不占用设备名额）") {
+                            Button { onActivate() } label: { Label("激活（重新安装）", systemImage: "checkmark.circle") }
+                        }
+                        Section {
+                            Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
+                            Button(role: .destructive) { onDelete() } label: { Label("移除记录", systemImage: "trash") }
+                        }
                     } else {
-                        Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
-                        Button { onOpen() } label: { Label("打开应用", systemImage: "arrow.up.forward.app") }
-                        Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
-                        Button(role: .destructive) { onDelete() } label: { Label("移除", systemImage: "trash") }
+                        Section {
+                            Button { onOpen() } label: { Label("打开", systemImage: "arrow.up.forward.app") }
+                            Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
+                            Button { onResign() } label: { Label("重签（换证书）", systemImage: "signature") }
+                        }
+                        Section {
+                            Button { onReinstall() } label: { Label("重新安装", systemImage: "arrow.triangle.2.circlepath") }
+                            Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
+                        }
+                        Section {
+                            Button { onBackup() } label: { Label("备份 IPA", systemImage: "archivebox") }
+                            Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
+                            Button { onDeactivate() } label: { Label("停用（释放名额）", systemImage: "xmark.circle") }
+                        }
+                        Section {
+                            Button(role: .destructive) { onDelete() } label: { Label("删除应用", systemImage: "trash") }
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis")
