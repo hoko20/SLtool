@@ -277,6 +277,7 @@ struct ContainerCertificateView: View {
         }
     }
 
+    @ViewBuilder
     private var toastView: some View {
         if let toast {
             SLToast(text: toast, style: .success)
