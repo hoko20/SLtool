@@ -96,7 +96,7 @@ struct MaintainSigningIntent: AppIntent {
             return .result(dialog: IntentDialog("请先登录 Apple ID"))
         }
         let text = await IntentBridge.maintainSigning()
-        return .result(dialog: IntentDialog(text))
+        return .result(dialog: IntentDialog("\(text)"))
     }
 }
 
@@ -109,7 +109,7 @@ struct SigningStatusIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Int> {
         let days = await IntentBridge.remainingDays()
         let text = await IntentBridge.statusText()
-        return .result(value: days, dialog: IntentDialog(days < 0 ? "没有读到签名有效期" : text))
+        return .result(value: days, dialog: IntentDialog("\(days < 0 ? "没有读到签名有效期" : text)"))
     }
 }
 
