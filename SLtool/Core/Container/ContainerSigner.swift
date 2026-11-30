@@ -15,7 +15,55 @@ enum ContainerSigner {
     private static let markerKey = "SLSignMarker"
     /// 签名方案版本。改过签名流程就换版本号，让旧版本留下的签名强制重做一次，
     /// 否则旧的 SLSignMarker 会让幂等判断跳过重签，问题永远复现。
-    private static let markerFormat = "v3"
+    /// v4：开始支持「导入宿主同身份证书」，身份换了必须全部重签。
+    private static let markerFormat = "v4"
+
+    /// 实际用于签名的身份
+    private struct SigningIdentity {
+        let keyStore: KeyStore
+        let team: Team
+        let teamID: String
+        let serial: String
+        let source: String
+    }
+
+    /// 取签名身份：用户导入的证书（= 给 SLtool 本体签名的那张）优先。
+    ///
+    /// 为什么要优先导入证书：guest 是 dlopen 进宿主进程的，内核会比对镜像与进程的签名身份。
+    /// 用自建证书（同团队、不同 key）签出来的 guest 身份不一致，内核在 dlopen 阶段直接 kill 进程
+    /// —— 表现就是点「运行」闪退。LiveContainer 能跑，就是因为它用的是签自己的那张证书。
+    private static func signingIdentity(account: AccountState?) throws -> SigningIdentity {
+        if let imported = ImportedCertificateStore.load() {
+            if imported.isExpired {
+                LogStore.shared.warn("导入的容器证书已过期（\(imported.expiryText)），本次回退自建证书")
+            } else {
+                let keyStore = try KeyStore(p12Data: imported.p12, password: imported.password)
+                return SigningIdentity(keyStore: keyStore,
+                                       team: Team(identifier: imported.teamID,
+                                                  name: imported.subject,
+                                                  type: .free),
+                                       teamID: imported.teamID,
+                                       serial: imported.serial,
+                                       source: "导入证书")
+            }
+        }
+
+        guard let account else {
+            throw SLToolError.notSignedIn
+        }
+        guard let record = CertificateService.shared.stored(), !record.isExpired else {
+            throw SLToolError.message("没有可用的签名证书，请先在「账号」里登录并准备证书")
+        }
+        guard record.teamID == account.team.identifier else {
+            throw SLToolError.message("本机证书属于团队 \(record.teamID)，与当前团队 \(account.team.identifier) 不一致，请先刷新证书")
+        }
+        let keyStore = try CertificateService.shared.keyStore(from: record)
+        return SigningIdentity(keyStore: keyStore,
+                               team: account.team,
+                               teamID: record.teamID,
+                               serial: record.serial,
+                               source: "自建证书")
+    }
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
     ///
@@ -29,16 +77,11 @@ enum ContainerSigner {
     ///   - reprepare: 恢复原始主程序后需要重新做一次 dylibify，由调用方提供（它掌握 bundleID）
     static func ensureSigned(bundleURL: URL,
                              bundleID: String,
-                             account: AccountState,
+                             account: AccountState?,
                              fallbackProfile: Data? = nil,
                              pristineExecutable: URL? = nil,
                              reprepare: (() throws -> Void)? = nil) async throws {
-        guard let record = CertificateService.shared.stored(), !record.isExpired else {
-            throw SLToolError.message("没有可用的签名证书，请先在「账号」里登录并准备证书")
-        }
-        guard record.teamID == account.team.identifier else {
-            throw SLToolError.message("本机证书属于团队 \(record.teamID)，与当前团队 \(account.team.identifier) 不一致，请先刷新证书")
-        }
+        let identity = try signingIdentity(account: account)
         guard let execURL = executableURL(of: bundleURL) else {
             throw SLToolError.message("容器应用缺少主程序，无法签名")
         }
@@ -46,10 +89,10 @@ enum ContainerSigner {
         let verify: () -> String? = {
             SLCodeSignature.problem(ofExecutable: execURL.path,
                                     expectedID: bundleID,
-                                    teamID: record.teamID)
+                                    teamID: identity.teamID)
         }
 
-        let marker = "\(markerFormat)-\(record.teamID)-\(record.serial)"
+        let marker = "\(markerFormat)-\(identity.teamID)-\(identity.serial)"
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
@@ -58,11 +101,10 @@ enum ContainerSigner {
             throw SLToolError.message("读取不到本机描述文件（embedded.mobileprovision），无法为容器应用签名")
         }
 
-        let keyStore = try CertificateService.shared.keyStore(from: record)
-        let signer = AppBundleSigner(team: account.team, keyStore: keyStore)
+        let signer = AppBundleSigner(team: identity.team, keyStore: identity.keyStore)
 
         // 第一次：直接用当前包重签
-        LogStore.shared.info("容器重签：\(bundleURL.lastPathComponent)")
+        LogStore.shared.info("容器重签（\(identity.source) team=\(identity.teamID)）：\(bundleURL.lastPathComponent)")
         try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
         try replaceWithFreshInode(execURL)
 
@@ -114,6 +156,23 @@ enum ContainerSigner {
         plist.removeValue(forKey: markerKey)
         plist["LCPatchRevision"] = 0
         writeAppInfo(plist, bundleURL: bundleURL)
+    }
+
+    /// 换了签名身份（导入/移除证书）后，容器里所有应用都要重签一次，
+    /// 否则旧的 SLSignMarker 会让幂等判断直接跳过，身份永远换不过来。
+    /// 注意这里只清标记、不动 LCPatchRevision：包已经是 dylib 形态了，不需要重新 patch。
+    static func invalidateAll() {
+        Task { @MainActor in
+            var count = 0
+            for app in ContainerManager.shared.apps {
+                guard let bundle = ContainerManager.shared.appBundleURL(for: app) else { continue }
+                var plist = readAppInfo(bundleURL: bundle)
+                plist.removeValue(forKey: markerKey)
+                writeAppInfo(plist, bundleURL: bundle)
+                count += 1
+            }
+            LogStore.shared.info("容器签名身份已变更，\(count) 个应用下次运行会重签")
+        }
     }
 
     // MARK: - 内部

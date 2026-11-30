@@ -196,18 +196,22 @@ final class ContainerManager: ObservableObject {
         guard let bundle = appBundleURL(for: app) else {
             throw SLToolError.message("找不到 \(app.name) 的应用包，请重新导入")
         }
-        guard let record = CertificateService.shared.stored(), !record.isExpired else {
-            throw SLToolError.message("还没有可用的签名证书，请先在「账号」里登录并刷新证书")
-        }
-        guard let account = AppModel.shared.account else {
-            throw SLToolError.notSignedIn
+        // 密码来源：导入证书优先（它就是宿主本体的签名身份），没有再用自建证书
+        let imported = ImportedCertificateStore.load()
+        let password: String
+        if let imported, !imported.isExpired {
+            password = imported.password
+        } else if let record = CertificateService.shared.stored(), !record.isExpired {
+            password = record.password
+        } else {
+            throw SLToolError.message("还没有可用的签名证书：请登录 Apple ID，或到「设置 → 容器签名证书」导入 .p12")
         }
         guard let execURL = ContainerSigner.executableURL(of: bundle) else {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
         }
 
         // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
-        try SLContainerRuntime.setCertificatePassword(record.password)
+        try SLContainerRuntime.setCertificatePassword(password)
 
         // 2. 目录契约 + dylibify（幂等，已转换过就不再动 Mach-O）
         _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
@@ -216,7 +220,7 @@ final class ContainerManager: ObservableObject {
         let hostProfile = AppModel.shared.installed.first(where: { $0.isCurrentApp })?.profileData
         try await ContainerSigner.ensureSigned(bundleURL: bundle,
                                                bundleID: app.bundleIdentifier,
-                                               account: account,
+                                               account: AppModel.shared.account,
                                                fallbackProfile: hostProfile,
                                                pristineExecutable: pristineExecutable(for: app),
                                                reprepare: {
@@ -226,9 +230,11 @@ final class ContainerManager: ObservableObject {
         // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
         //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
         //    就是这么来的），所以这里只在结构校验失败时阻断。
+        let expectedTeam = (imported?.isExpired == false ? imported?.teamID : nil)
+            ?? CertificateService.shared.stored()?.teamID
         if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
                                                  expectedID: app.bundleIdentifier,
-                                                 teamID: record.teamID) {
+                                                 teamID: expectedTeam) {
             throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
         }
 
@@ -239,8 +245,19 @@ final class ContainerManager: ObservableObject {
 
     /// guest 上次启动失败时写入的错误，宿主界面下次起来后取出来展示
     func consumeLaunchError() -> String? {
-        guard let message = SLContainerRuntime.guestLaunchError() else { return nil }
+        guard var message = SLContainerRuntime.guestLaunchError() else { return nil }
         SLContainerRuntime.acknowledgeGuestFailure()
+
+        // 用自建证书签名时，guest 与宿主不是同一身份，内核会在 dlopen 阶段直接终止进程。
+        // 这种情况下最有效的动作是导入安装 SLtool 时用的那张 .p12，所以顺手给出指引。
+        if ImportedCertificateStore.load() == nil {
+            message += """
+
+
+            [建议] 容器应用需要和宿主保持同一签名身份。到「设置 → 容器签名证书」导入安装 SLtool 时用的 .p12，\
+            再点运行；这一步通常能直接解决「dlopen 阶段被终止」。
+            """
+        }
         return message
     }
 

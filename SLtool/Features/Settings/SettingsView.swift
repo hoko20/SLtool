@@ -216,6 +216,17 @@ struct SettingsView: View {
     private var toolsSection: some View {
         Section("其他") {
             NavigationLink {
+                ContainerCertificateView()
+            } label: {
+                SLRow(icon: "checkmark.seal.fill",
+                      tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
+                      title: "容器签名证书",
+                      subtitle: "导入安装 SLtool 时用的 .p12，容器应用才能运行",
+                      value: ImportedCertificateStore.activeDescription(),
+                      showsChevron: true)
+            }
+
+            NavigationLink {
                 BackupView()
             } label: {
                 SLRow(icon: "archivebox.fill",

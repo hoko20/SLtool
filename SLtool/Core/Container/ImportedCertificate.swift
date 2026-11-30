@@ -1,0 +1,139 @@
+import Foundation
+import SideSign
+
+/// 用户手动导入的签名证书（.p12）。
+///
+/// 为什么要单独存一份：LiveContainer 能跑 guest，是因为它用**签自己那张证书**去签 guest
+/// —— 用户把 SideStore 里的 p12 导入 LC，LC 本体和 guest 就是同一把 key、同一张叶子证书，
+/// 内核 `F_ADDFILESIGS_RETURN` 才认。
+/// SLtool 自己向开发者后台申请的是另一把 key（同团队、不同证书），身份不一致，
+/// 内核会在 dlopen 里直接把进程杀掉（表现就是点运行闪退）。
+/// 这里让用户把「安装 SLtool 时用的那张 p12」导进来，guest 用它签，身份就和宿主一致了。
+struct ImportedCertificate: Codable, Equatable {
+    var p12: Data
+    var password: String
+    var teamID: String
+    var serial: String
+    var subject: String
+    var expiry: Date
+    /// 导入时间，仅用于界面展示
+    var importedAt: Date
+
+    var isExpired: Bool { expiry <= Date() }
+
+    var expiryText: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: expiry)
+    }
+}
+
+enum ImportedCertificateStore {
+    private static let key = "container.importedCertificate"
+
+    static func load() -> ImportedCertificate? {
+        Store.shared.read(ImportedCertificate.self, from: key)
+    }
+
+    static func save(_ value: ImportedCertificate) {
+        Store.shared.write(value, to: key)
+    }
+
+    static func clear() {
+        Store.shared.remove(key)
+    }
+
+    /// 当前实际用于给 guest 签名的身份（导入优先，其次自建证书）
+    static func activeDescription() -> String {
+        if let imported = load() {
+            return imported.isExpired
+                ? "导入证书已过期（\(imported.expiryText)）"
+                : "导入证书 · \(imported.teamID)"
+        }
+        if let record = CertificateService.shared.stored() {
+            return "自建证书 · \(record.teamID)"
+        }
+        return "未准备"
+    }
+
+    /// 解析 p12：拿到团队 / 序列号 / 有效期，并确认私钥确实在包里。
+    /// - Parameter expectedTeam: 宿主自己的团队 ID。不一致时说明导错了证书，签出来照样被内核拒。
+    static func inspect(p12: Data,
+                        password: String,
+                        expectedTeam: String?) throws -> ImportedCertificate {
+        guard !p12.isEmpty else {
+            throw SLToolError.message("选中的文件是空的")
+        }
+
+        let extracted: (cert: Data, key: Data)
+        do {
+            extracted = try PKCS12Parser.extract(p12, password: password)
+        } catch {
+            throw SLToolError.message("打不开这个 .p12：密码不对或文件已损坏。\n\(error.localizedDescription)")
+        }
+
+        guard !extracted.key.isEmpty else {
+            throw SLToolError.message("这个 .p12 里只有证书、没有私钥，签不了名。请导出带私钥的版本（.p12/.pfx）。")
+        }
+
+        guard let x509 = CertificateParser.extractX509(extracted.cert) else {
+            throw SLToolError.message("读不出证书主体，这个文件可能不是合法的 .p12")
+        }
+
+        let team = (x509.organizationalUnit ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !team.isEmpty else {
+            throw SLToolError.message("证书里没有团队标识（OU），不是 Apple 开发证书")
+        }
+
+        let expiry = x509.notAfter ?? Date.distantPast
+        guard expiry > Date() else {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd"
+            throw SLToolError.message("这张证书已于 \(formatter.string(from: expiry)) 过期，请导出当前在用的那张")
+        }
+
+        if let expectedTeam, !expectedTeam.isEmpty, expectedTeam != team {
+            throw SLToolError.message("""
+            这张证书属于团队 \(team)，但本机 SLtool 是团队 \(expectedTeam) 签的。
+
+            必须导入**安装 SLtool 时用的那张证书**，否则 guest 的签名身份仍然和宿主不一致，内核照样会拒绝执行。
+            """)
+        }
+
+        return ImportedCertificate(p12: p12,
+                                   password: password,
+                                   teamID: team,
+                                   serial: x509.serialNumberHex,
+                                   subject: x509.commonName ?? team,
+                                   expiry: expiry,
+                                   importedAt: Date())
+    }
+}
+
+/// 宿主自身的签名身份：用来判断导入的证书是不是「签我这张」。
+enum HostIdentity {
+    /// 本机 SLtool 主程序的 CodeDirectory 里记录的团队 ID
+    static var teamID: String? {
+        guard let path = Bundle.main.executablePath else { return embeddedProfileTeamID }
+        let summary = SLCodeSignature.summary(ofExecutable: path)
+        if let team = summary["teamID"] as? String, !team.isEmpty {
+            return team
+        }
+        return embeddedProfileTeamID
+    }
+
+    /// 包内 embedded.mobileprovision 的团队 ID（兜底）
+    static var embeddedProfileTeamID: String? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let profile = try? ProvisioningProfile(data: data) else {
+            return nil
+        }
+        return profile.teamIdentifier
+    }
+
+    static var isMatched: Bool {
+        guard let host = teamID, let imported = ImportedCertificateStore.load() else { return false }
+        return host == imported.teamID
+    }
+}

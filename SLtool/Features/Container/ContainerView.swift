@@ -14,8 +14,13 @@ struct ContainerView: View {
     @State private var toast: String?
     @State private var showErrorDetail = false
 
-    private var signedIn: Bool { model.signedIn }
-    private var runtimeReady: Bool { signedIn && model.certificateReady }
+    /// 导入的证书就是宿主本体的签名身份，有它就不必再登录 Apple ID
+    private var importedCertificate: ImportedCertificate? {
+        guard let value = ImportedCertificateStore.load(), !value.isExpired else { return nil }
+        return value
+    }
+    private var signedIn: Bool { model.signedIn || importedCertificate != nil }
+    private var runtimeReady: Bool { importedCertificate != nil || (model.signedIn && model.certificateReady) }
 
     var body: some View {
         NavigationStack {
@@ -159,7 +164,9 @@ struct ContainerView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if !signedIn {
+        if let importedCertificate {
+            Text("容器应用使用导入证书（\(importedCertificate.teamID)）签名，与宿主同身份。改动证书后下次运行会自动重签。")
+        } else if !signedIn {
             Text("容器以 JITLess 模式运行，需要先登录 Apple ID。登录后会自动准备签名证书；已导入的应用会保留。")
                 .foregroundStyle(SLTheme.warning)
         } else if !runtimeReady {
@@ -180,7 +187,7 @@ struct ContainerView: View {
                 .disabled(preparingCertificate)
             }
         } else {
-            Text("点「运行」会以 SLtool 的证书在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
+            Text("点「运行」会在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
         }
     }
 
