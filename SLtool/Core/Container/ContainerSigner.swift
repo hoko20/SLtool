@@ -13,6 +13,9 @@ import SideSign
 enum ContainerSigner {
     /// 重签状态写在 LCAppInfo.plist 里，证书换了或首次运行才会重签。
     private static let markerKey = "SLSignMarker"
+    /// 签名方案版本。改过签名流程就换版本号，让旧版本留下的签名强制重做一次，
+    /// 否则旧的 SLSignMarker 会让幂等判断跳过重签，问题永远复现。
+    private static let markerFormat = "v2"
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
     ///
@@ -46,7 +49,7 @@ enum ContainerSigner {
                                     teamID: record.teamID)
         }
 
-        let marker = "\(record.teamID)-\(record.serial)"
+        let marker = "\(markerFormat)-\(record.teamID)-\(record.serial)"
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
