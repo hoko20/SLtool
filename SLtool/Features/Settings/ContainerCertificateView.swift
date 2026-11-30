@@ -135,7 +135,7 @@ struct ContainerCertificateView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         infoRow("团队", record.teamID)
                         infoRow("序列号", String(record.serial.prefix(16)))
-                        infoRow("有效期至", Self.dateText(record.expiresAt))
+                        infoRow("有效期至", Self.dateText(record.expiry))
                     }
                 } else {
                     Text("还没有自建证书。登录 Apple ID 后会通过开发者后台自动签发一张。")
