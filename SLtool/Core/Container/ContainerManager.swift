@@ -439,6 +439,21 @@ final class ContainerManager: ObservableObject {
            !snapshot.isEmpty {
             message += "\n\n" + snapshot
         }
+
+        // JITLess 靠「对自身线程下硬件断点 + 接住 dyld 的 mmap」把 guest 映射进来，
+        // 这套动作要求签名里带 get-task-allow。绝大多数免费开发者证书都带，
+        // 但用企业证书、或者被某些签名工具重写过 entitlements 的安装包没有 ——
+        // 那时 dlopen 会在映射阶段被系统掐死，一句日志都不留。
+        if let hostPath = HostIdentity.executablePath,
+           !SLCodeSignature.executableAllowsDebugger(hostPath) {
+            message += """
+
+
+            [JIT] 当前 SLtool 的签名里没有 get-task-allow，JITLess 的断点钩子拿不到线程控制权。
+            请用「设置 → 容器签名证书 → 一键对齐：用这张证书重签 SLtool 本体」重装一次 ——
+            自签时会按开发描述文件补上这个键。
+            """
+        }
         return message
     }
 
@@ -470,6 +485,27 @@ final class ContainerManager: ObservableObject {
         let inFile = (summary["inFile"] as? Bool) ?? false
         lines.append("guest.sig id=\(ident) team=\(team) cdhash=\(cdhash)")
         lines.append("guest.sig pages=\(pages) blob=\(blob) declared=\(declared) cms=\(cms) datasizeOK=\(datasizeOK ? 1 : 0) inFile=\(inFile ? 1 : 0)")
+        // 决定 JITLess 能不能挂断点钩子的是 get-task-allow，不是团队 ID。
+        // 宿主的这份 entitlements 只能从它自己的签名里读，装的时候被谁签的、带没带
+        // 这个键，全在这一行里 —— 没有它，dlopen 常常是「无信号被掐死」。
+        if let hostPath = HostIdentity.executablePath {
+            let hostEnt = SLCodeSignature.entitlements(ofExecutable: hostPath)
+            let gta = (hostEnt?["get-task-allow"] as? Bool) == true
+            let appID = (hostEnt?["application-identifier"] as? String) ?? "-"
+            lines.append("host.ent get-task-allow=\(gta ? 1 : 0) appid=\(appID)")
+        } else {
+            lines.append("host.ent 读不到宿主路径")
+        }
+        let guestEnt = SLCodeSignature.entitlements(ofExecutable: execURL.path)
+        let guestGTA = (guestEnt?["get-task-allow"] as? Bool) == true
+        let guestAppID = (guestEnt?["application-identifier"] as? String) ?? "-"
+        lines.append("guest.ent get-task-allow=\(guestGTA ? 1 : 0) appid=\(guestAppID)")
+        // 沙盒只允许从 Documents 这类目录 mmap 可执行页。容器放在 Application Support 时，
+        // LC 的 jitless_hook_mmap 得先把文件 rename 到 $LP_HOME_PATH/Documents 才映射得上。
+        let rootPath = root.path
+        lines.append("root=\(rootPath) underDocuments=\(rootPath.contains("/Documents/") ? 1 : 0)")
+        lines.append("env LP_HOME_PATH=\(ProcessInfo.processInfo.environment["LP_HOME_PATH"] ?? "-")")
+        lines.append("env LC_HOME_PATH=\(ProcessInfo.processInfo.environment["LC_HOME_PATH"] ?? "-")")
         lines.append("loadMode=\(loadMode)")
         try? lines.joined(separator: "\n").write(to: launchSnapshotURL,
                                                   atomically: true,

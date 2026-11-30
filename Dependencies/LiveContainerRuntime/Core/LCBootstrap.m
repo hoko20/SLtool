@@ -648,12 +648,19 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 第三条 m2 是"绕过内核"，身份一致时用它只会换来一次无信号的 SIGKILL。
     // 身份不一致：先 m2 碰运气（完整绕过是唯一有机会的组合），失败再回到 m0/m1 收集真实错误。
     static const int slMismatchOrder[3]   = {2, 0, 1};
+    // iOS 26+ 不允许再「绕过内核登记」：LiveContainer 原版在 26 上直接不装这套 bypass，
+    // 装了只会把一次「能读到的 dlopen 错误」变成一次「无信号 SIGKILL」。
+    BOOL slBypassAllowed = YES;
+    if (@available(iOS 19.0, *)) slBypassAllowed = NO;
+
     int slLoadMode;
     if (slIdentityMatched) {
         slLoadMode = slLoadModeIndex <= 0 ? 0 : (slLoadModeIndex == 1 ? 1 : 0);
     } else {
         slLoadMode = slMismatchOrder[slLoadModeIndex % 3];
     }
+    // 不允许绕过时，m2 退化成 m0（纯 dyld）：身份不一致也要先把真实错误拿到手
+    if (!slBypassAllowed && slLoadMode == 2) slLoadMode = 0;
 
     BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword &&
                       (isLiveProcess || !checkJITEnabled());
@@ -713,7 +720,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 装不装 fcntl 豁免，只由策略决定（不再看 identityMatched）：
     // 只有 m2「断点钩子 + 豁免」是一个自洽的绕过组合。
     // m0 / m1 都必须让 dyld 把内核的签名结论原样收下。
-    BOOL installBypass = (slLoadMode == 2);
+    BOOL installBypass = (slLoadMode == 2) && slBypassAllowed;
     if (installBypass) {
         sl_install_dyld_fcntl_bypass();
     } else {
@@ -753,6 +760,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 那个组合第一次映射就会 cs_invalid_page → SIGKILL，比不重试更糟。
     if (!appHandle &&
         hookDlopen &&
+        slBypassAllowed &&
         !sl_dyld_fcntl_bypass_active() &&
         dlerr && (strstr(dlerr, "signature") || strstr(dlerr, "mmap") || strstr(dlerr, "map") || strstr(dlerr, "EPERM"))) {
         NSLog(@"[LC] dlopen 首次失败（%s），断点钩子在位，补 fcntl 豁免后重试", dlerr);

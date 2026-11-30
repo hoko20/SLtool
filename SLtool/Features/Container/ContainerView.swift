@@ -20,6 +20,10 @@ struct ContainerView: View {
     @State private var aligning = false
     /// 选好的 IPA 撞上了容器里已有的同一个 bundle id：等用户决定「覆盖」还是「再存一份」
     @State private var duplicateImport: DuplicateImport?
+    /// 失败详情面板里可分享的诊断文件（首次打开面板时生成）
+    @State private var diagnosticURL: URL?
+    /// 触发这次失败的应用，写诊断时带进上下文
+    @State private var lastFailureApp: ContainerApp?
 
     struct DuplicateImport: Identifiable {
         let id = UUID()
@@ -453,13 +457,27 @@ struct ContainerView: View {
                     Button("关闭") { showErrorDetail = false }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        UIPasteboard.general.string = error
-                        toast = "错误已复制"
-                        showErrorDetail = false
-                    } label: {
-                        Image(systemName: "doc.on.doc")
+                    HStack(spacing: 14) {
+                        // 分享一份可直接发出来的 txt：宿主快照 + guest 阶段日记 + 日志，
+                        // 比让用户手抄一段错误原文可靠得多。
+                        if let diagnosticURL {
+                            ShareLink(item: diagnosticURL) {
+                                Image(systemName: "square.and.arrow.up")
+                            }
+                        }
+                        Button {
+                            UIPasteboard.general.string = error
+                            toast = "错误已复制"
+                            showErrorDetail = false
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
                     }
+                }
+            }
+            .task {
+                if diagnosticURL == nil {
+                    diagnosticURL = LaunchDiagnostics.write(error: error ?? "", app: lastFailureApp)
                 }
             }
         }
@@ -583,6 +601,9 @@ struct ContainerView: View {
 
     private func performLaunch(_ app: ContainerApp) async {
         launching = app.bundleIdentifier
+        lastFailureApp = app
+        // 新一轮启动：丢掉上一次的诊断文件，免得分享出来的是旧现场
+        diagnosticURL = nil
         defer { launching = nil }
         do {
             // 首次运行需要 dylibify + 用证书重签，可能要几秒

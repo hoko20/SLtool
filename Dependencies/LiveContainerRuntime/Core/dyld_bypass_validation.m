@@ -178,7 +178,20 @@ bool sl_dyld_fcntl_bypass_active(void) {
 
 /// 见头文件说明。可以重复调用，只装一次。
 /// 失败（dyld 结构变了、符号找不到）时返回，不 assert、不影响后续流程。
+///
+/// **iOS 26 及以上不装**，与 LiveContainer 原版一致：
+/// 原版 `init_bypassDyldLibValidation()` 开头就是
+///     if (@available(iOS 19.0, *)) return;   // 19.0 == iOS 26
+/// 因为 26 上这套 universal JIT 脚本已经不成立。我们之前绕过了这个护栏，
+/// 结果是「F_ADDFILESIGS_RETURN 假成功 + 原始 mmap」：
+/// 内核没有登记这份 vnode 的签名，dyld 随后访问代码页时走 cs_invalid_page()
+/// 直接 kill(SIGKILL)，用户态收不到任何信号 —— 这正是 dlopen/m1、m2 的现场。
+/// 不装它，dlopen 至少会返回一条可读的 dlerror，问题才有得查。
 void sl_install_dyld_fcntl_bypass(void) {
+    if (@available(iOS 19.0, *)) {
+        NSLog(@"[SLDyldBypass] iOS 26+ 不支持 dyld 签名豁免（与 LiveContainer 一致），跳过");
+        return;
+    }
     static void (^once)(void) = ^{
         searchDyldFunctions();
         if (!sl_orig_dyld_fcntl) {

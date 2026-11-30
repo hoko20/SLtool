@@ -463,4 +463,45 @@ typedef struct {
     return out;
 }
 
++ (nullable NSDictionary<NSString *, id> *)entitlementsOfExecutable:(NSString *)execPath {
+    NSData *data = [NSData dataWithContentsOfFile:execPath options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length == 0) return nil;
+
+    NSString *problem = nil;
+    NSUInteger sliceOff = 0, sliceLen = 0;
+    if (![self sl_findSlice:data offset:&sliceOff length:&sliceLen problem:&problem]) return nil;
+
+    NSUInteger sigStart = 0, sigSize = 0;
+    if (![self sl_locateCodeSignature:data slice:sliceOff sigStart:&sigStart sigSize:&sigSize problem:&problem])
+        return nil;
+
+    const uint8_t *raw = data.bytes;
+    uint32_t count = SLBig(raw + sigStart + 8);
+    for (uint32_t i = 0; i < count; i++) {
+        NSUInteger entry = sigStart + 12 + (NSUInteger)i * 8;
+        if (!SLRangeOK(data.length, entry, 8)) break;
+        uint32_t type = SLBig(raw + entry);
+        uint32_t off = SLBig(raw + entry + 4);
+        if (type != 5) continue;                        // CSSLOT_ENTITLEMENTS
+        NSUInteger abs = sigStart + off;
+        if (!SLRangeOK(data.length, abs, 8)) return nil;
+        // CSMAGIC_EMBEDDED_ENTITLEMENTS = 0xfade7171，后面直接跟一段 XML plist
+        if (SLBig(raw + abs) != 0xfade7171) return nil;
+        uint32_t len = SLBig(raw + abs + 4);
+        if (len < 8 || !SLRangeOK(data.length, abs + 8, len - 8)) return nil;
+        NSData *plist = [data subdataWithRange:NSMakeRange(abs + 8, len - 8)];
+        id obj = [NSPropertyListSerialization propertyListWithData:plist
+                                                           options:0
+                                                            format:NULL
+                                                             error:NULL];
+        return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+    }
+    return nil;
+}
+
++ (BOOL)executableAllowsDebugger:(NSString *)execPath {
+    NSDictionary *ents = [self entitlementsOfExecutable:execPath];
+    return [ents[@"get-task-allow"] boolValue];
+}
+
 @end

@@ -16,7 +16,23 @@ enum AppPaths {
     static var staging: URL { support.appendingPathComponent("Staging", isDirectory: true) }
 
     /// 容器应用库（已解包的应用）
-    static var container: URL { support.appendingPathComponent("Container", isDirectory: true) }
+    ///
+    /// 必须放在 Documents 下 —— 这是能不能跑起来的硬约束，不是审美问题：
+    /// iOS 只允许从 Documents 这类用户数据目录 mmap 可执行页；放在 Application Support 里，
+    /// dyld 映射 guest 的 __TEXT 会被沙盒拒绝，LiveContainer 的 `jitless_hook_mmap`
+    /// 正是靠「把文件临时 rename 到 $HOME/Documents/.fdN.dylib 再 mmap」才绕过这一点的。
+    /// 那个 rename 是拿文件本体在赌：进程在 rename 与 rename back 之间被杀，
+    /// guest 的主程序就留在了 Documents 里、原路径变空，下一次启动直接「找不到主程序」。
+    /// 把应用直接放进 Documents，映射路径天生合法，不必再赌。
+    ///
+    /// 注意目录名不能叫 Applications：下面 prepareGuest 会在 ~/Documents/Applications/<bundleID>
+    /// 建一条指向应用目录的符号链接，若应用本身也在 Applications/<bundleID>，链接会指向自己。
+    static var container: URL { documents.appendingPathComponent("Apps", isDirectory: true) }
+
+    /// 0.6.46 及更早版本的容器位置（Application Support/SLtool/Container）
+    private static var legacyContainer: URL {
+        support.appendingPathComponent("Container", isDirectory: true)
+    }
 
     /// 解包、重签过程中的临时目录
     static var work: URL {
@@ -35,6 +51,7 @@ enum AppPaths {
 
     @discardableResult
     static func prepare() -> Bool {
+        migrateContainerIfNeeded()
         var ok = true
         for url in [support, ipaCache, container, staging, work] {
             do {
@@ -44,6 +61,49 @@ enum AppPaths {
             }
         }
         return ok
+    }
+
+    /// 把老位置（Application Support/SLtool/Container）的容器搬到 Documents/Apps。
+    ///
+    /// 只搬一次，逐个子项处理：某个应用搬失败就留在旧位置，绝不删 ——
+    /// 用户在容器里存的是登录态和聊天记录，宁可多占一份空间也不能让它消失。
+    static func migrateContainerIfNeeded() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: legacyContainer.path) else { return }
+        do {
+            try fm.createDirectory(at: container, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+
+        let children = (try? fm.contentsOfDirectory(at: legacyContainer,
+                                                    includingPropertiesForKeys: nil)) ?? []
+        var moved = 0
+        for child in children {
+            let target = container.appendingPathComponent(child.lastPathComponent, isDirectory: true)
+            // 新位置已有同名（之前搬过一半）：以新位置为准，旧的不动
+            guard !fm.fileExists(atPath: target.path) else { continue }
+            do {
+                try fm.moveItem(at: child, to: target)
+                moved += 1
+            } catch {
+                // 跨卷 / 权限问题退化成复制，只有失败时才付这份拷贝代价
+                if (try? fm.copyItem(at: child, to: target)) != nil {
+                    try? fm.removeItem(at: child)
+                    moved += 1
+                } else {
+                    LogStore.shared.warn("容器迁移失败：\(child.lastPathComponent)（保留在旧位置）")
+                }
+            }
+        }
+
+        // 只剩空壳才删旧目录；还有内容说明没搬完，留着下次再试
+        if let left = try? fm.contentsOfDirectory(atPath: legacyContainer.path), left.isEmpty {
+            try? fm.removeItem(at: legacyContainer)
+        }
+        if moved > 0 {
+            LogStore.shared.info("容器已迁到 Documents/Apps（\(moved) 个应用）")
+        }
     }
 
     static func sizeOfDirectory(_ url: URL) -> Int64 {

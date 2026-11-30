@@ -29,6 +29,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// 签名摘要（identifier / teamID / cdhash / 页数 / 是否 ad-hoc），用于日志与界面展示。
 + (NSDictionary<NSString *, id> *)summaryOfExecutable:(NSString *)execPath;
 
+/// 解析签名里的 entitlements（CSSLOT_ENTITLEMENTS）。
+///
+/// 容器能不能跑，除了「证书是不是同一张」，还取决于宿主有没有 `get-task-allow`：
+/// JITLess 的断点钩子要靠它才允许对自身线程下硬件断点。缺了它，
+/// 表现就是 dlopen 阶段直接被系统掐死，且一句日志都不留。
++ (nullable NSDictionary<NSString *, id> *)entitlementsOfExecutable:(NSString *)execPath;
+
+/// 该可执行文件的签名里 `get-task-allow` 是否为真。
++ (BOOL)executableAllowsDebugger:(NSString *)execPath;
+
 /// 该可执行文件的 CMS 签名链里是否包含这张证书（按 DER 字节比对）。
 ///
 /// 这是判断「导入的 p12 是不是签我自己的那张」的唯一准确办法：
