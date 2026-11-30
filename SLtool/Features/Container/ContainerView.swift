@@ -605,7 +605,11 @@ struct ContainerView: View {
             }
             .task {
                 if diagnosticURL == nil {
-                    diagnosticURL = LaunchDiagnostics.write(error: error ?? "", app: lastFailureApp)
+                    // 诊断要读 AppModel.shared.account（MainActor 隔离），显式切一次，
+                    // 免得 .task 的闭包在别的执行器上被判成跨 actor 访问。
+                    diagnosticURL = await MainActor.run {
+                        LaunchDiagnostics.write(error: error ?? "", app: lastFailureApp)
+                    }
                 }
             }
         }

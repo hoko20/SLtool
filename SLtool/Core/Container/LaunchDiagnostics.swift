@@ -9,6 +9,10 @@ import UIKit
 ///   2. guest 进程自己写的阶段日记（最后停在哪一步）；
 ///   3. 宿主的日志。
 /// 把这三处拼成一份可直接分享的 txt，排查就不用再靠猜。
+///
+/// 整个工具跑在主线程：它要读 AppModel.shared.account（MainActor 隔离），
+/// 调用点也都在界面的 .task 里，没必要为这点文本抠并发。
+@MainActor
 enum LaunchDiagnostics {
 
     static func text(error: String, app: ContainerApp?) -> String {
