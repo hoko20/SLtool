@@ -550,6 +550,21 @@ private struct AppCard: View {
         return SLTheme.success
     }
 
+    /// 淡红色：剩余 2 天及以内提示用
+    private var urgentColor: Color {
+        Color(red: 0.91, green: 0.44, blue: 0.42)
+    }
+
+    private static let expiryFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private static func expiryDateText(_ date: Date) -> String {
+        expiryFormatter.string(from: date)
+    }
+
     private var progress: CGFloat {
         min(1, max(0.02, CGFloat(app.daysLeft) / 7))
     }
@@ -578,6 +593,16 @@ private struct AppCard: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                    // 签名到期时间：剩余 2 天及以内用淡红色提示
+                    HStack(spacing: 4) {
+                        Image(systemName: app.daysLeft <= 2 ? "exclamationmark.circle.fill" : "calendar")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("到期 \(Self.expiryDateText(app.expiresAt))")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        Text("· 剩 \(app.daysLeft) 天")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(app.daysLeft <= 2 ? urgentColor : Color.secondary.opacity(0.75))
                 }
 
                 Spacer(minLength: 4)

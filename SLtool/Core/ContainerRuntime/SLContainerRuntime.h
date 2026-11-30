@@ -37,6 +37,10 @@ NS_ASSUME_NONNULL_BEGIN
                  bundleID:(NSString *)bundleID
                     error:(NSError *_Nullable *_Nullable)error;
 
+/// guest 主可执行文件的代码签名是否仍然有效。
+/// dylibify 会改写 Mach-O 头部，必须用同一张证书重新签名后才能 dlopen。
++ (BOOL)isGuestSignatureValid:(NSString *)bundlePath;
+
 /// 上一次 guest 启动是否失败。宿主冷启动后据此自动跳回 APP 页展示错误。
 + (BOOL)guestLaunchDidFail;
 

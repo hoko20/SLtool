@@ -39,19 +39,28 @@ static void SLGuestStartupHook(void) {
     // LiveContainerMain 只有在 guest 正常退出时才会返回（guest 运行时进程被它接管）。
     // 返回非 0 或留下 error 都算失败，必须打上标记，让宿主 UI 起来后能跳回 APP 页并展示原因。
     // 关键：这里不能像以前那样静默清掉 error，否则用户只会看到"闪一下回到我的应用页"。
-    NSString *guestError = [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+    //
+    // 注意读 lcUserDefaults 而不是 NSUserDefaults.standardUserDefaults：
+    // invokeAppMain 里的 NUDGuestHooksInit() 会把标准 defaults 换成 guest 的域，
+    // 之后再读 standard 就拿不到 LC 刚写进去的错误了（之前一直只显示"退出码 1"就是这个原因）。
+    NSString *guestError = [lcUserDefaults stringForKey:@"error"];
+    if (guestError.length == 0) {
+        guestError = [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+    }
     if (result != 0 || guestError.length > 0) {
         if (guestError.length == 0) {
-            guestError = [NSString stringWithFormat:@"容器应用启动失败（退出码 %d）", result];
-            [NSUserDefaults.standardUserDefaults setObject:guestError forKey:@"error"];
+            guestError = [NSString stringWithFormat:@"容器应用启动失败（退出码 %d，无详细错误）", result];
         }
+        [lcUserDefaults setObject:guestError forKey:@"error"];
+        [NSUserDefaults.standardUserDefaults setObject:guestError forKey:@"error"];
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
     }
     // guest 态全局变量复位，否则后加载的 hook constructor 会误以为仍在 guest 里而激活，
     // 污染宿主 SwiftUI。
     lcGuestAppId = nil;
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selected"];
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selectedContainer"];
+    [lcUserDefaults removeObjectForKey:@"selected"];
+    [lcUserDefaults removeObjectForKey:@"selectedContainer"];
+    [lcUserDefaults synchronize];
 }
 
 @implementation SLContainerRuntime
@@ -121,32 +130,52 @@ static void SLGuestStartupHook(void) {
                                     error:(NSError **)error {
     if (![self validateGuestAtPath:bundlePath error:error]) return nil;
 
-    // LiveContainer 不是 exec 新进程，而是把 guest 主程序当 dylib  dlopen 进来，
-    // 再跳到它的 main()。dyld 从 iOS 16 起拒绝 dlopen MH_EXECUTE，
-    // 所以首次准备时必须做 LC 标准的 dylibify：filetype→MH_DYLIB、修正 __PAGEZERO、
-    // 插入 LC_ID_DYLIB / TweakLoader。缺这一步就会报 "cannot dlopen a main executable"。
-    // 该操作幂等：已转换过的包 filetype 已是 MH_DYLIB，直接跳过。
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *appInfoPath = [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"];
+    NSMutableDictionary *appInfo = [[NSDictionary dictionaryWithContentsOfFile:appInfoPath] mutableCopy];
+    if (!appInfo) appInfo = [NSMutableDictionary dictionary];
+
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
                           [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
     NSString *executable = info[@"CFBundleExecutable"];
     NSString *execPath = [bundlePath stringByAppendingPathComponent:executable];
-    __block int patchFlags = 0;
-    NSString *patchError = LCParseMachO(execPath.fileSystemRepresentation, false,
-        ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
-            if (header->magic == MH_MAGIC_64 && header->filetype == MH_DYLIB) return;
-            // doInject=NO：只做 dylibify，不写 LC_LOAD_DYLIB/TweakLoader。
-            // SLtool 容器布局与 LC 原生 ~/Documents/Applications 不同，
-            // @loader_path/../../Tweaks 会落到不存在的目录，注入反而让 dlopen 失败。
-            patchFlags = LCPatchExecSlice(path, header, false);
-        });
-    if (patchError) {
-        if (error) *error = SLError(8, [@"容器应用 Mach-O 转换失败: " stringByAppendingString:patchError]);
-        return nil;
-    }
-    // A12+ 设备上 arm64e slice 缺 CPU_SUBTYPE_LIB64 会让 dyld 拒绝加载
-    LCPatchAppBundleFixupARM64eSlice([NSURL fileURLWithPath:bundlePath isDirectory:YES]);
 
-    NSFileManager *fm = [NSFileManager defaultManager];
+    // LiveContainer 不是 exec 新进程，而是把 guest 主程序当 dylib dlopen 进来，再跳到 main()。
+    // dyld 拒绝 dlopen MH_EXECUTE，所以必须做 LC 标准的 dylibify（filetype→MH_DYLIB、
+    // 修正 __PAGEZERO、插入 LC_ID_DYLIB）。这一步只能做一次：
+    // 每次重做都会改动 Mach-O 头部字节，让已经签好的代码签名失效。
+    __block int patchFlags = (int)[appInfo[@"patchFlags"] integerValue];
+    BOOL alreadyPatched = [appInfo[@"LCPatchRevision"] intValue] >= 7;
+    if (!alreadyPatched) {
+        // LC 的做法：copy-delete-move。直接原地改一个已签名的二进制，
+        // 内核可能因为我们动了正在映射的页而以 CODESIGNING 原因 SIGKILL。
+        NSString *backup = [execPath stringByAppendingString:@".slpatchbak"];
+        [fm removeItemAtPath:backup error:nil];
+        NSError *copyError = nil;
+        if ([fm copyItemAtPath:execPath toPath:backup error:&copyError]) {
+            [fm removeItemAtPath:execPath error:nil];
+            [fm moveItemAtPath:backup toPath:execPath error:nil];
+        }
+
+        NSString *patchError = LCParseMachO(execPath.fileSystemRepresentation, false,
+            ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+                if (header->cputype != CPU_TYPE_ARM64) return;
+                if (header->magic == MH_MAGIC_64 && header->filetype == MH_DYLIB) return;
+                // doInject=NO：只做 dylibify，不写 LC_LOAD_DYLIB/TweakLoader。
+                // SLtool 容器布局与 LC 原生 ~/Documents/Applications 不同，
+                // @loader_path/../../Tweaks 会落到不存在的目录，注入反而让 dlopen 失败。
+                patchFlags = LCPatchExecSlice(path, header, false);
+            });
+        if (patchError) {
+            if (error) *error = SLError(8, [@"容器应用 Mach-O 转换失败: " stringByAppendingString:patchError]);
+            return nil;
+        }
+        // A12+ 设备上 arm64e slice 缺 CPU_SUBTYPE_LIB64 会让 dyld 拒绝加载
+        LCPatchAppBundleFixupARM64eSlice([NSURL fileURLWithPath:bundlePath isDirectory:YES]);
+        appInfo[@"LCPatchRevision"] = @7;
+        appInfo[@"patchFlags"] = @(patchFlags);
+    }
+
     NSString *home = NSHomeDirectory();
     NSString *documents = [home stringByAppendingPathComponent:@"Documents"];
     NSString *applications = [documents stringByAppendingPathComponent:@"Applications"];
@@ -166,9 +195,12 @@ static void SLGuestStartupHook(void) {
     }
     if (![fm createSymbolicLinkAtPath:guestDir withDestinationPath:bundlePath error:error]) return nil;
 
-    NSString *uuid = [NSUUID UUID].UUIDString;
-    NSMutableDictionary *appInfo = [NSMutableDictionary dictionary];
-    appInfo[@"LCDataUUID"] = uuid;
+    // 复用已有的数据容器 UUID：每次启动都换 UUID 会让 guest 的 Documents/Preferences 全部丢失
+    NSString *uuid = appInfo[@"LCDataUUID"];
+    if (uuid.length == 0) {
+        uuid = [NSUUID UUID].UUIDString;
+        appInfo[@"LCDataUUID"] = uuid;
+    }
     appInfo[@"LCOrignalBundleIdentifier"] = bundleID;
     appInfo[@"doUseLCBundleId"] = @NO;
     appInfo[@"is32bit"] = @NO;
@@ -178,7 +210,6 @@ static void SLGuestStartupHook(void) {
     appInfo[@"dontLoadTweakLoader"] = @YES;
     // iOS 27+ 的 linkedit 校验需要这个标志位，由 LCPatchExecSlice 探测得出
     appInfo[@"segCountMismatch"] = @((patchFlags & PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH) != 0);
-    NSString *appInfoPath = [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"];
     if (![appInfo writeToFile:appInfoPath atomically:YES]) {
         if (error) *error = SLError(6, @"无法写入容器元数据 LCAppInfo.plist");
         return nil;
@@ -187,6 +218,15 @@ static void SLGuestStartupHook(void) {
     NSString *dataDir = [dataRoot stringByAppendingPathComponent:uuid];
     if (![fm createDirectoryAtPath:dataDir withIntermediateDirectories:YES attributes:nil error:error]) return nil;
     return uuid;
+}
+
++ (BOOL)isGuestSignatureValid:(NSString *)bundlePath {
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                          [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *executable = info[@"CFBundleExecutable"];
+    if (executable.length == 0) return NO;
+    NSString *execPath = [bundlePath stringByAppendingPathComponent:executable];
+    return checkCodeSignature(execPath.fileSystemRepresentation);
 }
 
 + (BOOL)launchGuestAtPath:(NSString *)bundlePath
@@ -212,6 +252,8 @@ static void SLGuestStartupHook(void) {
     // LiveContainerMain 会在新进程里读这两个键决定接管哪个 guest
     [NSUserDefaults.standardUserDefaults setObject:bundleID forKey:@"selected"];
     [NSUserDefaults.standardUserDefaults setObject:uuid forKey:@"selectedContainer"];
+    // 紧接着就会 SIGKILL 重启，异步落盘可能丢；显式 synchronize 保证新进程能读到标记
+    [NSUserDefaults.standardUserDefaults synchronize];
 
     // 让 launchToGuestAppWithClassicMode 能拿到宿主 bundle id
     lcUserDefaults = NSUserDefaults.standardUserDefaults;

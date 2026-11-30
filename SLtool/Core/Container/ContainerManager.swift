@@ -127,6 +127,15 @@ final class ContainerManager: ObservableObject {
         LogStore.shared.info("容器移除：\(app.name)")
     }
 
+    /// 清空容器（缓存管理页「容器应用副本」使用）
+    func removeAll() {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        apps.removeAll()
+        save()
+        LogStore.shared.info("容器副本已全部清理")
+    }
+
     func appBundleURL(for app: ContainerApp) -> URL? {
         let dir = root.appendingPathComponent(app.folder, isDirectory: true)
         let contents = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
@@ -134,18 +143,37 @@ final class ContainerManager: ObservableObject {
     }
 
     /// 把容器里的应用交给 LiveContainer 运行时启动。
-    /// 证书密码来自 SLtool 自己的证书（JITLess 模式在 iOS 26+ 是硬性要求）。
+    /// 顺序与 LiveContainer 完全一致：dylibify → 用证书重签 → dlopen 进 guest。
+    /// 少了重签这一步 dyld 会拒绝加载（签名已被 patch 改坏）。
     /// 成功时进程会被重启并直接进 guest，因此本方法正常返回即是失败。
-    func launch(_ app: ContainerApp) throws {
+    func launch(_ app: ContainerApp) async throws {
         guard let bundle = appBundleURL(for: app) else {
             throw SLToolError.message("找不到 \(app.name) 的应用包，请重新导入")
         }
-        guard let password = CertificateService.shared.stored()?.password else {
+        guard let record = CertificateService.shared.stored(), !record.isExpired else {
             throw SLToolError.message("还没有可用的签名证书，请先在「账号」里登录并刷新证书")
         }
+        guard let account = AppModel.shared.account else {
+            throw SLToolError.notSignedIn
+        }
 
-        // 带 NSError** 的 ObjC 方法在 Swift 里导入为 throws
-        try SLContainerRuntime.setCertificatePassword(password)
+        // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
+        try SLContainerRuntime.setCertificatePassword(record.password)
+
+        // 2. 目录契约 + dylibify（幂等，已转换过就不再动 Mach-O）
+        _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
+
+        // 3. 重签：patch 改坏了原签名，必须用宿主同一张证书重新签
+        let hostProfile = AppModel.shared.installed.first(where: { $0.isCurrentApp })?.profileData
+        try await ContainerSigner.ensureSigned(bundleURL: bundle,
+                                               account: account,
+                                               fallbackProfile: hostProfile)
+
+        guard SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
+            throw SLToolError.message("容器应用重签后签名仍无效，请删除后重新导入该 IPA")
+        }
+
+        // 4. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
         try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
         LogStore.shared.info("容器启动：\(app.name)")
     }

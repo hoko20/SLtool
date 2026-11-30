@@ -38,6 +38,8 @@ final class AppModel: ObservableObject {
     /// 容器运行所需证书是否就绪。登录本身不建证书，需要在登录后补齐。
     @Published var certificateReady = false
     @Published var loadingQuota = false
+    /// 本地缓存占用（后台统计后缓存，避免每帧遍历目录）
+    @Published private(set) var cacheBytes: Int64 = 0
 
     private var cancellables = Set<AnyCancellable>()
     /// 由「用 SLtool 打开」传进来的 IPA
@@ -198,6 +200,7 @@ final class AppModel: ObservableObject {
 
         // 证书可能已缓存但 JITLess 密码未同步（例如升级/重装后），冷启动时补齐一次
         syncContainerCertificateIfAvailable()
+        refreshCacheSize()
     }
 
     /// 已有证书缓存时，把 p12 密码同步给容器运行时（JITLess 必需）。
@@ -943,6 +946,7 @@ final class AppModel: ObservableObject {
             return lhs.installedAt > rhs.installedAt
         }
         persist()
+        refreshCacheSize()
     }
 
     // MARK: - 维护
@@ -953,25 +957,41 @@ final class AppModel: ObservableObject {
         try? FileManager.default.removeItem(at: AppPaths.work)
         try? FileManager.default.removeItem(at: AppPaths.staging)
         _ = AppPaths.prepare()
+        refreshCacheSize()
         banner = "缓存已清理，安装记录已保留"
     }
 
     var cacheSizeText: String {
-        let bytes = AppPaths.sizeOfDirectory(AppPaths.ipaCache) + AppPaths.sizeOfDirectory(AppPaths.staging)
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
+    }
+
+    /// 后台统计缓存体积：IPA 缓存、解包暂存、临时目录，以及容器里已解包的应用。
+    /// 之前只统计 IPA 缓存 + 暂存，纯本体运行时这两个目录都是空的，
+    /// 于是「本地缓存」永远显示 0 KB。
+    func refreshCacheSize() {
+        Task.detached(priority: .utility) {
+            let urls = [AppPaths.ipaCache,
+                        AppPaths.staging,
+                        AppPaths.work,
+                        AppPaths.container,
+                        AppPaths.caches]
+            let bytes = urls.reduce(Int64(0)) { $0 + AppPaths.sizeOfDirectory($1) }
+            await MainActor.run { self.cacheBytes = bytes }
+        }
     }
 
     // MARK: - 缓存明细（供「缓存管理」页逐项清理）
 
     /// 可清理项。凭据类清理后需要重新登录/配对，页面会标注影响。
     enum CacheItem: String, CaseIterable, Identifiable {
-        case ipa, staging, work, logs, anisette, anisetteServers, certificate, pairing
+        case ipa, container, staging, work, logs, anisette, anisetteServers, certificate, pairing
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .ipa: return "IPA 缓存"
+            case .container: return "容器应用副本"
             case .staging: return "解包暂存"
             case .work: return "临时工作目录"
             case .logs: return "运行日志"
@@ -985,6 +1005,7 @@ final class AppModel: ObservableObject {
         var detail: String {
             switch self {
             case .ipa: return "重签用的 IPA 副本；清理后刷新需重新选择 IPA 文件"
+            case .container: return "容器里已解包的应用副本；清理后需要重新导入（不影响桌面已装应用）"
             case .staging: return "解包与重签的中间目录，可安全清理"
             case .work: return "解包、压缩过程的临时文件，可安全清理"
             case .logs: return "本地排障日志，清理不影响功能"
@@ -998,6 +1019,7 @@ final class AppModel: ObservableObject {
         var icon: String {
             switch self {
             case .ipa: return "doc.zipper"
+            case .container: return "shippingbox"
             case .staging: return "square.stack.3d.up"
             case .work: return "folder"
             case .logs: return "text.alignleft"
@@ -1011,7 +1033,7 @@ final class AppModel: ObservableObject {
         /// 是否需要二次确认（凭据类）
         var needsConfirm: Bool {
             switch self {
-            case .anisette, .certificate, .pairing: return true
+            case .anisette, .certificate, .pairing, .container: return true
             default: return false
             }
         }
@@ -1025,6 +1047,7 @@ final class AppModel: ObservableObject {
         }
         switch item {
         case .ipa: return AppPaths.sizeOfDirectory(AppPaths.ipaCache)
+        case .container: return AppPaths.sizeOfDirectory(AppPaths.container)
         case .staging: return AppPaths.sizeOfDirectory(AppPaths.staging)
         case .work: return AppPaths.sizeOfDirectory(AppPaths.work)
         case .logs: return fileSize(AppPaths.support.appendingPathComponent("log.json"))
@@ -1040,6 +1063,7 @@ final class AppModel: ObservableObject {
     func cleanCache(_ item: CacheItem) -> String {
         switch item {
         case .ipa: try? FileManager.default.removeItem(at: AppPaths.ipaCache)
+        case .container: ContainerManager.shared.removeAll()
         case .staging: try? FileManager.default.removeItem(at: AppPaths.staging)
         case .work: try? FileManager.default.removeItem(at: AppPaths.work)
         case .logs: LogStore.shared.clear()
@@ -1054,6 +1078,7 @@ final class AppModel: ObservableObject {
             pairing = nil
         }
         _ = AppPaths.prepare()
+        refreshCacheSize()
         let message = "\(item.title) 已清理"
         banner = message
         LogStore.shared.info(message)

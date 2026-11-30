@@ -23,6 +23,11 @@ enum AppPaths {
         FileManager.default.temporaryDirectory.appendingPathComponent(rootName, isDirectory: true)
     }
 
+    /// 系统缓存目录（网络/图片等）
+    static var caches: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+
     /// 交给 minimuxer 的 docs 路径（DDI 镜像会下载到这里）
     static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

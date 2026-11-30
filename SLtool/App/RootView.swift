@@ -45,6 +45,13 @@ struct RootView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                    // 用 task(id:) 而不是 onChange：banner 可能在视图出现之前就被赋值
+                    // （例如冷启动 load() 里的「已续签」提示），onChange 收不到那次变化，
+                    // 提示就会一直挂在顶部不消失。
+                    .task(id: banner) {
+                        try? await Task.sleep(nanoseconds: 2_600_000_000)
+                        withAnimation(.easeInOut(duration: 0.2)) { model.banner = nil }
+                    }
             }
         }
         .onAppear {
@@ -57,13 +64,6 @@ struct RootView: View {
         .onOpenURL { url in
             guard url.isFileURL else { return }
             model.pendingImportURL = url
-        }
-        .onChange(of: model.banner) { _, value in
-            guard value != nil else { return }
-            Task {
-                try? await Task.sleep(nanoseconds: 2_600_000_000)
-                withAnimation { model.banner = nil }
-            }
         }
         .animation(.easeInOut(duration: 0.2), value: model.banner)
     }

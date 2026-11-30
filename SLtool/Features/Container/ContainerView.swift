@@ -199,7 +199,8 @@ struct ContainerView: View {
         launching = app.bundleIdentifier
         defer { launching = nil }
         do {
-            try manager.launch(app)
+            // 首次运行需要 dylibify + 用证书重签，可能要几秒
+            try await manager.launch(app)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -210,6 +211,7 @@ struct ContainerView: View {
         do {
             let record = try await manager.importApp(from: url)
             error = nil
+            model.refreshCacheSize()
             LogStore.shared.info("容器已导入 \(record.name)")
         } catch {
             self.error = error.localizedDescription
