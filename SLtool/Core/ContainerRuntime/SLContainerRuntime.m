@@ -5,6 +5,7 @@
 #import "LCMachOUtils.h"
 #import "utils.h"
 #include <crt_externs.h>
+#include <fcntl.h>
 #include <mach-o/loader.h>
 #include <sys/stat.h>
 #include <signal.h>
