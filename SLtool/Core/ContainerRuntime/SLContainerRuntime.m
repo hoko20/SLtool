@@ -655,6 +655,8 @@ static void SLGuestStartupHook(void) {
         [lcUserDefaults removeObjectForKey:key];
     }
     [lcUserDefaults synchronize];
+    // 用户主动清掉错误 = 重新开始：加载策略也拨回 0，否则会一直卡在最后一条
+    slGuestJournalResetLoadMode();
 }
 
 @end

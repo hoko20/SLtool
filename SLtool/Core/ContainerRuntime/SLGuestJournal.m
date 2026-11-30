@@ -9,7 +9,8 @@
 #include <execinfo.h>
 #include <sys/stat.h>
 
-static const int SLMaxConsecutiveFailures = 2;
+// 三条加载策略各给一次机会（0 -> 1 -> 2），都失败才拦住，避免无限闪退
+static const int SLMaxConsecutiveFailures = 4;
 
 static int gJournalFD = -1;
 static char gStage[64] = "init";
@@ -146,6 +147,25 @@ static void slWriteFailures(NSInteger value) {
                                                            error:nil];
 }
 
+/// 加载策略编号（0/1/2），只增不减：某条路一直崩，下次就换下一条。
+/// 一旦某条路真的把 guest 跑起来了（日记里有 alive），就停在那条，不再往前换。
+static NSString *const slLoadModeKey = @"slGuestLoadMode";
+
+static int slReadLoadMode(void) {
+    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:slLoadModeKey];
+    if (value < 0) value = 0;
+    if (value > 2) value = 2;
+    return (int)value;
+}
+
+static void slBumpLoadMode(void) {
+    int value = slReadLoadMode();
+    if (value >= 2) return;
+    value += 1;
+    [NSUserDefaults.standardUserDefaults setInteger:value forKey:slLoadModeKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+
 static NSString *slDescribeSignal(NSInteger sig) {
     switch (sig) {
         case SIGSEGV: return @"SIGSEGV（内存访问违规）";
@@ -274,6 +294,9 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
         if (previous.length > 0) {
             failures = (ended || stayedAlive) ? 0 : failures + 1;
             slWriteFailures(failures);
+            // 上次没跑起来（含"进了 main 立刻死"）：换下一条加载策略再试。
+            // 真的跑起来过（alive）就不动，保持当前这条路。
+            if (!ended && !stayedAlive) slBumpLoadMode();
         }
 
         gBlocked = failures >= SLMaxConsecutiveFailures;
@@ -308,6 +331,15 @@ BOOL slGuestJournalPreviousRunFailed(void) {
 
 NSString *_Nullable slGuestJournalPreviousFailureReport(void) {
     return gPrevReport;
+}
+
+int slGuestJournalLoadMode(void) {
+    return slReadLoadMode();
+}
+
+void slGuestJournalResetLoadMode(void) {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:slLoadModeKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
 }
 
 BOOL slGuestJournalShouldBlockLaunch(void) {

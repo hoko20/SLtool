@@ -19,6 +19,12 @@ NSString *_Nullable slGuestJournalPreviousFailureReport(void);
 /// 连续失败次数已经达到上限，本次不要再进入 guest（否则就是无限闪退循环）。
 BOOL slGuestJournalShouldBlockLaunch(void);
 
+/// 本次该用哪条加载策略（0/1/2）。连续失败会自动换下一条，跑通过一次就停在那条。
+int slGuestJournalLoadMode(void);
+
+/// 用户主动「重新尝试」时把策略拨回 0。
+void slGuestJournalResetLoadMode(void);
+
 /// 标记当前阶段（在 LCBootstrap 里逐段调用）
 void slGuestJournalMarkStage(const char *stage);
 

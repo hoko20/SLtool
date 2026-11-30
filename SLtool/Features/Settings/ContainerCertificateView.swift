@@ -1,11 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 容器签名证书：把「安装 SLtool 时用的那张 p12」导进来。
+/// 容器签名证书：让容器里的应用和 SLtool 本体用**同一张证书**签名。
 ///
-/// 这是目前唯一能和 LiveContainer 对齐的路径：
-///   宿主（SLtool 本体）用证书 A 签名 → guest 也用证书 A 签 → 内核认为同一身份 → dlopen 放行。
-/// 用 SLtool 自己申请的证书 B 签 guest，身份不一致，内核会在 dlopen 里直接 kill 进程。
+/// 内核在 dlopen 时比的是镜像 CMS 里那张叶子证书本身（团队 ID 相同、换一把 key 一样被拒）。
+/// 所以两条路：
+///   1. 用自建证书把 SLtool 本体重签 + 覆盖安装 —— 装完宿主与 guest 天然同身份，不依赖任何安装器；
+///   2. 手动导入一张 .p12（本地文件），前提是它正好是签 SLtool 本体的那张。
 struct ContainerCertificateView: View {
     @EnvironmentObject private var model: AppModel
     @State private var imported: ImportedCertificate?
@@ -21,10 +22,6 @@ struct ContainerCertificateView: View {
     @State private var pendingMismatch: ImportedCertificate?
     @State private var error: String?
     @State private var toast: String?
-    /// 本机可用的安装器（SideStore / AltStore），决定要不要显示「一键导入」
-    @State private var installer: StoreCertificateImport.Installer?
-    /// 已经把用户送去安装器，等他点「导出」后回传
-    @State private var waitingInstaller: StoreCertificateImport.Installer?
     /// 正在用自建证书重签并覆盖安装 SLtool 本体
     @State private var resigningSelf = false
     @State private var selfResignMessage: String?
@@ -33,9 +30,8 @@ struct ContainerCertificateView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 statusCard
+                selfResignCard
                 importedCard
-                // 已经对齐时不必再引导重装，避免用户白白重装一次
-                if !activeMatched { selfResignCard }
                 explainCard
             }
             .padding(18)
@@ -60,23 +56,7 @@ struct ContainerCertificateView: View {
         .onAppear {
             imported = ImportedCertificateStore.load()
             hostTeam = HostIdentity.teamID
-            installer = StoreCertificateImport.preferredInstaller
             refreshActiveIdentity()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: StoreCertificateImport.didImportNotification)) { _ in
-            // 安装器把证书交回来了（RootView 已经解析并落盘），这里只刷新界面
-            waitingInstaller = nil
-            imported = ImportedCertificateStore.load()
-            hostTeam = HostIdentity.teamID
-            error = nil
-            refreshActiveIdentity()
-            withAnimation { toast = "证书已导入" }
-        }
-        .task(id: waitingInstaller) {
-            // 用户可能在安装器里点了取消：20 秒后收回「等待中」提示，允许重试
-            guard waitingInstaller != nil else { return }
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            if waitingInstaller != nil { waitingInstaller = nil }
         }
     }
 
@@ -105,8 +85,8 @@ struct ContainerCertificateView: View {
                 }
 
                 Text(activeMatched
-                     ? "容器应用与宿主处于同一签名身份，内核不会再在 dlopen 阶段终止进程。"
-                     : "内核比的是签名里那张证书本身，团队 ID 相同也不算一致。没对齐时点「运行」会被系统直接终止——点下面的「从 \(installer?.name ?? "SideStore") 导入当前证书」，把安装 SLtool 时用的那张取过来即可。")
+                     ? "容器应用与宿主处于同一签名身份。若运行仍然闪退，说明问题不在证书，去看 APP 页那张失败报告。"
+                     : "内核只认「签宿主的那一张」。点下面的「用自建证书重签并重装 SLtool」，装完重启，宿主就会换成 SLtool 自己的证书，容器应用随之同身份，不需要任何安装器。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -144,12 +124,101 @@ struct ContainerCertificateView: View {
         }
     }
 
-    // MARK: - 已导入证书
+    // MARK: - 自建证书（主路径）
+
+    private var selfResignCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                SLSectionTitle(text: "自建证书")
+
+                if let record = CertificateService.shared.stored() {
+                    VStack(alignment: .leading, spacing: 6) {
+                        infoRow("团队", record.teamID)
+                        infoRow("序列号", String(record.serial.prefix(16)))
+                        infoRow("有效期至", Self.dateText(record.expiresAt))
+                    }
+                } else {
+                    Text("还没有自建证书。登录 Apple ID 后会通过开发者后台自动签发一张。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("「刷新证书」只是领一张新证书，改不了已经装在设备上的这个 App 的签名。要让宿主换成 SLtool 自己的证书，必须重签后覆盖安装一次。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    Task { await resignSelf() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if resigningSelf {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(resigningSelf ? "正在重签并安装…" : "用自建证书重签并重装 SLtool")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(SLTheme.accent.opacity(resigningSelf ? 0.55 : 1),
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(resigningSelf)
+
+                if !model.signedIn {
+                    Text("需要先登录 Apple ID（重签要新建描述文件）。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SLTheme.warning)
+                }
+
+                if let selfResignMessage {
+                    Text(selfResignMessage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SLTheme.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("重装是同 bundle id 的覆盖安装，容器里已导入的应用不会丢；证书到期后同样再点一次。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func resignSelf() async {
+        selfResignMessage = nil
+        error = nil
+        resigningSelf = true
+        defer { resigningSelf = false }
+        do {
+            try await model.refreshSelf()
+            selfResignMessage = "已重签并覆盖安装。完全退出后重新打开 SLtool，新签名才会生效；之后再运行容器应用。"
+            ContainerSigner.invalidateHostIdentityMatch()
+            ContainerSigner.invalidateAll()
+        } catch {
+            self.error = "重签失败：\(error.localizedDescription)"
+        }
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    // MARK: - 手动导入 .p12
 
     private var importedCard: some View {
         SLCard {
             VStack(alignment: .leading, spacing: 12) {
-                SLSectionTitle(text: "导入证书")
+                SLSectionTitle(text: "手动导入 .p12")
 
                 if let imported {
                     VStack(alignment: .leading, spacing: 6) {
@@ -159,42 +228,8 @@ struct ContainerCertificateView: View {
                         infoRow("有效期至", imported.expiryText)
                     }
                 } else {
-                    Text("还没有导入。安装器里就有这张证书，直接取过来即可。")
+                    Text("如果你手里有「签 SLtool 本体那张证书」的 .p12，也可以直接导进来。")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                // 首选路径：让安装器把当前证书交回来（和 LiveContainer 的
-                // 「Import Certificate from SideStore」完全同一套机制）
-                if let installer = installer {
-                    Button {
-                        waitingInstaller = StoreCertificateImport.request(from: installer) ? installer : nil
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(imported == nil
-                                 ? "从 \(installer.name) 导入当前证书"
-                                 : "从 \(installer.name) 重新导入")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-
-                    if let waitingInstaller {
-                        Text("已切到 \(waitingInstaller.name)。在它的弹窗里点「导出」，证书会自动带回 SLtool。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(SLTheme.accent)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Text("这台设备上没有检测到 SideStore / AltStore，只能手动选择 .p12 文件。")
-                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -202,7 +237,7 @@ struct ContainerCertificateView: View {
                 Button {
                     showPicker = true
                 } label: {
-                    Text(imported == nil ? "改为选择 .p12 文件" : "选择 .p12 文件替换")
+                    Text(imported == nil ? "选择 .p12 文件" : "更换 .p12")
                         .font(.system(size: 12.5, weight: .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -211,7 +246,7 @@ struct ContainerCertificateView: View {
                 }
                 .buttonStyle(.plain)
 
-                if let imported {
+                if imported != nil {
                     Button {
                         confirmRemove = true
                     } label: {
@@ -235,91 +270,14 @@ struct ContainerCertificateView: View {
         }
     }
 
-    private var selfResignCard: some View {
-        SLCard {
-            VStack(alignment: .leading, spacing: 12) {
-                SLSectionTitle(text: "另一种做法：改用 SLtool 自建证书")
-
-                Text("「刷新证书」只是让 SLtool 自己去开发者后台领一张新证书，**它不会改动已经装在设备上的这个 App** —— SLtool 本体的签名仍然是安装器当初签的那一张。所以光刷新，宿主和 guest 还是对不上。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text("要让两边一致，只有一条路：把 SLtool 本体用自建证书重签、覆盖安装一次。装完重新打开 SLtool，它和容器应用就都是同一张自建证书了，不再需要 SideStore 的证书。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let record = CertificateService.shared.stored() {
-                    infoRow("自建证书团队", record.teamID)
-                }
-
-                Button {
-                    Task { await resignSelf() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if resigningSelf {
-                            ProgressView().controlSize(.small).tint(.white)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        Text(resigningSelf ? "正在重签并安装…" : "用自建证书重签并重装 SLtool")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(SLTheme.accent.opacity(resigningSelf ? 0.5 : 1),
-                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .disabled(resigningSelf)
-
-                if !model.signedIn {
-                    Text("需要先登录 Apple ID（重签要新建描述文件）。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(SLTheme.warning)
-                }
-
-                if let selfResignMessage {
-                    Text(selfResignMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(SLTheme.accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Text("注意：重装之后不要再让 SideStore「刷新」SLtool，否则签名会被换回 SideStore 那张，容器应用又要重新对齐一次。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func resignSelf() async {
-        selfResignMessage = nil
-        error = nil
-        resigningSelf = true
-        defer { resigningSelf = false }
-        do {
-            try await model.refreshSelf()
-            selfResignMessage = "已重签并覆盖安装。请完全退出后重新打开 SLtool，新的签名才会生效；之后再运行容器应用即可。"
-            ContainerSigner.invalidateHostIdentityMatch()
-            ContainerSigner.invalidateAll()
-        } catch {
-            self.error = "重签失败：\(error.localizedDescription)"
-        }
-    }
-
     private var explainCard: some View {
         SLCard {
             VStack(alignment: .leading, spacing: 10) {
-                SLSectionTitle(text: "证书从哪来")
+                SLSectionTitle(text: "为什么这么麻烦")
 
-                bullet("1", "装 SLtool 的那个安装器（SideStore / AltStore）里，一直存着当时签名用的证书。点「从 \(installer?.name ?? "SideStore") 导入当前证书」，它会弹一个导出确认，点「导出」就自动传回来 —— 不用找文件、不用输密码。")
-                bullet("2", "这和 LiveContainer 设置页里的「Import Certificate from SideStore」是同一套机制：它也是让自己的安装器把证书交回来，再用这张证书给容器应用重签。")
-                bullet("3", "内核只认「签宿主的那一张」：团队 ID 相同、换了一把 key 一样会被拒。导错证书时本页会直接标成「身份未对齐」。")
+                bullet("1", "代码签名是写在二进制里的：Mach-O → LC_CODE_SIGNATURE → CMS 里装着签名者证书链。宿主是什么身份，在安装那一刻就定了。")
+                bullet("2", "App 改不了自己：bundle 只读、代码页正在执行，改签名块内核立刻杀进程。所以「刷新证书」换不掉本体签名，只有「重签 + 覆盖安装」才行。")
+                bullet("3", "内核只比一张：镜像 CMS 的叶子证书 == 宿主被信任的那张。团队 ID 相同、key 不同的证书一样会被拒。")
                 bullet("4", "证书和私钥只保存在本机，不会上传到任何地方。")
             }
         }
@@ -420,7 +378,7 @@ struct ContainerCertificateView: View {
             }
         } else if let pendingMismatch {
             SLConfirmDialog(title: "这张证书不是签 SLtool 的那张",
-                            message: "它属于团队 \(pendingMismatch.teamID)，但没有出现在 SLtool 本体的签名里。\n\n内核只认「签宿主的那一张」，用它会继续在启动时被系统终止。如果安装器里换过证书，先用安装器刷新一次 SLtool（重新签名），再回来导入。",
+                            message: "它属于团队 \(pendingMismatch.teamID)，但没有出现在 SLtool 本体的签名里。\n\n内核只认「签宿主的那一张」，用它会继续在启动时被系统终止。",
                             confirmTitle: "仍然使用",
                             confirmRole: .destructive) {
                 apply(pendingMismatch)

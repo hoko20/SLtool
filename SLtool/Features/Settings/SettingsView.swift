@@ -182,7 +182,7 @@ struct SettingsView: View {
                 SLRow(icon: "checkmark.seal.fill",
                       tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
                       title: "容器签名证书",
-                      subtitle: "从 SideStore 一键导入，容器应用才能运行",
+                      subtitle: "用自建证书重签 SLtool，容器应用才能运行",
                       value: ImportedCertificateStore.activeDescription(),
                       showsChevron: true)
             }

@@ -159,7 +159,7 @@ struct ContainerView: View {
             .confirmationDialog("签名身份不一致",
                                 isPresented: $showIdentityGate,
                                 titleVisibility: .visible) {
-                Button("去导入证书") {
+                Button("去处理证书") {
                     identityGateApp = nil
                     showCertificate = true
                 }

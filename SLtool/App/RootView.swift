@@ -62,34 +62,10 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in
-            // 安装器（SideStore / AltStore）把签名证书交回来了：sltool://certificate?cert=...&password=...
-            if StoreCertificateImport.isCallback(url) {
-                receiveCertificate(from: url)
-                return
-            }
             guard url.isFileURL else { return }
             model.pendingImportURL = url
         }
         .animation(.easeInOut(duration: 0.2), value: model.banner)
     }
 
-    /// 安装器回传证书：直接落盘 + 作废旧签名，然后用一条提示告诉用户结果。
-    ///
-    /// 不做二次确认：这一步是用户在安装器里明确点过「导出」的，
-    /// 再弹一次只会让人以为没成功。
-    private func receiveCertificate(from url: URL) {
-        do {
-            let certificate = try StoreCertificateImport.certificate(from: url)
-            StoreCertificateImport.apply(certificate)
-
-            let matched = HostIdentity.matches(certificate)
-            if matched {
-                model.banner = "已导入签名证书（团队 \(certificate.teamID)），身份与宿主一致，现在可以运行容器应用"
-            } else {
-                model.banner = "已导入证书（团队 \(certificate.teamID)），但它不是签 SLtool 本体的那张，运行仍可能被系统终止"
-            }
-        } catch {
-            model.banner = "导入证书失败：\(error.localizedDescription)"
-        }
-    }
 }
