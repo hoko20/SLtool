@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 ///   宿主（SLtool 本体）用证书 A 签名 → guest 也用证书 A 签 → 内核认为同一身份 → dlopen 放行。
 /// 用 SLtool 自己申请的证书 B 签 guest，身份不一致，内核会在 dlopen 里直接 kill 进程。
 struct ContainerCertificateView: View {
+    @EnvironmentObject private var model: AppModel
     @State private var imported: ImportedCertificate?
     @State private var hostTeam: String?
     @State private var activeSource = "未准备"
@@ -24,12 +25,16 @@ struct ContainerCertificateView: View {
     @State private var installer: StoreCertificateImport.Installer?
     /// 已经把用户送去安装器，等他点「导出」后回传
     @State private var waitingInstaller: StoreCertificateImport.Installer?
+    /// 正在用自建证书重签并覆盖安装 SLtool 本体
+    @State private var resigningSelf = false
+    @State private var selfResignMessage: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 statusCard
                 importedCard
+                selfResignCard
                 explainCard
             }
             .padding(18)
@@ -226,6 +231,83 @@ struct ContainerCertificateView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+
+    private var selfResignCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                SLSectionTitle(text: "另一种做法：改用 SLtool 自建证书")
+
+                Text("「刷新证书」只是让 SLtool 自己去开发者后台领一张新证书，**它不会改动已经装在设备上的这个 App** —— SLtool 本体的签名仍然是安装器当初签的那一张。所以光刷新，宿主和 guest 还是对不上。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("要让两边一致，只有一条路：把 SLtool 本体用自建证书重签、覆盖安装一次。装完重新打开 SLtool，它和容器应用就都是同一张自建证书了，不再需要 SideStore 的证书。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let record = CertificateService.shared.stored() {
+                    infoRow("自建证书团队", record.teamID)
+                }
+
+                Button {
+                    Task { await resignSelf() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if resigningSelf {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(resigningSelf ? "正在重签并安装…" : "用自建证书重签并重装 SLtool")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(SLTheme.accent.opacity(resigningSelf ? 0.5 : 1),
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(resigningSelf)
+
+                if !model.signedIn {
+                    Text("需要先登录 Apple ID（重签要新建描述文件）。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SLTheme.warning)
+                }
+
+                if let selfResignMessage {
+                    Text(selfResignMessage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SLTheme.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("注意：重装之后不要再让 SideStore「刷新」SLtool，否则签名会被换回 SideStore 那张，容器应用又要重新对齐一次。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func resignSelf() async {
+        selfResignMessage = nil
+        error = nil
+        resigningSelf = true
+        defer { resigningSelf = false }
+        do {
+            try await model.refreshSelf()
+            selfResignMessage = "已重签并覆盖安装。请完全退出后重新打开 SLtool，新的签名才会生效；之后再运行容器应用即可。"
+            ContainerSigner.invalidateHostIdentityMatch()
+            ContainerSigner.invalidateAll()
+        } catch {
+            self.error = "重签失败：\(error.localizedDescription)"
         }
     }
 

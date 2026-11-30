@@ -79,6 +79,14 @@ enum ContainerSigner {
                 LogStore.shared.info("容器签名身份：\(candidate.source)（与宿主一致） team=\(candidate.teamID)")
                 return candidate
             }
+            // 没有一张和宿主完全一致：至少优先选「和宿主同一个团队」的那张。
+            // 典型场景是用户先导入了 SideStore 的证书、之后又用「续签自身」把宿主换成了
+            // SLtool 自建证书 —— 此时导入的那张已经过期作废，不能继续排在最前面。
+            if let hostTeam = HostIdentity.teamID,
+               let sameTeam = candidates.first(where: { $0.teamID == hostTeam }) {
+                LogStore.shared.warn("没有与宿主完全一致的证书，改用同团队证书：\(sameTeam.source)")
+                return sameTeam
+            }
             LogStore.shared.warn("没有找到与宿主一致的签名证书，本次用 \(candidates[0].source)；内核可能拒绝加载 guest")
         }
 

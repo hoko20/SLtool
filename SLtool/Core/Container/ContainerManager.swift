@@ -251,23 +251,24 @@ final class ContainerManager: ObservableObject {
         guard var message = SLContainerRuntime.guestLaunchError() else { return nil }
         SLContainerRuntime.acknowledgeGuestFailure()
 
-        // 签名身份不是宿主那张时，内核会在 dlopen 阶段直接终止进程，
-        // 最有效的动作是导入安装 SLtool 时用的那张 .p12，所以顺手给出指引。
+        // 签名身份不是宿主那张时，内核会在 dlopen 阶段直接终止进程。
+        // 两条路都能让身份对齐：① 导入安装器那张证书；② 用自建证书把 SLtool 重签一次。
         if let imported = ImportedCertificateStore.load() {
             if !HostIdentity.matches(imported) {
                 message += """
 
 
                 [建议] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张，\
-                内核只认宿主自己那张。请到「设置 → 容器签名证书」换成安装 SLtool 时用的 .p12。
+                内核只认宿主自己那张。到「设置 → 容器签名证书」二选一：从 SideStore 重新导入当前证书，\
+                或者点「用自建证书重签并重装 SLtool」，让宿主自己换成自建证书。
                 """
             }
         } else {
             message += """
 
 
-            [建议] 容器应用需要和宿主保持同一签名身份。到「设置 → 容器签名证书」导入安装 SLtool 时用的 .p12，\
-            再点运行；这一步通常能直接解决「dlopen 阶段被终止」。
+            [建议] 容器应用需要和宿主保持同一签名身份。到「设置 → 容器签名证书」二选一：\
+            ① 从 SideStore 导入当前在用的证书；② 点「用自建证书重签并重装 SLtool」，重启后身份自动一致。
             """
         }
         return message
