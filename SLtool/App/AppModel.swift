@@ -45,6 +45,15 @@ final class AppModel: ObservableObject {
     /// 由「用 SLtool 打开」传进来的 IPA
     @Published var pendingImportURL: URL?
     @Published var sessionCheck: SessionCheck = .unknown
+    /// 上一次成功续期/校验的时间。用于节流：短时间内重复校验同一条令牌，
+    /// 反而更容易被 Apple 判成 1100（这就是"老是提示登录失效"的主要来源之一）。
+    private var lastSessionRefresh = Date.distantPast
+    /// 正在进行的续期任务，多个入口同时触发时只发一次请求
+    private var renewInFlight: Task<AccountState, Error>?
+    /// 令牌剩余多久算「快过期」，提前静默续期（秒）。
+    /// 不用太大：令牌本身就几小时，提前 45 分钟足够覆盖一次会话，
+    /// 又不会让每次操作都触发一次重登。
+    private static let renewLeadTime: TimeInterval = 45 * 60
 
     /// 原始 Bundle ID 被占用，询问用户是否改用团队 ID 标识重新安装
     struct BundleIDConflict: Identifiable {
@@ -345,6 +354,9 @@ final class AppModel: ObservableObject {
         persist()
         sessionCheck = .valid
         syncArchive()
+        // 记住凭据（Keychain，仅本机）：令牌过期时才能静默续期，用户不会再看到「登录已失效」。
+        CredentialVault.save(appleID: account.appleID, password: password)
+        lastSessionRefresh = Date()
         LogStore.shared.info("当前团队：\(team.name)")
 
         // 登录只完成认证，不会自动建证书。容器运行依赖 JITLess 证书密码，
@@ -423,23 +435,16 @@ final class AppModel: ObservableObject {
         LogStore.shared.info("已导入账号授权：\(archive.appleID)，点「校验」确认是否仍有效")
     }
 
-    /// 用云端账号信息校验令牌是否还有效
+    /// 用云端账号信息校验令牌是否还有效。
+    /// 手动点「校验」时走完整续期：令牌过期会先用本机凭据静默重登，再报最终结果。
     func verifySession() async {
-        guard let current = account else {
+        guard account != nil else {
             sessionCheck = .invalid("未登录")
             return
         }
         sessionCheck = .checking
         do {
-            let result = try await AuthService.shared.verify(account: current.account,
-                                                             session: current.session,
-                                                             settings: settings)
-            var updated = current
-            updated.account = result.account
-            updated.session = result.session
-            self.account = updated
-            persist()
-            syncArchive()
+            _ = try await renewedAccount(force: true)
             sessionCheck = .valid
         } catch {
             sessionCheck = .invalid(error.localizedDescription)
@@ -465,6 +470,10 @@ final class AppModel: ObservableObject {
         certificateReady = false
         certificateExpiry = nil
         store.remove("account")
+        CredentialVault.clear()
+        lastSessionRefresh = .distantPast
+        renewInFlight?.cancel()
+        renewInFlight = nil
         CertificateService.shared.clearCache()
         AnisetteService.shared.clearCache()
         PairingService.shared.clear()
@@ -728,26 +737,101 @@ final class AppModel: ObservableObject {
         return formatter.string(from: date)
     }
 
-    /// 用新的 Anisette 续期会话；失败就明确提示重新登录
-    private func renewedAccount() async throws -> AccountState {
+    /// 拿到一份可用的会话：本地令牌还有效就直接用，不做任何网络请求。
+    ///
+    /// 之前这里是「每次安装/刷新/续签前都先去 Apple 校验一次」，一天下来同一个令牌被打十几次，
+    /// Apple 侧直接判 1100 —— 用户看到的就是「老是提示登录失效」。
+    /// 现在的顺序：
+    ///   1. 令牌离过期还早（> 2 小时）→ 直接用，零请求；
+    ///   2. 临近过期/已过期/上次校验失败 → 静默续期（本地有密码就重登，没有才提示）；
+    ///   3. 10 分钟内重复调用直接复用上次结果，并发调用合并成一次。
+    private func renewedAccount(force: Bool = false) async throws -> AccountState {
         guard let current = account else { throw SLToolError.notSignedIn }
+
+        if !force {
+            // expirationDate 由 Apple 随令牌下发。离过期还远（> 45 分钟）时 6 小时内不再校验：
+            // 令牌本来就是长效的，反复送检只会增加被判 1100 的概率。
+            // Apple 没下发有效期时按 30 分钟兜底，避免过期令牌被当成"还新鲜"一直复用。
+            let expired = current.session.isExpired
+            let window: TimeInterval
+            if expired {
+                window = 0
+            } else if let expiry = current.session.expirationDate {
+                window = expiry.timeIntervalSinceNow > Self.renewLeadTime ? 6 * 60 * 60 : 10 * 60
+            } else {
+                window = 30 * 60
+            }
+            // 上一次校验明确失败过就不再节流：否则用户点一次失败，接下来 10 分钟都只能失败
+            let lastFailed: Bool = {
+                if case .invalid = sessionCheck { return true }
+                return false
+            }()
+            if !lastFailed, Date().timeIntervalSince(lastSessionRefresh) < window {
+                return current
+            }
+        }
+
+        if let inFlight = renewInFlight {
+            return try await inFlight.value
+        }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { throw SLToolError.notSignedIn }
+            return try await self.performSessionRefresh(current)
+        }
+        renewInFlight = task
+        defer { renewInFlight = nil }
+
+        let result = try await task.value
+        lastSessionRefresh = Date()
+        return result
+    }
+
+    /// 真正的续期动作：校验 → 过期就静默重登 → 都失败才让用户重新登录
+    private func performSessionRefresh(_ current: AccountState) async throws -> AccountState {
         do {
             let result = try await AuthService.shared.verify(account: current.account,
                                                              session: current.session,
                                                              settings: settings)
-            var updated = current
-            updated.account = result.account
-            updated.session = result.session
-            self.account = updated
-            persist()
-            syncArchive()
-            sessionCheck = .valid
-            return updated
+            return applySession(account: result.account, session: result.session, base: current)
         } catch {
+            // 令牌过期：本机存了密码就静默重登一次，用户不会被打断
+            if AuthService.isSessionExpired(error),
+               let saved = CredentialVault.load(preferredAppleID: current.account.appleID) {
+                do {
+                    let renewed = try await AuthService.shared.silentRenew(appleID: saved.appleID,
+                                                                           password: saved.password,
+                                                                           settings: settings)
+                    var base = current
+                    base.account = renewed.account
+                    // 团队 ID 不会因为重登变化，团队列表沿用，省一次请求
+                    let updated = applySession(account: renewed.account, session: renewed.session, base: base)
+                    LogStore.shared.info("登录已自动续期，无需重新登录")
+                    return updated
+                } catch {
+                    LogStore.shared.warn("自动续期失败：\(error.localizedDescription)")
+                    throw SLToolError.message("登录已过期，自动续期未成功：\(error.localizedDescription)。请到登录页重新登录一次（这次会记住凭据，之后可自动续期）")
+                }
+            }
+
             let message = error.localizedDescription
             sessionCheck = .invalid(message)
-            throw SLToolError.message("登录会话已失效：\(message)。请到登录页重新登录一次")
+            if AuthService.isSessionExpired(error) {
+                throw SLToolError.message("登录已过期（1100），且本机没有保存凭据可用于自动续期。请到登录页重新登录一次")
+            }
+            throw SLToolError.message("登录会话校验失败：\(message)")
         }
+    }
+
+    private func applySession(account: Account, session: Session, base: AccountState) -> AccountState {
+        var updated = base
+        updated.account = account
+        updated.session = session
+        self.account = updated
+        persist()
+        syncArchive()
+        sessionCheck = .valid
+        return updated
     }
 
     func delete(app: InstalledApp) async {
@@ -921,6 +1005,163 @@ final class AppModel: ObservableObject {
         try BackupService.export(apps: [app], includeCredentials: false)
     }
 
+    // MARK: - 重新安装 / 描述文件 / 数据备份（对齐 SideStore 的菜单能力）
+
+    /// 从缓存重装：强制重新申请描述文件、不复用解包暂存，等价于"干净重装一次"。
+    /// 与「刷新签名」的区别只在这一点：刷新会尽量复用暂存，重装则完全重建。
+    func reinstallFromCache(_ app: InstalledApp) async throws {
+        guard signedIn else { throw SLToolError.notSignedIn }
+        guard let pairing else { throw SLToolError.pairingMissing }
+        guard !app.ipaFile.isEmpty else {
+            throw SLToolError.message("没有缓存的安装包，请用「从 IPA 重装」重新选择文件")
+        }
+        activeTask = InstallTask(kind: .reinstall(app), title: app.name, subtitle: "准备重装…")
+        do {
+            let account = try await renewedAccount()
+            let updated = try await pipeline.refresh(app: app,
+                                                     account: account,
+                                                     pairing: pairing,
+                                                     settings: settings,
+                                                     forceRenewProfiles: true,
+                                                     reuseStaging: false)
+            upsert(updated)
+            banner = "\(updated.name) 已重新安装"
+            completeTask()
+        } catch {
+            failTask(error)
+            throw error
+        }
+    }
+
+    /// 从本地 IPA 重装（替换同一 bundle id 的安装）。走完整安装流水线。
+    func reinstallFromIPA(_ url: URL, previous app: InstalledApp) async throws {
+        try await install(ipa: url)
+        // 新包装的是另一个 bundle id 时，旧记录不该留下来变成"幽灵条目"
+        if !installed.contains(where: { $0.bundleIdentifier == app.bundleIdentifier }) {
+            removeRecord(app)
+            LogStore.shared.info("重装后 bundle id 变化，已清掉旧记录 \(app.bundleIdentifier)")
+        }
+    }
+
+    /// 给某个应用手动指定描述文件；下次续签/重装时优先使用。
+    /// 传 nil 表示恢复"按包名自动申请"。
+    func setManualProfile(_ data: Data?, for app: InstalledApp) {
+        guard let index = installed.firstIndex(where: { $0.id == app.id }) else { return }
+        installed[index].manualProfile = data
+        persist()
+        if let data, let parsed = try? ProvisioningProfile(data: data) {
+            banner = "已为 \(app.name) 指定描述文件「\(parsed.name)」，下次续签生效"
+            LogStore.shared.info("手动指定描述文件：\(parsed.name)（\(parsed.bundleIdentifier)）→ \(app.bundleIdentifier)")
+        } else {
+            banner = "\(app.name) 已恢复自动申请描述文件"
+            LogStore.shared.info("已清除 \(app.bundleIdentifier) 的手动描述文件")
+        }
+    }
+
+    /// 本机可选的描述文件（从已安装记录里收集，按 UUID 去重）。
+    /// 免费账号能拿到的 profile 都来自同一个团队，直接复用比重新申请更稳。
+    func availableProfiles() -> [(name: String, bundleID: String, expiry: Date, data: Data)] {
+        var seen = Set<String>()
+        var result: [(name: String, bundleID: String, expiry: Date, data: Data)] = []
+        for app in installed {
+            var candidates: [Data] = []
+            if let data = app.profileData { candidates.append(data) }
+            if let extras = app.extensionProfiles { candidates.append(contentsOf: extras.values) }
+            for data in candidates {
+                guard let parsed = try? ProvisioningProfile(data: data) else { continue }
+                let key = parsed.uuid.uuidString
+                guard seen.insert(key).inserted else { continue }
+                result.append((name: parsed.name,
+                               bundleID: parsed.bundleIdentifier,
+                               expiry: parsed.expirationDate,
+                               data: data))
+            }
+        }
+        return result.sorted { $0.expiry > $1.expiry }
+    }
+
+    /// 导出应用内部数据（Documents / Library，跳过 Caches）为 zip。
+    /// 走 minimuxer 的 AFC 只读通道，不需要设备侧辅助 App。
+    func backupAppData(_ app: InstalledApp) async throws -> URL {
+        if !device.isReady { _ = await connectDevice() }
+        guard device.isReady else { throw SLToolError.deviceUnavailable("设备未连接") }
+
+        let stamp = Int(Date().timeIntervalSince1970)
+        let workRoot = AppPaths.work.appendingPathComponent("data-\(app.bundleIdentifier)-\(stamp)", isDirectory: true)
+        try? FileManager.default.removeItem(at: workRoot)
+        try FileManager.default.createDirectory(at: workRoot, withIntermediateDirectories: true)
+
+        var files = 0
+        // Documents 与 Library 是应用数据的主体；Caches、tmp 体积大且无恢复价值，跳过
+        for base in ["Documents", "Library"] {
+            do {
+                files += try await exportAppData(bundleID: app.bundleIdentifier,
+                                                 path: base,
+                                                 to: workRoot.appendingPathComponent(base, isDirectory: true))
+            } catch {
+                LogStore.shared.warn("导出 \(base) 失败：\(error.localizedDescription)")
+            }
+        }
+
+        guard files > 0 else {
+            try? FileManager.default.removeItem(at: workRoot)
+            throw SLToolError.message("没有导出到任何文件。常见原因：这个 App 还没写过数据，或系统不允许读取它的容器")
+        }
+
+        let zip = AppPaths.work.appendingPathComponent("\(app.name)-data-\(stamp).zip")
+        try? FileManager.default.removeItem(at: zip)
+        // 几万个文件打 zip 会卡住主线程，放后台
+        let source = workRoot
+        let target = zip
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.zipItem(at: source, to: target, shouldKeepParent: false)
+        }.value
+        try? FileManager.default.removeItem(at: workRoot)
+        LogStore.shared.info("已导出 \(app.name) 应用数据：\(files) 个文件")
+        return zip
+    }
+
+    /// 递归导出单个目录，返回文件数
+    private func exportAppData(bundleID: String, path: String, to url: URL) async throws -> Int {
+        let items = try await device.listAppData(bundleID: bundleID, path: path)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+
+        var count = 0
+        for item in items {
+            // AFC 有的实现返回绝对路径，有的只返回名字，两种都接住
+            let name = (item as NSString).lastPathComponent
+            guard !name.isEmpty, name != ".", name != ".." else { continue }
+            let childPath = item.hasPrefix("/") ? item : (path.isEmpty ? name : "\(path)/\(name)")
+            // 缓存目录直接跳过：体积大、恢复后也没用
+            if childPath.lowercased().hasSuffix("/caches") || childPath.lowercased().contains("/caches/") { continue }
+
+            let info = try? await device.appDataInfo(bundleID: bundleID, path: childPath)
+            if info?.isDirectory == true {
+                count += try await exportAppData(bundleID: bundleID,
+                                                 path: childPath,
+                                                 to: url.appendingPathComponent(name, isDirectory: true))
+            } else {
+                guard let data = try? await device.readAppData(bundleID: bundleID, path: childPath) else { continue }
+                try? data.write(to: url.appendingPathComponent(name))
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// 只移除记录（设备上的 App 保持不动），与「删除应用」区分开。
+    func removeRecord(_ app: InstalledApp) {
+        if !app.ipaFile.isEmpty {
+            try? FileManager.default.removeItem(at: AppPaths.ipaCache.appendingPathComponent(app.ipaFile))
+        }
+        withAnimation(.snappy(duration: 0.28)) {
+            installed.removeAll { $0.id == app.id }
+        }
+        persist()
+        refreshCacheSize()
+        banner = "\(app.name) 的安装记录已移除（设备上的 App 未卸载）"
+    }
+
     /// 应用详情数据（供 Info 页展示）
     func appInfo(_ app: InstalledApp) -> [(title: String, value: String)] {
         var rows: [(String, String)] = [
@@ -940,6 +1181,13 @@ final class AppModel: ObservableObject {
             rows.append(("团队 ID", parsed.teamIdentifier))
             rows.append(("描述文件有效期", Self.dateText(parsed.expirationDate)))
             rows.append(("已登记设备", "\(parsed.deviceIDs.count) 台"))
+        }
+        rows.append(("描述文件来源", app.manualProfile == nil ? "自动申请" : "手动指定"))
+        if let data = app.manualProfile, let parsed = try? ProvisioningProfile(data: data) {
+            rows.append(("手动指定", "\(parsed.name)（\(parsed.bundleIdentifier)）"))
+        }
+        if app.deactivated {
+            rows.append(("停用说明", "已从设备卸载以释放名额，重新激活是全新安装"))
         }
         return rows
     }

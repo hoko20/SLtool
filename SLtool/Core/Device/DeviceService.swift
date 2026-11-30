@@ -135,6 +135,21 @@ final class DeviceService: ObservableObject {
         LogStore.shared.info("已卸载 \(bundleID)")
     }
 
+    // MARK: - 应用数据容器（AFC 只读）
+
+    /// 列出某个 App 数据容器里的条目。path 是相对容器根的路径（"" 为根）。
+    func listAppData(bundleID: String, path: String) async throws -> [String] {
+        try await Minimuxer.shared.core.afcListDirectory(bundleId: bundleID, path: path)
+    }
+
+    func readAppData(bundleID: String, path: String) async throws -> Data {
+        try await Minimuxer.shared.core.afcReadFile(bundleId: bundleID, path: path)
+    }
+
+    func appDataInfo(bundleID: String, path: String) async throws -> (isDirectory: Bool, fileSize: Int64) {
+        try await Minimuxer.shared.core.afcGetFileInfo(bundleId: bundleID, path: path)
+    }
+
     func reset() {
         state = .idle
         udid = nil

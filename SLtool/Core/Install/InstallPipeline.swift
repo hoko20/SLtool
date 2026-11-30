@@ -105,7 +105,8 @@ final class InstallPipeline: ObservableObject {
                                  settings: settings,
                                  previous: app,
                                  reuseStaging: reuseStaging && !forceRenewProfiles,
-                                 forceRenewProfiles: forceRenewProfiles)
+                                 forceRenewProfiles: forceRenewProfiles,
+                                 manualProfile: app.manualProfile)
     }
 
     /// 把自己重新签一遍再装回去（续签自身）
@@ -211,6 +212,17 @@ final class InstallPipeline: ObservableObject {
 
     // MARK: - 主流程
 
+    /// 手动指定的描述文件是否适用于某个包名（支持通配）
+    private func profileMatches(_ profile: ProvisioningProfile, bundleID: String) -> Bool {
+        let pattern = profile.bundleIdentifier
+        if pattern.isEmpty || pattern == "*" { return true }
+        if pattern == bundleID { return true }
+        if pattern.hasSuffix("*") {
+            return bundleID.hasPrefix(String(pattern.dropLast()))
+        }
+        return false
+    }
+
     private func perform(ipaURL: URL,
                          cacheName: String,
                          account: AccountState,
@@ -220,7 +232,8 @@ final class InstallPipeline: ObservableObject {
                          reuseStaging: Bool = false,
                          isSelfSign: Bool = false,
                          forceUseTeamID: Bool = false,
-                         forceRenewProfiles: Bool = false) async throws -> InstalledApp {
+                         forceRenewProfiles: Bool = false,
+                         manualProfile: Data? = nil) async throws -> InstalledApp {
         // 是否给标识加团队后缀：自身签名和导入安装各有独立开关；冲突重试时强制开启
         let useTeamID: Bool
         if isSelfSign {
@@ -412,6 +425,18 @@ final class InstallPipeline: ObservableObject {
                 // 4.2 再申请描述文件（此时用的是最终 Bundle ID）
                 for target in [bundle] + Array(bundle.appExtensions) {
                     advance(.profile, "申请描述文件…")
+
+                    // 手动指定的描述文件优先：用户在「Provisioning Profile」菜单里选过就直接用，
+                    // 不再按包名向门户申请，避免每次续期都换一份新的。
+                    if let manualProfile,
+                       let parsed = try? ProvisioningProfile(data: manualProfile),
+                       profileMatches(parsed, bundleID: target.bundleIdentifier) {
+                        profiles.append(parsed)
+                        LogStore.shared.info("使用手动指定的描述文件：\(parsed.name) → \(target.bundleIdentifier)")
+                        if appIDIdentifier.isEmpty { appIDIdentifier = parsed.bundleIdentifier }
+                        continue
+                    }
+
                     let appID = try await ProvisioningService.shared.ensureAppID(bundleID: target.bundleIdentifier,
                                                                                  name: target.name,
                                                                                  team: account.team,
@@ -467,7 +492,8 @@ final class InstallPipeline: ObservableObject {
                                       appIDIdentifier: appIDIdentifier,
                                       profileData: profiles.first?.data,
                                       extensionProfiles: extensionProfileMap(profiles),
-                                      isSelf: previous?.isSelf)
+                                      isSelf: previous?.isSelf,
+                                      manualProfile: manualProfile ?? previous?.manualProfile)
 
             // 7. 安装
             advance(.transfer, "传输到设备…")

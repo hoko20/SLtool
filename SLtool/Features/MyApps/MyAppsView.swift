@@ -26,6 +26,13 @@ struct MyAppsView: View {
     @State private var showExtensionChoice = false
     @State private var showDeleteConfirm = false
     @State private var showConflictConfirm = false
+    /// 正在「从 IPA 重装」的目标应用：选择器回来后用它覆盖安装
+    @State private var replaceTarget: InstalledApp?
+    /// 正在更换描述文件的目标应用
+    @State private var profileTarget: InstalledApp?
+    @State private var showProfilePicker = false
+    /// 正在导出应用数据的目标（导出期间显示进度）
+    @State private var exportingData: String?
 
     /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
     /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
@@ -96,7 +103,7 @@ struct MyAppsView: View {
                 }
             }
             .sheet(isPresented: Binding(get: { sheet != .none },
-                                       set: { if !$0 { sheet = .none } })) {
+                                       set: { if !$0 { sheet = .none; replaceTarget = nil } })) {
                 sheetContent
             }
             .overlay {
@@ -146,6 +153,54 @@ struct MyAppsView: View {
             .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
             .animation(.easeOut(duration: 0.2), value: showExtensionChoice)
             .animation(.easeOut(duration: 0.2), value: showConflictConfirm)
+            .confirmationDialog("选择描述文件",
+                                isPresented: $showProfilePicker,
+                                titleVisibility: .visible) {
+                // 本机已有的描述文件（同一团队下由历史安装留下的那些）比重新申请更稳：
+                // 免费账号反复申请会占满 profile 名额，也会让已装应用的签名对不上。
+                ForEach(Array(model.availableProfiles().enumerated()), id: \.offset) { _, item in
+                    Button("\(item.name) · \(Self.dayText(item.expiry))") {
+                        if let target = profileTarget {
+                            model.setManualProfile(item.data, for: target)
+                        }
+                        profileTarget = nil
+                    }
+                }
+                Button("恢复自动申请", role: .destructive) {
+                    if let target = profileTarget {
+                        model.setManualProfile(nil, for: target)
+                    }
+                    profileTarget = nil
+                }
+                Button("取消", role: .cancel) { profileTarget = nil }
+            } message: {
+                Text(profiles.isEmpty
+                     ? "本机还没有可用的描述文件。先给任意应用刷新一次，拿到 profile 后就能在这里选。"
+                     : "选定后会用于该应用的下一次续签/重装，不再按包名向 Apple 申请新的。")
+            }
+        }
+    }
+
+    private var profiles: [(name: String, bundleID: String, expiry: Date, data: Data)] {
+        model.availableProfiles()
+    }
+
+    private static func dayText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    /// 导出应用内部数据（Documents / Library）为 zip
+    private func exportData(_ app: InstalledApp) async {
+        exportingData = app.bundleIdentifier
+        defer { exportingData = nil }
+        do {
+            let url = try await model.backupAppData(app)
+            shareURL = url
+            model.banner = "\(app.name) 的应用数据已导出，可保存到「文件」"
+        } catch {
+            model.banner = "导出应用数据失败：\(error.localizedDescription)"
         }
     }
 
@@ -225,6 +280,14 @@ struct MyAppsView: View {
         }
 
         sheet = .none
+
+        // 「从 IPA 重装」：同一个选择器，回来后走覆盖安装而不是新建一条记录
+        if let target = replaceTarget {
+            replaceTarget = nil
+            Task { try? await model.reinstallFromIPA(url, previous: target) }
+            return
+        }
+
         let count = InstallPipeline.extensionCount(inIPA: url)
         if count > 0 {
             pendingIPA = url
@@ -469,17 +532,37 @@ struct MyAppsView: View {
                                 Task { try? await model.refresh(app: app) }
                             }
                         },
-                        isWorking: model.isTaskActive(for: app),
+                        isWorking: model.isTaskActive(for: app) || exportingData == app.bundleIdentifier,
                         onOpen: { model.openApp(app) },
                         onJIT: { Task { await model.enableJIT(app) } },
                         onSelfRefresh: { Task { await selfRefresh() } },
                         onResign: { Task { try? await model.resign(app: app) } },
-                        onReinstall: { Task { try? await model.reinstall(app: app) } },
+                        onReinstallCache: {
+                            guard model.pairing != nil else {
+                                sheet = .pairing
+                                model.banner = "重装需要配对文件，请先导入"
+                                return
+                            }
+                            Task { try? await model.reinstallFromCache(app) }
+                        },
+                        onReinstallIPA: {
+                            replaceTarget = app
+                            sheet = model.signedIn ? .picker : .signIn
+                        },
+                        onChangeProfile: {
+                            profileTarget = app
+                            showProfilePicker = true
+                        },
+                        onResetProfile: {
+                            model.setManualProfile(nil, for: app)
+                        },
                         onDeactivate: { Task { await model.deactivate(app: app) } },
                         onActivate: { Task { try? await model.activate(app: app) } },
                         onBackup: { exportBackup(app) },
+                        onBackupData: { Task { await exportData(app) } },
                         onInfo: { infoApp = app },
-                        onDelete: { presentDelete(app) })
+                        onDelete: { presentDelete(app) },
+                        onRemoveRecord: { model.removeRecord(app) })
                     .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                             removal: .scale(scale: 0.92).combined(with: .opacity)))
             }
@@ -572,12 +655,19 @@ private struct AppCard: View {
     let onJIT: () -> Void
     let onSelfRefresh: () -> Void
     let onResign: () -> Void
-    let onReinstall: () -> Void
+    /// 从缓存重装（强制重新申请描述文件，完全重建）
+    let onReinstallCache: () -> Void
+    /// 从本地 IPA 重装（会弹文件选择器）
+    let onReinstallIPA: () -> Void
+    let onChangeProfile: () -> Void
+    let onResetProfile: () -> Void
     let onDeactivate: () -> Void
     let onActivate: () -> Void
     let onBackup: () -> Void
+    let onBackupData: () -> Void
     let onInfo: () -> Void
     let onDelete: () -> Void
+    let onRemoveRecord: () -> Void
 
     private var expiryColor: Color {
         if app.daysLeft <= 1 { return SLTheme.danger }
@@ -655,7 +745,7 @@ private struct AppCard: View {
                         }
                         Section {
                             Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
-                            Button(role: .destructive) { onDelete() } label: { Label("移除记录", systemImage: "trash") }
+                            Button(role: .destructive) { onRemoveRecord() } label: { Label("移除记录", systemImage: "trash") }
                         }
                     } else {
                         Section {
@@ -664,16 +754,35 @@ private struct AppCard: View {
                             Button { onResign() } label: { Label("重签（换证书）", systemImage: "signature") }
                         }
                         Section {
-                            Button { onReinstall() } label: { Label("重新安装", systemImage: "arrow.triangle.2.circlepath") }
+                            Menu {
+                                Button { onReinstallCache() } label: { Label("从缓存重装", systemImage: "internaldrive") }
+                                Button { onReinstallIPA() } label: { Label("从 IPA 重装…", systemImage: "doc.badge.plus") }
+                            } label: {
+                                Label("重新安装", systemImage: "arrow.triangle.2.circlepath")
+                            }
+
+                            Menu {
+                                Button { onChangeProfile() } label: { Label("更换描述文件…", systemImage: "doc.text") }
+                                Button { onResetProfile() } label: { Label("恢复自动申请", systemImage: "arrow.uturn.backward") }
+                            } label: {
+                                Label("Provisioning Profile", systemImage: "checkmark.seal.text.page")
+                            }
+
                             Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
                         }
                         Section {
-                            Button { onBackup() } label: { Label("备份 IPA", systemImage: "archivebox") }
+                            Menu {
+                                Button { onBackup() } label: { Label("备份 IPA + 记录", systemImage: "shippingbox") }
+                                Button { onBackupData() } label: { Label("导出应用数据", systemImage: "externaldrive.badge.timemachine") }
+                            } label: {
+                                Label("备份", systemImage: "archivebox")
+                            }
                             Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
                             Button { onDeactivate() } label: { Label("停用（释放名额）", systemImage: "xmark.circle") }
                         }
                         Section {
                             Button(role: .destructive) { onDelete() } label: { Label("删除应用", systemImage: "trash") }
+                            Button { onRemoveRecord() } label: { Label("仅移除记录（保留 App）", systemImage: "trash.slash") }
                         }
                     }
                 } label: {

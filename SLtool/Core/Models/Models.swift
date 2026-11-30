@@ -50,6 +50,9 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var isDeactivated: Bool? = nil
     /// 停用前备份的数据目录名（Documents/Library 等由 Minimuxer 导出到 App Group）
     var deactivatedBackup: String? = nil
+    /// 手动指定的描述文件（Provisioning Profile 菜单里选定的那份）。
+    /// 有值时续签优先用它，清空即恢复"按包名自动申请"。
+    var manualProfile: Data? = nil
 
     var id: String { bundleIdentifier }
 

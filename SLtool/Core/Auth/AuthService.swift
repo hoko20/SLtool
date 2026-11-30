@@ -43,7 +43,11 @@ final class AuthService {
         try await portal.fetchAccount(session: session)
     }
 
-    /// 校验已保存的会话：先取一份新的 Anisette，再请求账号接口
+    /// 校验已保存的会话。
+    ///
+    /// 每次都换一份**新的** Anisette：Apple 对 `X-Apple-I-*` 里的时间戳很敏感，
+    /// 登录时那份几小时后就会因偏差被拒，用它去校验只会白白多一次失败。
+    /// 真正的省请求手段在上层（`AppModel.renewedAccount` 的节流），不在这里。
     func verify(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
         portal = Self.makePortal(settings: settings)
         let anisette = try await AnisetteService.shared.fetch(settings: settings)
@@ -59,6 +63,42 @@ final class AuthService {
             LogStore.shared.warn("会话校验失败：\(error.localizedDescription)")
             throw Self.localize(error)
         }
+    }
+
+    /// 用本机保管的密码静默重登。
+    ///
+    /// GrandSlam 令牌过期（1100）时唯一能"不打扰用户"的路径：
+    /// 用新 Anisette + 已保存的密码重新走一遍 authenticate。
+    /// 设备已被该 Apple ID 信任、Anisette 与设备一致时，多数情况能直接通过；
+    /// 需要验证码时抛 `requiresTwoFactorAuthentication`，由界面引导重新登录。
+    func silentRenew(appleID: String, password: String, settings: Settings) async throws -> (account: Account, session: Session) {
+        let anisette = try await AnisetteService.shared.fetch(settings: settings)
+        portal = Self.makePortal(settings: settings)
+        LogStore.shared.info("令牌已过期，用本机凭据静默续期：\(appleID)")
+
+        do {
+            let auth = try await portal.authenticate(appleID: appleID,
+                                                     password: password,
+                                                     anisetteData: anisette,
+                                                     xcodeVersion: settings.xcodeVersion,
+                                                     verificationHandler: nil)
+            LogStore.shared.info("静默续期成功：\(auth.account.appleID)")
+            return (auth.account, auth.session)
+        } catch {
+            LogStore.shared.warn("静默续期失败：\(error.localizedDescription)")
+            throw Self.localize(error)
+        }
+    }
+
+    /// 这条错误是不是「令牌过期」。
+    /// Apple 的原文是 `1100` / `session has expired`，中文是我们自己转换过的版本，
+    /// 三种都要认，否则自动续期永远触发不了。
+    static func isSessionExpired(_ error: Error) -> Bool {
+        let raw = error.localizedDescription
+        return raw.contains("1100")
+            || raw.localizedCaseInsensitiveContains("session has expired")
+            || raw.contains("会话已过期")
+            || raw.contains("会话已失效")
     }
 
     /// 若同步过客户端信息，就用同一套 User-Agent 发往 Apple，保持指纹一致

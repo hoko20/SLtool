@@ -149,6 +149,10 @@ struct SignInView: View {
             Text("账号信息只保存在本机。免费账号签发的应用 7 天后需要刷新。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
+            // 说清楚为什么要留密码：不留就只能每次过期都让用户重登一次
+            Text("登录成功后密码会存进 iOS 钥匙串，仅用于登录过期时自动续期；可在「账号授权文件」里随时清除。")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
         }
     }
 

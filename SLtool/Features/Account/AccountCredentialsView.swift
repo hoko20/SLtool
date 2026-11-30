@@ -110,6 +110,29 @@ struct AccountCredentialsView: View {
 
                 Divider().padding(.leading, 42)
 
+                // 自动续期依赖 Keychain 里那份密码：把状态和删除入口摆在明面上
+                if let appleID = model.account?.account.appleID,
+                   CredentialVault.hasSavedCredential(for: appleID) {
+                    Button {
+                        CredentialVault.clear()
+                        model.banner = "已清除本机保存的密码；之后登录过期需要手动重新登录"
+                    } label: {
+                        SLRow(icon: "key.slash",
+                              tint: SLTheme.warning,
+                              title: "清除本机保存的密码",
+                              subtitle: "已启用自动续期，清除后过期需手动登录")
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    SLRow(icon: "key.slash",
+                          tint: Color.secondary,
+                          title: "本机未保存密码",
+                          subtitle: "在登录页重新登录一次即可启用自动续期",
+                          showsChevron: false)
+                }
+
+                Divider().padding(.leading, 42)
+
                 Button {
                     UIPasteboard.general.string = model.archiveJSON(masked: false)
                     copied = true
@@ -177,7 +200,7 @@ struct AccountCredentialsView: View {
     }
 
     private var noteCard: some View {
-        Text("授权文件包含登录令牌与设备标识，等同于账号的临时钥匙，只保存在自己设备上，不要发给他人。令牌由 Apple 签发，通常几小时后失效（错误码 1100 即为已过期），失效后必须重新登录；文件里的账号与团队信息仍可用于核对。")
+        Text("授权文件包含登录令牌与设备标识，等同于账号的临时钥匙，只保存在自己设备上，不要发给他人。令牌由 Apple 签发，过期时返回错误码 1100 —— 现在会用本机保存的密码自动续期，不再需要你重新登录；只有自动续期被 Apple 拒绝（需要验证码、密码变更）时才要手动登录一次。")
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 2)
