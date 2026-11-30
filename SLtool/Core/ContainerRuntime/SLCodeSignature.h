@@ -39,6 +39,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// 该可执行文件的签名里 `get-task-allow` 是否为真。
 + (BOOL)executableAllowsDebugger:(NSString *)execPath;
 
+/// 修正 CodeSignKit 两遍签名留下的「LC 声明长度 ≠ SuperBlob 实际长度」。
+///
+/// CodeSignKit 第一遍用 dummy CodeDirectory 预估签名块大小并写进 LC_CODE_SIGNATURE.datasize，
+/// 第二遍真签时 ECDSA 的 DER 长度会差几个字节。dyld 把 datasize 原样交给内核
+/// F_ADDFILESIGS_RETURN，两边不一致就返回 EPERM，dlerror 显示
+/// "code signature invalid (errno=1)"。
+/// 签名区在 codeLimit 之外，不受 CodeDirectory 页哈希覆盖，补头部长度不会破坏签名。
++ (BOOL)normalizeSignatureBlobSizeOfExecutable:(NSString *)execPath;
+
 /// 该可执行文件的 CMS 签名链里是否包含这张证书（按 DER 字节比对）。
 ///
 /// 这是判断「导入的 p12 是不是签我自己的那张」的唯一准确办法：

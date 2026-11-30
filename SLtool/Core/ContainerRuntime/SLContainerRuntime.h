@@ -92,6 +92,9 @@ extern NSString *const SLGuestRestartDidFailNotification;
 /// 当前加载策略编号（0=纯 dyld，1=JITLess 钩子，2=钩子+fcntl 豁免）。用于启动快照。
 + (NSInteger)guestLoadMode;
 
+/// 把加载策略拨回 0（纯 dyld）。签名修好之后要重新从最干净的一条路验证。
++ (void)resetGuestLoadMode;
+
 /// 用户已经看到失败报告：连崩溃日记一起清掉，避免下次再弹一遍
 + (void)acknowledgeGuestFailure;
 

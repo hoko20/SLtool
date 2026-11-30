@@ -362,6 +362,54 @@ typedef struct {
     return checkCodeSignature(execPath.fileSystemRepresentation);
 }
 
++ (BOOL)normalizeSignatureBlobSizeOfExecutable:(NSString *)execPath {
+    NSData *data = [NSData dataWithContentsOfFile:execPath];
+    if (data.length == 0) return NO;
+
+    NSString *problem = nil;
+    NSUInteger sliceOff = 0, sliceLen = 0, sigStart = 0, sigSize = 0;
+    if (![self sl_findSlice:data offset:&sliceOff length:&sliceLen problem:&problem]) return NO;
+    if (![self sl_locateCodeSignature:data slice:sliceOff
+                            sigStart:&sigStart sigSize:&sigSize problem:&problem]) return NO;
+    if (!SLRangeOK(data.length, sigStart, sigSize) || sigSize < 16) return NO;
+
+    const uint8_t *b = data.bytes;
+    if (SLBig(b + sigStart) != SL_CSMAGIC_EMBEDDED_SIGNATURE) return NO;
+    uint32_t blobLength = SLBig(b + sigStart + 4);
+    if (blobLength == (uint32_t)sigSize) return YES;
+    // 实际签名比声明长 —— 这是真的截断，补长度只会让内核解析到文件外面去
+    if (blobLength > (uint32_t)sigSize) return NO;
+
+    NSMutableData *fixed = [data mutableCopy];
+    uint8_t *p = (uint8_t *)fixed.mutableBytes + sigStart;
+    uint32_t declared = (uint32_t)sigSize;
+    p[4] = (uint8_t)(declared >> 24);
+    p[5] = (uint8_t)(declared >> 16);
+    p[6] = (uint8_t)(declared >> 8);
+    p[7] = (uint8_t)declared;
+    // 中间多出来的几字节是上一版签名留下的残骸，清零，别让内核看到杂数据
+    memset(p + blobLength, 0, (size_t)(declared - blobLength));
+
+    NSString *tmp = [execPath stringByAppendingFormat:@".slsig-%@", NSUUID.UUID.UUIDString];
+    if (![fixed writeToFile:tmp atomically:YES]) return NO;
+    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:tmp error:nil];
+    NSURL *resultURL = nil;
+    NSError *replaceError = nil;
+    BOOL ok = [[NSFileManager defaultManager] replaceItemAtURL:[NSURL fileURLWithPath:execPath]
+                                                 withItemAtURL:[NSURL fileURLWithPath:tmp]
+                                                  backupItemName:nil
+                                                         options:NSFileManagerItemReplacementUsingNewMetadataOnly
+                                                resultingItemURL:&resultURL
+                                                           error:&replaceError];
+    if (!ok) {
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+        NSLog(@"[SL] 修正签名块长度失败：%@", replaceError.localizedDescription);
+        return NO;
+    }
+    NSLog(@"[SL] 修正签名块长度：SuperBlob %u → LC 声明 %u（+%u 字节补零）", blobLength, declared, declared - blobLength);
+    return YES;
+}
+
 + (BOOL)executable:(NSString *)execPath embedsCertificate:(NSData *)der {
     if (execPath.length == 0 || der.length < 64) return NO;
 

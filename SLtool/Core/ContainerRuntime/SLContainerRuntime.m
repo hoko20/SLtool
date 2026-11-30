@@ -966,6 +966,10 @@ static void SLGuestStartupHook(void) {
     return (NSInteger)slGuestJournalLoadMode();
 }
 
++ (void)resetGuestLoadMode {
+    slGuestJournalResetLoadMode();
+}
+
 + (void)clearGuestLaunchState {
     NSArray<NSString *> *keys = @[@"selected", @"selectedContainer", @"error", SLGuestLaunchFailedKey];
     for (NSString *key in keys) {
