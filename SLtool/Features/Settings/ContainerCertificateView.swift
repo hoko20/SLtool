@@ -25,11 +25,17 @@ struct ContainerCertificateView: View {
     /// 正在用自建证书重签并覆盖安装 SLtool 本体
     @State private var resigningSelf = false
     @State private var selfResignMessage: String?
+    /// SideStore 模式的自动续签开关
+    @State private var autoRenew = SelfRenew.isEnabled
+    /// 导出的 .p12（交给安装器，让下次重装 SLtool 时直接同身份）
+    @State private var exportedP12: URL?
+    @State private var exportedPassword: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 statusCard
+                autoRenewCard
                 selfResignCard
                 importedCard
                 explainCard
@@ -124,7 +130,57 @@ struct ContainerCertificateView: View {
         }
     }
 
-    // MARK: - 自建证书（主路径）
+    // MARK: - 自动续签（SideStore 模式）
+
+    private var autoRenewCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                SLSectionTitle(text: "自动续签")
+
+                Toggle(isOn: $autoRenew) {
+                    Text("到期前自动重签 SLtool 自身")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .tint(SLTheme.accent)
+                .onChange(of: autoRenew) { _, on in
+                    SelfRenew.isEnabled = on
+                    if on { model.autoMaintainSigning(force: true) }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    infoRow("上一次自动续签", SelfRenew.lastSuccess.map(Self.dateText) ?? "还没有")
+                    if let next = SelfRenew.nextDate() {
+                        infoRow("下次检查", Self.dateText(next))
+                    }
+                    if let first = SelfRenew.earliest() {
+                        infoRow("最早到期", "\(Self.dateText(first.date)) · \(SelfRenew.remainingText(first.date))")
+                    }
+                }
+
+                Text("""
+                SideStore 之所以永远不需要你导入证书，是因为它用自己那张证书签自己，\
+                并且在描述文件到期之前自己把自己续一遍。打开这一项后 SLtool 走同一条路：\
+                身份不一致就先对齐一次，之后到期前自动重签并覆盖安装，\
+                宿主与容器应用始终是同一张证书。
+                """)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                if let failure = SelfRenew.lastFailure, !failure.isEmpty {
+                    Text("上次自动续签失败：\(failure)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SLTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("自动续签依赖已登录的 Apple ID 与配对文件；两者缺一时会跳过，等你补齐后的下次打开自动继续。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
 
     private var selfResignCard: some View {
         SLCard {
@@ -188,6 +244,40 @@ struct ContainerCertificateView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Divider().opacity(0.35)
+
+                Text("让下一次安装也直接一致")
+                    .font(.system(size: 12.5, weight: .semibold))
+
+                Text("把这张证书导成 .p12，交给安装器（轻松签 / Sideloadly / AltStore 等）来签 SLtool。"
+                     + "那样装完宿主天生就是这张证书，连这一次重签都省掉 —— 这正是 AltStore 装 SideStore 的做法："
+                     + "装它的工具和它之后用的，是同一个 Apple ID 的同一张证书。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let exportedP12, let exportedPassword {
+                    ShareLink(item: exportedP12,
+                              preview: SharePreview(exportedP12.lastPathComponent,
+                                                    image: Image(systemName: "key.fill"))) {
+                        Label("导出 .p12 文件", systemImage: "square.and.arrow.up")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    infoRow("p12 密码", exportedPassword)
+                } else {
+                    Button {
+                        exportP12()
+                    } label: {
+                        Label("导出 .p12（含私钥）", systemImage: "key.horizontal")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
         }
     }
@@ -207,6 +297,22 @@ struct ContainerCertificateView: View {
             refreshActiveIdentity()
         } catch {
             self.error = "重签失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func exportP12() {
+        guard let record = CertificateService.shared.stored() else {
+            error = "还没有自建证书，先登录 Apple ID 并刷新证书。"
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SLtool-\(record.teamID).p12")
+        do {
+            try record.p12.write(to: url, options: .atomic)
+            exportedP12 = url
+            exportedPassword = record.password
+        } catch {
+            self.error = "导出失败：\(error.localizedDescription)"
         }
     }
 

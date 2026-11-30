@@ -291,7 +291,14 @@ struct ContainerView: View {
             .padding(.top, 2)
         } else if let certificate = availableCertificate {
             if identityDiagnosis?.matched == true {
-                Text("容器应用使用 \(certificate) 签名，与宿主一致。改动签名身份后下次运行会自动重签。")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("容器应用使用 \(certificate) 签名，与宿主一致。")
+                    if SelfRenew.isEnabled, let next = SelfRenew.nextDate() {
+                        Text("自动续签已开启：\(SelfRenew.dateText(next)) 之后会自动重签自身，到期不会突然打不开。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
             } else {
                 Text("容器应用使用 \(certificate) 签名；宿主本体的签名里没有被工具重签掉的证书链（ad-hoc），无法做身份比对。可以尝试运行，失败时再看下方报告。")
             }

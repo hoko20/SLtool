@@ -24,6 +24,7 @@ enum RootTab: String, CaseIterable, Identifiable {
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var tab: RootTab = .apps
 
     var body: some View {
@@ -60,12 +61,57 @@ struct RootView: View {
             if SLContainerRuntime.guestLaunchDidFail() {
                 tab = .container
             }
+            // 冷启动也检查一次：身份不一致就自动对齐，描述文件快到期就自动续签。
+            // 「跟 SideStore 一样」靠的就是这里 + 下面的回到前台。
+            model.autoMaintainSigning(force: true)
         }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            model.autoMaintainSigning()
+        }
+        .overlay { autoMaintainOverlay }
         .onOpenURL { url in
             guard url.isFileURL else { return }
             model.pendingImportURL = url
         }
         .animation(.easeInOut(duration: 0.2), value: model.banner)
+    }
+
+    /// 自动对齐 / 自动续签时会重装自身，装完进程可能被杀掉重开。
+    /// 给一个明确的遮罩，别让用户以为「点开就白屏」。
+    @ViewBuilder
+    private var autoMaintainOverlay: some View {
+        if let note = model.selfRenewNote {
+            ZStack {
+                Color.black.opacity(0.42)
+                    .ignoresSafeArea()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(SLTheme.accent)
+                        Text("正在保持签名一致")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("这是覆盖安装自身，请保持 SLtool 在前台。完成后会自动重开，容器里已导入的应用不会丢。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(18)
+                .frame(maxWidth: 340, alignment: .leading)
+                .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
+            }
+            .transition(.opacity)
+        }
     }
 
 }

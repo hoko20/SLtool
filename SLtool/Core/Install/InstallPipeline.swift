@@ -115,7 +115,8 @@ final class InstallPipeline: ObservableObject {
     func installSelf(account: AccountState,
                      pairing: PairingFile,
                      settings: Settings,
-                     previous: InstalledApp?) async throws -> InstalledApp {
+                     previous: InstalledApp?,
+                     forceRenewProfiles: Bool = false) async throws -> InstalledApp {
         let workspace = AppPaths.work.appendingPathComponent("self-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -140,7 +141,8 @@ final class InstallPipeline: ObservableObject {
                                  pairing: pairing,
                                  settings: settings,
                                  previous: previous,
-                                 isSelfSign: true)
+                                 isSelfSign: true,
+                                 forceRenewProfiles: forceRenewProfiles)
     }
 
     private func packCurrentBundle(in workspace: URL) async throws -> URL {

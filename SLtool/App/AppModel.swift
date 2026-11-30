@@ -373,6 +373,9 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             await self.ensureCertificateForContainer()
+            // 证书补齐后再判断一次身份：新装 / 重新登录后宿主多半是别的证书签的，
+            // 这里会自动做一次对齐安装，用户不必自己去点。
+            self.autoMaintainSigning(force: true)
         }
     }
 
@@ -463,8 +466,99 @@ final class AppModel: ObservableObject {
         // 宿主身份变了，旧签名对新进程毫无意义。
         ContainerSigner.invalidateHostIdentityMatch()
         ContainerSigner.invalidateAll()
+        // 走完这一步，宿主用的就是「容器那张」证书了 —— 之后只要自己不漂移，
+        // 就永远等于 SideStore 的「装上去就一致」。
+        SelfRenew.hasAligned = true
+        SelfRenew.markSuccess()
         banner = "签名身份已对齐：SLtool 已用容器同一张证书重装，完全退出后重新打开再运行容器应用"
         LogStore.shared.info("已用容器证书重签自身，宿主与 guest 身份将对齐")
+    }
+
+    // MARK: - 自动续签自身（SideStore 的自动自签）
+
+    /// 正在自动对齐 / 自动续签时的界面文案。nil 表示没在跑。
+    @Published private(set) var selfRenewNote: String?
+    private var autoMaintainTask: Task<Void, Never>?
+    private var lastAutoMaintainKick = Date.distantPast
+
+    /// 每次冷启动、回到前台、登录完成后调一次。
+    ///
+    /// 做两件事，顺序不能反：
+    ///   1. **身份不一致** → 自动对齐（用容器证书重签自身覆盖安装）。这就是用户问的
+    ///      「不能安装的时候就保持一致吗」—— 第一次装上时宿主是被别的东西签的，
+    ///      改不了已安装的二进制，只能覆盖安装一次；之后就不再需要任何手工动作。
+    ///   2. 已经一致 → 只在描述文件/证书快过期时静默续签自身，
+    ///      于是「证书到期 → 用户忘了点 → 又装了一次 → 身份又漂移」这条链被掐断。
+    func autoMaintainSigning(force: Bool = false) {
+        guard SelfRenew.isEnabled else { return }
+        guard signedIn, pairing != nil else { return }
+        guard autoMaintainTask == nil, activeTask == nil, !aligningSelfSigning, !isBusy else { return }
+        // 同一分钟内只看一次，避免切来切去反复触发
+        if !force, Date().timeIntervalSince(lastAutoMaintainKick) < 60 { return }
+        lastAutoMaintainKick = Date()
+
+        // 1) 身份不一致（或本机已无可用证书但此前对齐过）：自动做一次对齐安装
+        let usable = (try? ContainerSigner.signingIdentity(account: account)) != nil
+        let drifted = usable && ContainerSigner.shouldBlockLaunch(account: account)
+        let missing = !usable && (SelfRenew.hasAligned || SigningPinStore.load() != nil)
+        if drifted || missing {
+            // 对齐只在失败后冷却，不用 recentlySucceeded 挡：
+            // 证书被清掉（退出登录 / 重装）时必须能立刻恢复。
+            guard !SelfRenew.isCoolingDown else { return }
+            autoMaintainTask = Task { [weak self] in
+                await self?.performAutoAlign()
+                self?.autoMaintainTask = nil
+            }
+            return
+        }
+
+        // 2) 身份一致：到期窗口内自动续签
+        guard SelfRenew.hasAligned || ContainerSigner.hostIdentityMatch(account: account)?.matched == true else {
+            return
+        }
+        guard let due = SelfRenew.due() else { return }
+        guard !SelfRenew.isCoolingDown, !SelfRenew.recentlySucceeded else { return }
+        autoMaintainTask = Task { [weak self] in
+            await self?.performAutoRenew(due)
+            self?.autoMaintainTask = nil
+        }
+    }
+
+    private func performAutoAlign() async {
+        selfRenewNote = "正在让宿主和容器应用使用同一张证书：用 SLtool 自己的证书重签并覆盖安装一次（只需一次）…"
+        // 先把提示画出来再开始；覆盖安装会占用大量 CPU/IO，界面必须先有反馈。
+        try? await Task.sleep(nanoseconds: 1_400_000_000)
+        SelfRenew.markAttempt()
+        do {
+            try await alignHostSigningIdentity()
+            SelfRenew.markSuccess()
+            LogStore.shared.info("自动对齐签名身份完成")
+        } catch {
+            SelfRenew.markFailure(error.localizedDescription)
+            banner = "自动对齐签名失败：\(error.localizedDescription)"
+            LogStore.shared.warn("自动对齐签名失败：\(error.localizedDescription)")
+        }
+        selfRenewNote = nil
+    }
+
+    private func performAutoRenew(_ due: SelfRenew.Expiry) async {
+        selfRenewNote = "\(due.label) \(SelfRenew.dateText(due.date)) 到期（\(SelfRenew.remainingText(due.date))），"
+            + "正在用同一张证书自动续签 SLtool 自身…"
+        try? await Task.sleep(nanoseconds: 1_400_000_000)
+        SelfRenew.markAttempt()
+        do {
+            // forceRenewProfiles：不强制的话会复用本地那份快到期的描述文件，
+            // 续完仍然「快到期」，下次进前台又续一次。
+            try await refreshSelf(forceRenewProfiles: true)
+            SelfRenew.markSuccess()
+            banner = "已自动续签 SLtool，重新打开后生效"
+            LogStore.shared.info("自动续签自身完成，下一次：\(SelfRenew.nextDate().map(SelfRenew.dateText) ?? "-")")
+        } catch {
+            SelfRenew.markFailure(error.localizedDescription)
+            banner = "自动续签失败：\(error.localizedDescription)"
+            LogStore.shared.warn("自动续签自身失败：\(error.localizedDescription)")
+        }
+        selfRenewNote = nil
     }
 
     // MARK: - 账号授权文件
@@ -777,7 +871,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 续签 SLtool 自身：把自己的包重签后装回去，数据保留
-    func refreshSelf(forceUseTeamID: Bool = false) async throws {
+    func refreshSelf(forceUseTeamID: Bool = false, forceRenewProfiles: Bool = false) async throws {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
@@ -794,7 +888,8 @@ final class AppModel: ObservableObject {
                 try await self.pipeline.installSelf(account: account,
                                                     pairing: pairing,
                                                     settings: runSettings,
-                                                    previous: current)
+                                                    previous: current,
+                                                    forceRenewProfiles: forceRenewProfiles)
             }
             upsert(record)
             banner = "SLtool 已续签，重新打开后生效"
