@@ -14,7 +14,7 @@ void slGuestJournalBegin(NSString *hostHomeDirectory);
 BOOL slGuestJournalPreviousRunFailed(void);
 
 /// 上一次运行的失败描述（含阶段、信号、调用栈地址）。成功/首次运行时为 nil。
-nullable NSString *slGuestJournalPreviousFailureReport(void);
+NSString *_Nullable slGuestJournalPreviousFailureReport(void);
 
 /// 连续失败次数已经达到上限，本次不要再进入 guest（否则就是无限闪退循环）。
 BOOL slGuestJournalShouldBlockLaunch(void);

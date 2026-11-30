@@ -291,7 +291,7 @@ BOOL slGuestJournalPreviousRunFailed(void) {
     return gPrevReport.length > 0;
 }
 
-NSString *slGuestJournalPreviousFailureReport(void) {
+NSString *_Nullable slGuestJournalPreviousFailureReport(void) {
     return gPrevReport;
 }
 
