@@ -181,7 +181,9 @@ struct ContainerView: View {
                 }
                 model.syncContainerCertificateIfAvailable()
             }
-            .onReceive(NotificationCenter.default.publisher(for: Notification.Name(SLGuestRestartDidFailNotification))) { _ in
+            // 注意：Swift 会把 ObjC 里名为 …Notification 的 NSString 常量自动桥接成
+            // Notification.Name，所以这里直接传常量，不能再套一层 Notification.Name(...)。
+            .onReceive(NotificationCenter.default.publisher(for: SLGuestRestartDidFailNotification)) { _ in
                 // 「重启进入容器」是异步的：系统拒绝打开 SLtool 时不会杀进程，
                 // 而是回到这里。必须把错误补上，否则用户只会看到按钮转一圈又恢复。
                 launching = nil
