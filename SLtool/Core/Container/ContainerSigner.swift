@@ -19,50 +19,70 @@ enum ContainerSigner {
     private static let markerFormat = "v4"
 
     /// 实际用于签名的身份
-    private struct SigningIdentity {
+    struct SigningIdentity {
         let keyStore: KeyStore
         let team: Team
         let teamID: String
         let serial: String
+        let password: String
         let source: String
+
+        var certificateDER: Data { keyStore.certificate.rawDER }
     }
 
-    /// 取签名身份：用户导入的证书（= 给 SLtool 本体签名的那张）优先。
+    /// 取签名身份。
     ///
-    /// 为什么要优先导入证书：guest 是 dlopen 进宿主进程的，内核会比对镜像与进程的签名身份。
-    /// 用自建证书（同团队、不同 key）签出来的 guest 身份不一致，内核在 dlopen 阶段直接 kill 进程
-    /// —— 表现就是点「运行」闪退。LiveContainer 能跑，就是因为它用的是签自己的那张证书。
-    private static func signingIdentity(account: AccountState?) throws -> SigningIdentity {
-        if let imported = ImportedCertificateStore.load() {
-            if imported.isExpired {
-                LogStore.shared.warn("导入的容器证书已过期（\(imported.expiryText)），本次回退自建证书")
-            } else {
-                let keyStore = try KeyStore(p12Data: imported.p12, password: imported.password)
-                return SigningIdentity(keyStore: keyStore,
-                                       team: Team(identifier: imported.teamID,
-                                                  name: imported.subject,
-                                                  type: .free),
-                                       teamID: imported.teamID,
-                                       serial: imported.serial,
-                                       source: "导入证书")
-            }
+    /// 这里的关键不是「用哪张证书更好」，而是**必须用签当前这个 SLtool 进程的那张**。
+    /// guest 是被 dlopen 进宿主进程的 dylib，内核在 `F_ADDFILESIGS_RETURN` 里比的是
+    /// 镜像与进程的签名身份（CMS 里那张叶子证书），团队 ID 相同但换了一把 key 一样被拒。
+    ///
+    /// 所以顺序是：
+    ///   1. 用宿主自己的签名做裁判 —— 谁的证书出现在里面，就用谁；
+    ///   2. 判不出来（宿主是 ad-hoc、没有 CMS 链）时，导入证书优先，其次自建证书。
+    ///
+    /// 这一步同时解释了「为什么 LiveContainer 要求导入证书」：它就是把自己的那张导进来。
+    static func signingIdentity(account: AccountState?) throws -> SigningIdentity {
+        var candidates: [SigningIdentity] = []
+
+        if let imported = ImportedCertificateStore.load(), !imported.isExpired,
+           let keyStore = try? KeyStore(p12Data: imported.p12, password: imported.password) {
+            candidates.append(SigningIdentity(keyStore: keyStore,
+                                              team: Team(identifier: imported.teamID,
+                                                         name: imported.subject,
+                                                         type: .free),
+                                              teamID: imported.teamID,
+                                              serial: imported.serial,
+                                              password: imported.password,
+                                              source: "导入证书"))
         }
 
-        guard let account else {
-            throw SLToolError.notSignedIn
+        if let record = CertificateService.shared.stored(), !record.isExpired,
+           let keyStore = try? CertificateService.shared.keyStore(from: record) {
+            candidates.append(SigningIdentity(keyStore: keyStore,
+                                              team: account?.team ?? Team(identifier: record.teamID,
+                                                                          name: "SLtool 自建证书",
+                                                                          type: .free),
+                                              teamID: record.teamID,
+                                              serial: record.serial,
+                                              password: record.password,
+                                              source: "自建证书"))
         }
-        guard let record = CertificateService.shared.stored(), !record.isExpired else {
-            throw SLToolError.message("没有可用的签名证书，请先在「账号」里登录并准备证书")
+
+        guard !candidates.isEmpty else {
+            throw SLToolError.message("还没有可用的签名证书：请到「设置 → 容器签名证书」导入 .p12，或登录 Apple ID 后刷新证书")
         }
-        guard record.teamID == account.team.identifier else {
-            throw SLToolError.message("本机证书属于团队 \(record.teamID)，与当前团队 \(account.team.identifier) 不一致，请先刷新证书")
+
+        // 宿主有 CMS 链时，以「谁的证书出现在宿主签名里」为唯一依据
+        if HostIdentity.hasCertificateChain, let hostPath = Bundle.main.executablePath {
+            for candidate in candidates
+            where SLCodeSignature.executable(hostPath, embedsCertificate: candidate.certificateDER) {
+                LogStore.shared.info("容器签名身份：\(candidate.source)（与宿主一致） team=\(candidate.teamID)")
+                return candidate
+            }
+            LogStore.shared.warn("没有找到与宿主一致的签名证书，本次用 \(candidates[0].source)；内核可能拒绝加载 guest")
         }
-        let keyStore = try CertificateService.shared.keyStore(from: record)
-        return SigningIdentity(keyStore: keyStore,
-                               team: account.team,
-                               teamID: record.teamID,
-                               serial: record.serial,
-                               source: "自建证书")
+
+        return candidates[0]
     }
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
@@ -78,10 +98,11 @@ enum ContainerSigner {
     static func ensureSigned(bundleURL: URL,
                              bundleID: String,
                              account: AccountState?,
+                             resolvedIdentity: SigningIdentity? = nil,
                              fallbackProfile: Data? = nil,
                              pristineExecutable: URL? = nil,
                              reprepare: (() throws -> Void)? = nil) async throws {
-        let identity = try signingIdentity(account: account)
+        let identity = try resolvedIdentity ?? signingIdentity(account: account)
         guard let execURL = executableURL(of: bundleURL) else {
             throw SLToolError.message("容器应用缺少主程序，无法签名")
         }

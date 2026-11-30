@@ -196,22 +196,22 @@ final class ContainerManager: ObservableObject {
         guard let bundle = appBundleURL(for: app) else {
             throw SLToolError.message("找不到 \(app.name) 的应用包，请重新导入")
         }
-        // 密码来源：导入证书优先（它就是宿主本体的签名身份），没有再用自建证书
-        let imported = ImportedCertificateStore.load()
-        let password: String
-        if let imported, !imported.isExpired {
-            password = imported.password
-        } else if let record = CertificateService.shared.stored(), !record.isExpired {
-            password = record.password
-        } else {
-            throw SLToolError.message("还没有可用的签名证书：请登录 Apple ID，或到「设置 → 容器签名证书」导入 .p12")
-        }
+        // 先把签名身份定下来：密码、重签、身份判定都必须来自同一张证书，
+        // 否则会出现「用 A 的密码、拿 B 去签」这种自相矛盾的状态。
+        let identity = try ContainerSigner.signingIdentity(account: AppModel.shared.account)
+        // 宿主没有 CMS 证书链（被工具重签成 ad-hoc）时无从比对，只能按"不一致"处理
+        let identityMatched: Bool = {
+            guard HostIdentity.hasCertificateChain,
+                  let hostPath = Bundle.main.executablePath else { return false }
+            return SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
+        }()
+
         guard let execURL = ContainerSigner.executableURL(of: bundle) else {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
         }
 
         // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
-        try SLContainerRuntime.setCertificatePassword(password)
+        try SLContainerRuntime.setCertificatePassword(identity.password)
 
         // 2. 目录契约 + dylibify（幂等，已转换过就不再动 Mach-O）
         _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
@@ -221,6 +221,7 @@ final class ContainerManager: ObservableObject {
         try await ContainerSigner.ensureSigned(bundleURL: bundle,
                                                bundleID: app.bundleIdentifier,
                                                account: AppModel.shared.account,
+                                               resolvedIdentity: identity,
                                                fallbackProfile: hostProfile,
                                                pristineExecutable: pristineExecutable(for: app),
                                                reprepare: {
@@ -230,22 +231,19 @@ final class ContainerManager: ObservableObject {
         // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
         //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
         //    就是这么来的），所以这里只在结构校验失败时阻断。
-        let expectedTeam = (imported?.isExpired == false ? imported?.teamID : nil)
-            ?? CertificateService.shared.stored()?.teamID
         if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
                                                  expectedID: app.bundleIdentifier,
-                                                 teamID: expectedTeam) {
+                                                 teamID: identity.teamID) {
             throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
         }
 
         // 5. 告诉 guest 侧身份是否一致：一致就让 dyld 走真实校验（LC 同款），
         //    不一致才装 fcntl 豁免把加载推过去。
-        let identityMatched = imported.map { HostIdentity.matches($0) } ?? false
         SLContainerRuntime.setGuestIdentityMatched(identityMatched)
 
         // 6. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
         try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
-        LogStore.shared.info("容器启动：\(app.name)（身份一致=\(identityMatched ? "是" : "否")）")
+        LogStore.shared.info("容器启动：\(app.name)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
     }
 
     /// guest 上次启动失败时写入的错误，宿主界面下次起来后取出来展示

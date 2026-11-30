@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
 struct ContainerCertificateView: View {
     @State private var imported: ImportedCertificate?
     @State private var hostTeam: String?
+    @State private var activeSource = "未准备"
+    @State private var activeMatched = false
     @State private var showPicker = false
     @State private var pendingData: Data?
     @State private var pendingName = ""
@@ -48,6 +50,7 @@ struct ContainerCertificateView: View {
         .onAppear {
             imported = ImportedCertificateStore.load()
             hostTeam = HostIdentity.teamID
+            refreshActiveIdentity()
         }
     }
 
@@ -57,28 +60,27 @@ struct ContainerCertificateView: View {
         SLCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Image(systemName: matched ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                    Image(systemName: activeMatched ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(matched ? SLTheme.success : SLTheme.warning)
-                    Text(matched ? "身份已对齐" : "身份未对齐")
+                        .foregroundStyle(activeMatched ? SLTheme.success : SLTheme.warning)
+                    Text(activeMatched ? "身份已对齐" : "身份未对齐")
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     infoRow("宿主（SLtool 本体）", hostTeam ?? "未读取到")
-                    infoRow("guest 签名使用", imported.map { "\($0.teamID) · \(String($0.serial.prefix(8)))" }
-                            ?? (CertificateService.shared.stored().map { "自建证书 \($0.teamID)" } ?? "未准备"))
-                    if let imported {
-                        infoRow("证书比对", HostIdentity.matches(imported)
-                                ? "与宿主完全一致"
-                                : (imported.isExpired ? "已过期" : "不在宿主签名中"))
+                    infoRow("guest 会使用", activeSource)
+                    if let imported, !activeMatched {
+                        infoRow("导入证书", imported.isExpired
+                                ? "已过期（\(imported.expiryText)）"
+                                : "不在宿主签名中")
                     }
                 }
 
-                Text(matched
-                     ? "容器应用与你安装 SLtool 时用的证书保持同一身份，内核不会再在 dlopen 阶段终止进程。"
-                     : "内核比的是签名里那张证书本身，团队 ID 相同也不算一致。没对齐时点「运行」会被系统直接终止。")
+                Text(activeMatched
+                     ? "容器应用与宿主处于同一签名身份，内核不会再在 dlopen 阶段终止进程。"
+                     : "内核比的是签名里那张证书本身，团队 ID 相同也不算一致。没对齐时点「运行」会被系统直接终止——导入安装 SLtool 时用的那张 .p12 即可。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -100,9 +102,20 @@ struct ContainerCertificateView: View {
         }
     }
 
-    private var matched: Bool {
-        guard let imported else { return false }
-        return HostIdentity.matches(imported)
+    /// 真正会被用到的那张证书，以及它是不是宿主自己的
+    private func refreshActiveIdentity() {
+        guard let identity = try? ContainerSigner.signingIdentity(account: nil) else {
+            activeSource = "未准备"
+            activeMatched = false
+            return
+        }
+        activeSource = "\(identity.source) · \(String(identity.serial.prefix(8)))"
+        if HostIdentity.hasCertificateChain, let hostPath = Bundle.main.executablePath {
+            activeMatched = SLCodeSignature.executable(hostPath,
+                                                       embedsCertificate: identity.certificateDER)
+        } else {
+            activeMatched = identity.teamID == hostTeam
+        }
     }
 
     // MARK: - 已导入证书
@@ -276,6 +289,7 @@ struct ContainerCertificateView: View {
                 ImportedCertificateStore.clear()
                 imported = nil
                 confirmRemove = false
+                refreshActiveIdentity()
                 withAnimation { toast = "已移除导入的证书" }
             } onCancel: {
                 confirmRemove = false
@@ -348,6 +362,7 @@ struct ContainerCertificateView: View {
         ImportedCertificateStore.save(certificate)
         imported = certificate
         error = nil
+        refreshActiveIdentity()
         withAnimation { toast = "证书已导入" }
         LogStore.shared.info("导入容器签名证书 team=\(certificate.teamID) serial=\(certificate.serial.prefix(12))")
 

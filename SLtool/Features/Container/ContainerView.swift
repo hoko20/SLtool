@@ -15,12 +15,18 @@ struct ContainerView: View {
     @State private var showErrorDetail = false
 
     /// 导入的证书就是宿主本体的签名身份，有它就不必再登录 Apple ID
-    private var importedCertificate: ImportedCertificate? {
-        guard let value = ImportedCertificateStore.load(), !value.isExpired else { return nil }
-        return value
+    /// 只要有一张可用的签名证书就能跑，不一定非要登录
+    private var availableCertificate: String? {
+        if let imported = ImportedCertificateStore.load(), !imported.isExpired {
+            return "导入证书 · \(imported.teamID)"
+        }
+        if let record = CertificateService.shared.stored(), !record.isExpired {
+            return "自建证书 · \(record.teamID)"
+        }
+        return nil
     }
-    private var signedIn: Bool { model.signedIn || importedCertificate != nil }
-    private var runtimeReady: Bool { importedCertificate != nil || (model.signedIn && model.certificateReady) }
+    private var signedIn: Bool { model.signedIn || availableCertificate != nil }
+    private var runtimeReady: Bool { availableCertificate != nil || (model.signedIn && model.certificateReady) }
 
     var body: some View {
         NavigationStack {
@@ -164,8 +170,8 @@ struct ContainerView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let importedCertificate {
-            Text("容器应用使用导入证书（\(importedCertificate.teamID)）签名，与宿主同身份。改动证书后下次运行会自动重签。")
+        if let certificate = availableCertificate {
+            Text("容器应用使用 \(certificate) 签名。改动签名身份后下次运行会自动重签。")
         } else if !signedIn {
             Text("容器以 JITLess 模式运行，需要先登录 Apple ID。登录后会自动准备签名证书；已导入的应用会保留。")
                 .foregroundStyle(SLTheme.warning)
