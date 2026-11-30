@@ -943,11 +943,12 @@ final class AppModel: ObservableObject {
             }
             appIDs = list.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
             appIDLimit = Self.appIDLimit(for: currentTeamType())
-            quotaUpdatedAt = Date()
+            let stamp = Date()
+            quotaUpdatedAt = stamp
             quotaError = nil
             store.write(appIDs, to: "quota.appIDs")
             store.write(appIDLimit, to: "quota.limit")
-            if let quotaUpdatedAt { store.write(quotaUpdatedAt, to: "quota.updatedAt") }
+            store.write(stamp, to: "quota.updatedAt")
         } catch {
             // 不清空、不改 sessionCheck：保留上次的列表，只标记这次没拉到
             quotaError = error.localizedDescription
@@ -971,8 +972,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private static func appIDLimit(for team: Team) -> Int {
-        team.type == .free ? 10 : 100
+    private static func appIDLimit(for type: TeamType) -> Int {
+        type == .free ? 10 : 100
     }
 
     /// 续签 SLtool 自身：把自己的包重签后装回去，数据保留
