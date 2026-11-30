@@ -1,8 +1,34 @@
 import AppIntents
 import Foundation
 
+/// AppModel 是 @MainActor；AppIntent.perform 不在主 actor 上。
+/// 集中放 @MainActor 桥接方法，perform 只需 await 调用。
+@MainActor
+private enum IntentBridge {
+    static var signedIn: Bool { AppModel.shared.signedIn }
+
+    static func refreshAll() -> Int {
+        let count = AppModel.shared.installed.count
+        Task { await AppModel.shared.refreshAll() }
+        return count
+    }
+
+    static func refreshSelf() async throws {
+        try await AppModel.shared.refreshSelf()
+    }
+
+    static func refreshApp(named name: String) async throws -> String? {
+        let target = AppModel.shared.installed.first {
+            $0.name.localizedCaseInsensitiveContains(name) ||
+            $0.bundleIdentifier.localizedCaseInsensitiveContains(name)
+        }
+        guard let target else { return nil }
+        try await AppModel.shared.refresh(app: target)
+        return target.name
+    }
+}
+
 /// Siri / 快捷指令：一键续签全部应用（含 SLtool 自身）。
-/// openAppWhenRun = false，纯后台执行，避免每次都把界面弹出来。
 struct RefreshAllAppsIntent: AppIntent {
     static var title: LocalizedStringResource = "续签全部应用"
     static var description = IntentDescription("刷新所有已安装应用的签名，包含 SLtool 自身。")
@@ -12,15 +38,11 @@ struct RefreshAllAppsIntent: AppIntent {
     var includeSelf: Bool
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        // AppModel 是 @MainActor，Intent 的方法不在主 actor 上，所有访问都要切回主线程
-        let summary = await MainActor.run { () -> String in
-            let model = AppModel.shared
-            guard model.signedIn else { return "请先登录 Apple ID 再续签" }
-            let before = model.installed.count
-            Task { await model.refreshAll() }
-            return "已开始续签，共 \(before) 个应用（含自身：\(includeSelf ? "是" : "否")）。"
+        guard await IntentBridge.signedIn else {
+            return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
-        return .result(dialog: summary)
+        let count = await IntentBridge.refreshAll()
+        return .result(dialog: IntentDialog("已开始续签，共 \(count) 个应用（含自身：\(includeSelf ? "是" : "否")）。"))
     }
 }
 
@@ -31,13 +53,14 @@ struct RefreshSelfIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let signedIn = await MainActor.run { AppModel.shared.signedIn }
-        guard signedIn else { return .result(dialog: "请先登录 Apple ID 再续签") }
+        guard await IntentBridge.signedIn else {
+            return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
+        }
         do {
-            try await MainActor.run { try await AppModel.shared.refreshSelf() }
-            return .result(dialog: "SLtool 自身续签成功，重启后生效")
+            try await IntentBridge.refreshSelf()
+            return .result(dialog: IntentDialog("SLtool 自身续签成功，重启后生效"))
         } catch {
-            return .result(dialog: "续签失败：\(error.localizedDescription)")
+            return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
     }
 }
@@ -52,20 +75,17 @@ struct RefreshAppByNameIntent: AppIntent {
     var appName: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let signedIn = await MainActor.run { AppModel.shared.signedIn }
-        guard signedIn else { return .result(dialog: "请先登录 Apple ID 再续签") }
-        let target = await MainActor.run { () -> InstalledApp? in
-            AppModel.shared.installed.first {
-                $0.name.localizedCaseInsensitiveContains(appName) ||
-                $0.bundleIdentifier.localizedCaseInsensitiveContains(appName)
-            }
+        guard await IntentBridge.signedIn else {
+            return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
-        guard let target else { return .result(dialog: "没有找到名为 \(appName) 的应用") }
         do {
-            try await MainActor.run { try await AppModel.shared.refresh(app: target) }
-            return .result(dialog: "\(target.name) 续签成功")
+            if let name = try await IntentBridge.refreshApp(named: appName) {
+                return .result(dialog: IntentDialog("\(name) 续签成功"))
+            } else {
+                return .result(dialog: IntentDialog("没有找到名为 \(appName) 的应用"))
+            }
         } catch {
-            return .result(dialog: "\(target.name) 续签失败：\(error.localizedDescription)")
+            return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
     }
 }
