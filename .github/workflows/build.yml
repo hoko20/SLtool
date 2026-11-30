@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "运行器镜像（macos-15 容量大，macos-26 常排队）"
+        description: "运行器镜像（默认 macos-26；急着出包可改 macos-15）"
         type: choice
-        default: macos-15
+        default: macos-26
         options:
           - macos-15
           - macos-26
@@ -19,10 +19,10 @@ concurrency:
 
 jobs:
   build:
-    # macos-26（Tahoe）镜像的托管机容量很小，经常排队十几分钟甚至更久；
-    # macos-15 同样预装 Xcode 26.x + iOS 26.x SDK，对 deploymentTarget 26.0 的构建完全等价，
-    # 排队基本是秒级分配。需要 Tahoe 特性时手动跑 workflow 并选 macos-26 即可。
-    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
+    # 默认按用户要求跑 macos-26（Tahoe）。
+    # 注意该镜像容量小，排队 15 分钟以上是常态，偶尔会因排队超时被 GitHub 丢掉（需重跑）；
+    # 急着出包时可用 workflow_dispatch 选 macos-15（同样是 Xcode 26.x + iOS 26 SDK）。
+    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
     timeout-minutes: 60
     permissions:
       contents: write
