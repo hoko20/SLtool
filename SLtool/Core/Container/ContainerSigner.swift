@@ -100,17 +100,35 @@ enum ContainerSigner {
     /// 每次重绘都会问一次。
     static func hostIdentityMatch(account: AccountState?) -> (matched: Bool, source: String)? {
         if hostMatchComputed { return hostMatchCache }
-        hostMatchComputed = true
 
         guard HostIdentity.hasCertificateChain,
               let hostPath = HostIdentity.executablePath,
               let identity = try? signingIdentity(account: account) else {
-            hostMatchCache = nil
+            // 证书还没准备好 / 宿主没有 CMS 链时**不要**缓存 nil：
+            // 证书是登录后台补齐的，缓存住"不知道"会让运行按钮永远停留在可点状态，
+            // 明明身份不一致却还能按下去 —— 用户看到的又是一次闪退。
             return nil
         }
         let matched = SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
+        // 一旦确认「这张证书就是签宿主的那张」，就地把它钉住。
+        // 以后 CertificateService 若换了证书，ensure 会先停下来要求重签自身，
+        // 而不是拿一张宿主从没见过的证书去签 guest（那必然又闪退一次）。
+        if matched {
+            SigningPinStore.pin(serial: identity.serial, teamID: identity.teamID)
+        }
         hostMatchCache = (matched, identity.source)
+        hostMatchComputed = true
         return hostMatchCache
+    }
+
+    /// 运行按钮是否该被禁用。
+    ///
+    /// - `false`：已经确认身份不一致 —— 一定跑不起来（内核比的是证书本身），按钮必须灰掉。
+    /// - `true`：身份一致，或者宿主没有 CMS 链（ad-hoc / TrollStore 安装）导致无法判断。
+    ///   后者不能武断拦下来：那种环境下内核本来就不校验身份，拦住只会把唯一能跑的情况也堵死。
+    static func shouldBlockLaunch(account: AccountState?) -> Bool {
+        guard let diagnosis = hostIdentityMatch(account: account) else { return false }
+        return !diagnosis.matched
     }
 
     /// 导入 / 移除证书后必须调用，否则界面还拿着旧结论

@@ -37,6 +37,11 @@ final class AppModel: ObservableObject {
     @Published var certificateExpiry: Date?
     /// 容器运行所需证书是否就绪。登录本身不建证书，需要在登录后补齐。
     @Published var certificateReady = false
+    /// 最近一次「准备容器证书」失败的原因。界面直接展示它，
+    /// 而不是固定的「请检查网络与 Apple ID」——那句话对 1100/证书名额满/团队不符毫无区分度。
+    @Published var certificateError: String?
+    /// 是否正在用自建证书重签并重装自身（对齐宿主与 guest 的签名身份）
+    @Published var aligningSelfSigning = false
     @Published var loadingQuota = false
     /// 本地缓存占用（后台统计后缓存，避免每帧遍历目录）
     @Published private(set) var cacheBytes: Int64 = 0
@@ -225,6 +230,9 @@ final class AppModel: ObservableObject {
         certificateExpiry = record.expiry
         try? SLContainerRuntime.setCertificatePassword(record.password)
         certificateReady = true
+        certificateError = nil
+        // 证书是这次才读到的：之前判定「不知道身份」的结果已经过期
+        ContainerSigner.invalidateHostIdentityMatch()
         // 清掉上次失败残留的 "JITLess mode is required" 错误
         SLContainerRuntime.clearGuestLaunchState()
     }
@@ -370,8 +378,38 @@ final class AppModel: ObservableObject {
 
     /// 为容器补齐签名证书：已有缓存则复用，否则向 Apple 申请。
     /// 与「安装/刷新」共用同一份缓存，不会重复占用证书名额。
-    func ensureCertificateForContainer() async {
-        guard let current = account else { return }
+    ///
+    /// - Returns: 失败时的可读原因；成功为 nil。调用方直接把原因摆到界面上，
+    ///   不要再统一成「请检查网络」。
+    /// - Parameter allowNewCertificate: 是否允许在原有证书不可用时换一张新的。
+    ///   默认 false：容器运行不接受"悄悄换证书"（换了 guest 就和宿主对不上）；
+    ///   只有「重签自身」这条会把宿主一起换掉的路径才允许传 true。
+    @discardableResult
+    func ensureCertificateForContainer(allowNewCertificate: Bool = false) async -> String? {
+        guard let current = account else {
+            certificateReady = false
+            certificateError = "还没有登录 Apple ID，无法签发容器签名证书。"
+            return certificateError
+        }
+
+        // 钉住校验：本地这张证书如果已经不是「签宿主的那张」，就不再往 Apple 要新的 ——
+        // 新证书只会让 guest 更不可能和宿主一致，正确动作是重签自身。
+        // 本地记录丢失（重装 / 清数据）同样走这条：那时更要先对齐，否则就是拿一张
+        // 宿主从没见过的证书去签 guest。
+        if !allowNewCertificate, let pin = SigningPinStore.load() {
+            let stored = CertificateService.shared.stored()
+            let drifted = stored.map { !SigningPinStore.matches(serial: $0.serial) } ?? true
+            if drifted {
+                certificateReady = false
+                let currentText = stored.map { "\($0.teamID) · \(String($0.serial.prefix(8)))" } ?? "无"
+                certificateError = """
+                本机证书已经不是签 SLtool 的那张（宿主用 \(pin.teamID) · \(String(pin.serial.prefix(8)))，现在是 \(currentText)）。\
+                继续用它签容器应用只会和宿主对不上，请点「一键对齐：用这张证书重签 SLtool 本体」。
+                """
+                return certificateError
+            }
+        }
+
         do {
             let record = try await CertificateService.shared.ensure(team: current.team,
                                                                     session: current.session)
@@ -379,10 +417,54 @@ final class AppModel: ObservableObject {
             try? SLContainerRuntime.setCertificatePassword(record.password)
             SLContainerRuntime.clearGuestLaunchState()
             certificateReady = true
+            certificateError = nil
+            // 新证书可能换了张（门户上旧的被吊销），身份判定必须重算，
+            // 否则运行按钮会拿着上一张证书的结论做灰化决定。
+            ContainerSigner.invalidateHostIdentityMatch()
             LogStore.shared.info("容器证书已就绪，可直接运行 APP")
+            return nil
         } catch {
+            certificateReady = false
+            certificateError = "证书签发失败：\(error.localizedDescription)"
             LogStore.shared.warn("容器证书准备失败：\(error.localizedDescription)")
+            return certificateError
         }
+    }
+
+    /// 让宿主与容器 guest 使用同一张证书 —— SideStore 的做法。
+    ///
+    /// 宿主的签名在「安装那一刻」就写死了，App 自己改不了正在执行的二进制；
+    /// 唯一的出路是**用同一张证书把自身重签后再覆盖安装一次**。
+    /// 装完之后：宿主 = 这张证书，guest 也用这张证书 → 内核在 dlopen 时没有任何理由拒绝。
+    ///
+    /// 这里刻意复用 `refreshSelf()`（内部走 CertificateService 缓存的那张 p12），
+    /// 而不去"换一张新证书"：换新的只会让两边继续不一致。
+    func alignHostSigningIdentity() async throws {
+        guard signedIn else { throw SLToolError.notSignedIn }
+        guard pairing != nil else { throw SLToolError.pairingMissing }
+
+        aligningSelfSigning = true
+        defer { aligningSelfSigning = false }
+
+        // 先确保容器证书就绪，这一步失败就没必要往下走。
+        // 这里允许换新证书：本方法本来就会把宿主一起换成这张，两边仍然一致。
+        if let reason = await ensureCertificateForContainer(allowNewCertificate: true) {
+            throw SLToolError.message(reason)
+        }
+
+        try await refreshSelf()
+
+        // 记住这次真正把宿主签下来的那张证书：之后谁想再换证书，都得先过这一关
+        if let record = CertificateService.shared.stored() {
+            SigningPinStore.pin(serial: record.serial, teamID: record.teamID)
+        }
+
+        // 内存里的结论、以及每个 guest 的 SLSignMarker 全部作废：
+        // 宿主身份变了，旧签名对新进程毫无意义。
+        ContainerSigner.invalidateHostIdentityMatch()
+        ContainerSigner.invalidateAll()
+        banner = "签名身份已对齐：SLtool 已用容器同一张证书重装，完全退出后重新打开再运行容器应用"
+        LogStore.shared.info("已用容器证书重签自身，宿主与 guest 身份将对齐")
     }
 
     // MARK: - 账号授权文件
@@ -513,19 +595,19 @@ final class AppModel: ObservableObject {
                                  title: url.deletingPathExtension().lastPathComponent,
                                  subtitle: "准备中…")
 
-        let account = try await renewedAccount()
-
         var runSettings = settings
         if let stripExtensionsOverride {
             runSettings.stripExtensions = stripExtensionsOverride
         }
 
         do {
-            let record = try await pipeline.install(ipa: url,
-                                                    account: account,
-                                                    pairing: pairing,
-                                                    settings: runSettings,
-                                                    forceUseTeamID: forceUseTeamID)
+            let record = try await runWithRenewedSession { account in
+                try await self.pipeline.install(ipa: url,
+                                                account: account,
+                                                pairing: pairing,
+                                                settings: runSettings,
+                                                forceUseTeamID: forceUseTeamID)
+            }
             upsert(record)
             banner = "\(record.name) 安装完成"
             completeTask()
@@ -585,8 +667,9 @@ final class AppModel: ObservableObject {
         }
 
         do {
-            let account = try await renewedAccount()
-            let updated = try await pipeline.refresh(app: app, account: account, pairing: pairing, settings: settings)
+            let updated = try await runWithRenewedSession { account in
+                try await self.pipeline.refresh(app: app, account: account, pairing: pairing, settings: self.settings)
+            }
             upsert(updated)
             banner = "\(updated.name) 已刷新"
             if bulkTotal == 0 { completeTask() }
@@ -669,7 +752,7 @@ final class AppModel: ObservableObject {
         certificateExpiry = CertificateService.shared.stored()?.expiry
 
         do {
-            let current = try await renewedAccount()
+            let current = try await operationAccount()
             let list = try await ProvisioningService.shared.fetchAppIDs(team: current.team, session: current.session)
             appIDs = list.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
             appIDLimit = Self.appIDLimit(for: current.team)
@@ -704,14 +787,15 @@ final class AppModel: ObservableObject {
         let current = installed.first(where: { $0.isCurrentApp })
 
         do {
-            let account = try await renewedAccount()
             var runSettings = settings
             // 冲突重试时直接把团队后缀开关打开，保证这次一定带上团队 ID
             if forceUseTeamID { runSettings.selfSignUsesTeamID = true }
-            let record = try await pipeline.installSelf(account: account,
-                                                        pairing: pairing,
-                                                        settings: runSettings,
-                                                        previous: current)
+            let record = try await runWithRenewedSession { account in
+                try await self.pipeline.installSelf(account: account,
+                                                    pairing: pairing,
+                                                    settings: runSettings,
+                                                    previous: current)
+            }
             upsert(record)
             banner = "SLtool 已续签，重新打开后生效"
             completeTask()
@@ -785,6 +869,56 @@ final class AppModel: ObservableObject {
         let result = try await task.value
         lastSessionRefresh = Date()
         return result
+    }
+
+    /// 拿一份会话去执行一次 Apple 侧操作；中途被判 1100 就静默重登、**自动重试一次**。
+    ///
+    /// 这是「点刷新/续签提示登录失效，多试几次又好了」的根治点：
+    /// 令牌在 Apple 侧随时可能被提前作废（同一 Apple ID 在别的工具登录过、
+    /// 或者长时间空闲），操作开始时的校验通过、几十秒后调开发者接口就吃到 1100。
+    /// 以前这会把 1100 直接抛到界面，用户只能自己再点一次；现在第一次失败就地续期重跑，
+    /// 用户看到的是一次成功的刷新，而不是一句"登录失效"。
+    private func runWithRenewedSession<T>(_ body: (AccountState) async throws -> T) async throws -> T {
+        let account = try await operationAccount()
+        do {
+            return try await body(account)
+        } catch {
+            guard AuthService.isSessionExpired(error) else { throw error }
+            LogStore.shared.warn("操作过程中命中 1100，静默重登后自动重试一次")
+            let fresh = try await renewedAccount(force: true)
+            do {
+                let result = try await body(fresh)
+                banner = "登录态已自动续期，操作已重试成功"
+                return result
+            } catch {
+                // 第二次仍然 1100：此时才把"需要重新登录"交给用户，
+                // 之前的失败不再重复展示，避免两层错误信息互相矛盾。
+                if AuthService.isSessionExpired(error) {
+                    sessionCheck = .invalid(error.localizedDescription)
+                    throw SLToolError.message("Apple 连续判定会话过期（1100）。已尝试静默重登仍未通过，请到登录页重新登录一次（凭据会记在本机，下次可自动续期）")
+                }
+                throw error
+            }
+        }
+    }
+
+    /// 一次 Apple 侧操作该用哪份会话。
+    ///
+    /// 令牌还新鲜（离过期 > 45 分钟）时**不校验**，只把 anisette 换成新的：
+    /// 校验本身就是一次认证请求，也是 1100 最常见的来源；而 anisette 必须换，
+    /// 否则拿着几小时前的机器数据去调开发者接口，照样会被判过期。
+    private func operationAccount() async throws -> AccountState {
+        guard let current = account else { throw SLToolError.notSignedIn }
+        let expiry = current.session.expirationDate
+        let fresh = !current.session.isExpired
+            && (expiry.map { $0.timeIntervalSinceNow > Self.renewLeadTime } ?? false)
+        guard fresh else { return try await renewedAccount() }
+
+        var updated = current
+        if let renewed = try? await AuthService.shared.freshen(current.session, settings: settings) {
+            updated.session = renewed
+        }
+        return updated
     }
 
     /// 真正的续期动作：校验 → 过期就静默重登 → 都失败才让用户重新登录
@@ -911,12 +1045,13 @@ final class AppModel: ObservableObject {
         }
         activeTask = InstallTask(kind: .resign(app), title: app.name, subtitle: "准备重签…")
         do {
-            let account = try await renewedAccount()
-            let updated = try await pipeline.refresh(app: app,
-                                                     account: account,
-                                                     pairing: pairing,
-                                                     settings: settings,
-                                                     forceRenewProfiles: true)
+            let updated = try await runWithRenewedSession { account in
+                try await self.pipeline.refresh(app: app,
+                                                account: account,
+                                                pairing: pairing,
+                                                settings: self.settings,
+                                                forceRenewProfiles: true)
+            }
             upsert(updated)
             banner = "\(updated.name) 已重签（新证书）"
             completeTask()
@@ -935,13 +1070,14 @@ final class AppModel: ObservableObject {
         }
         activeTask = InstallTask(kind: .reinstall(app), title: app.name, subtitle: "准备重装…")
         do {
-            let account = try await renewedAccount()
             // 不复用暂存：走一次完整解包，等价于全新安装
-            let updated = try await pipeline.refresh(app: app,
-                                                     account: account,
-                                                     pairing: pairing,
-                                                     settings: settings,
-                                                     reuseStaging: false)
+            let updated = try await runWithRenewedSession { account in
+                try await self.pipeline.refresh(app: app,
+                                                account: account,
+                                                pairing: pairing,
+                                                settings: self.settings,
+                                                reuseStaging: false)
+            }
             upsert(updated)
             banner = "\(updated.name) 已重新安装"
             completeTask()
@@ -983,12 +1119,13 @@ final class AppModel: ObservableObject {
         }
         activeTask = InstallTask(kind: .reinstall(app), title: app.name, subtitle: "正在激活…")
         do {
-            let account = try await renewedAccount()
-            let updated = try await pipeline.refresh(app: app,
-                                                     account: account,
-                                                     pairing: pairing,
-                                                     settings: settings,
-                                                     reuseStaging: false)
+            let updated = try await runWithRenewedSession { account in
+                try await self.pipeline.refresh(app: app,
+                                                account: account,
+                                                pairing: pairing,
+                                                settings: self.settings,
+                                                reuseStaging: false)
+            }
             var record = updated
             record.isDeactivated = false
             upsert(record)
@@ -1017,13 +1154,14 @@ final class AppModel: ObservableObject {
         }
         activeTask = InstallTask(kind: .reinstall(app), title: app.name, subtitle: "准备重装…")
         do {
-            let account = try await renewedAccount()
-            let updated = try await pipeline.refresh(app: app,
-                                                     account: account,
-                                                     pairing: pairing,
-                                                     settings: settings,
-                                                     forceRenewProfiles: true,
-                                                     reuseStaging: false)
+            let updated = try await runWithRenewedSession { account in
+                try await self.pipeline.refresh(app: app,
+                                                account: account,
+                                                pairing: pairing,
+                                                settings: self.settings,
+                                                forceRenewProfiles: true,
+                                                reuseStaging: false)
+            }
             upsert(updated)
             banner = "\(updated.name) 已重新安装"
             completeTask()

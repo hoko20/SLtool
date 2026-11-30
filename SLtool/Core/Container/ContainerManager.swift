@@ -249,6 +249,17 @@ final class ContainerManager: ObservableObject {
         guard let bundle = appBundleURL(for: app) else {
             throw SLToolError.message("找不到 \(app.name) 的应用包，请重新导入")
         }
+        // 身份已确认不一致时不再「试一次」：内核会在进 main 之后无信号 SIGKILL，
+        // 用户什么都看不到，只留下一次闪退记录。这里直接给出可执行的出口。
+        if let diagnosis = ContainerSigner.hostIdentityMatch(account: AppModel.shared.account),
+           !diagnosis.matched {
+            throw SLToolError.message("""
+            \(app.name) 现在跑不起来：容器应用由\(diagnosis.source)签名，和 SLtool 本体不是同一张证书。
+
+            内核只认签宿主的那一张，进入 main 之后会直接终止进程（无信号、无界面）。
+            点 APP 页下方「一键对齐：用这张证书重签 SLtool 本体」，装完完全退出重开即可。
+            """)
+        }
         // 先把签名身份定下来：密码、重签、身份判定都必须来自同一张证书，
         // 否则会出现「用 A 的密码、拿 B 去签」这种自相矛盾的状态。
         let identity = try ContainerSigner.signingIdentity(account: AppModel.shared.account)
@@ -315,15 +326,15 @@ final class ContainerManager: ObservableObject {
 
 
                 [身份] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张。\
-                内核只认宿主自己那张：设置 → 容器签名证书 → 用自建证书重签并重装 SLtool。
+                内核只认宿主自己那张：点 APP 页下方「一键对齐」，或到 设置 → 容器签名证书 导入宿主同身份 .p12。
                 """
             }
         } else {
             message += """
 
 
-            [身份] guest 与宿主不是同一张证书签的。设置 → 容器签名证书 → \
-            用自建证书重签并重装 SLtool，重启后宿主与 guest 自动一致。
+            [身份] guest 与宿主不是同一张证书签的。点 APP 页下方「一键对齐：用这张证书重签 SLtool 本体」，\
+            装完完全退出重开，宿主与 guest 就自动一致。
             """
         }
         return message

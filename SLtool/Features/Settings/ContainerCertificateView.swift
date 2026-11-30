@@ -198,10 +198,13 @@ struct ContainerCertificateView: View {
         resigningSelf = true
         defer { resigningSelf = false }
         do {
-            try await model.refreshSelf()
+            // 与 APP 页的「一键对齐」走同一条路径：先确保容器证书就绪，
+            // 再用**同一张**证书重签并覆盖安装自身，避免两边各拿一张证书。
+            try await model.alignHostSigningIdentity()
             selfResignMessage = "已重签并覆盖安装。完全退出后重新打开 SLtool，新签名才会生效；之后再运行容器应用。"
             ContainerSigner.invalidateHostIdentityMatch()
             ContainerSigner.invalidateAll()
+            refreshActiveIdentity()
         } catch {
             self.error = "重签失败：\(error.localizedDescription)"
         }
@@ -444,6 +447,11 @@ struct ContainerCertificateView: View {
         ImportedCertificateStore.save(certificate)
         imported = certificate
         error = nil
+        // 这张证书如果是签宿主的那张，就把它钉住 —— 之后容器证书若被换成别的，
+        // 会先要求重签自身，而不是悄悄拿新证书签 guest。
+        if HostIdentity.matches(certificate) {
+            SigningPinStore.pin(serial: certificate.serial, teamID: certificate.teamID)
+        }
         refreshActiveIdentity()
         withAnimation { toast = "证书已导入" }
         LogStore.shared.info("导入容器签名证书 team=\(certificate.teamID) serial=\(certificate.serial.prefix(12))")

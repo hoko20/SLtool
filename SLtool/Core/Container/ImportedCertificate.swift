@@ -115,9 +115,50 @@ enum ImportedCertificateStore {
     }
 }
 
+/// 记录「SLtool 本体是用哪张证书装的」。
+///
+/// 为什么需要钉住：容器 guest 的签名身份不是独立的，它必须等于宿主那张证书。
+/// 而宿主只在「安装那一刻」定型 —— 之后如果 CertificateService 因为原证书被吊销 /
+/// 过期 / 门户查不到而悄悄换了一张新证书，guest 就会用新证书签，两边立刻不一致，
+/// 用户看到的现象是「上次还能用，刷新几次之后突然点运行就闪退」。
+///
+/// 有了这个钉住的值：证书一旦换了，就先停下来要求「重签自身」把宿主换过去，
+/// 而不是继续用一张宿主从来没见过的证书去签 guest。
+struct SigningPin: Codable, Equatable {
+    var serial: String
+    var teamID: String
+    var pinnedAt: Date
+}
+
+enum SigningPinStore {
+    private static let key = "container.signingPin"
+
+    static func load() -> SigningPin? {
+        Store.shared.read(SigningPin.self, from: key)
+    }
+
+    static func save(_ pin: SigningPin) {
+        Store.shared.write(pin, to: key)
+    }
+
+    static func clear() {
+        Store.shared.remove(key)
+    }
+
+    /// 当前这张证书是不是「签宿主的那张」
+    static func matches(serial: String) -> Bool {
+        guard let pin = load() else { return true }
+        return CertificateService.normalizedSerial(pin.serial) == CertificateService.normalizedSerial(serial)
+    }
+
+    /// 用实际用于签名的身份钉一下（重签自身成功后调用）
+    static func pin(serial: String, teamID: String) {
+        save(SigningPin(serial: serial, teamID: teamID, pinnedAt: Date()))
+    }
+}
+
 /// 宿主自身的签名身份：用来判断导入的证书是不是「签我这张」。
-enum HostIdentity {
-    /// 宿主主程序路径。绝不能用 `Bundle.main`：进过 guest 之后它指向容器里的 App，
+enum HostIdentity {    /// 宿主主程序路径。绝不能用 `Bundle.main`：进过 guest 之后它指向容器里的 App，
     /// 拿它去读签名会得出"宿主是 GeoCamera"这种完全错误的结论。
     static var executablePath: String? {
         SLContainerRuntime.hostExecutablePath() ?? Bundle.main.executablePath

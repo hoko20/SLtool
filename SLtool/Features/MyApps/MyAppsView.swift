@@ -694,6 +694,80 @@ private struct AppCard: View {
         min(1, max(0.02, CGFloat(app.daysLeft) / 7))
     }
 
+    /// 菜单入口做成带文字的胶囊。
+    /// 之前只有一个 28pt 的「⋯」圆点，用户根本不知道卡片上有菜单 ——
+    /// 这里显式写出「管理」，同一个菜单也挂到长按（contextMenu）上，两条路都能进。
+    private var menuLabel: some View {
+        HStack(spacing: 3) {
+            Text("管理")
+                .font(.system(size: 11, weight: .semibold))
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .bold))
+        }
+        .foregroundStyle(SLTheme.accent)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(SLTheme.accent.opacity(0.12), in: Capsule())
+    }
+
+    /// 菜单内容：与 SideStore 应用卡片一一对应
+    /// 打开 / 刷新 / 重签 / 重新安装 / 描述文件 / JIT / 备份 / 信息 / 停用 / 删除
+    @ViewBuilder
+    private var menuItems: some View {
+        if app.isCurrentApp {
+            Label("当前运行的 SLtool", systemImage: "checkmark.seal")
+            Button { onSelfRefresh() } label: { Label("续签自身", systemImage: "arrow.clockwise") }
+            Button { onOpen() } label: { Label("打开", systemImage: "arrow.up.forward.app") }
+            Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
+        } else if app.deactivated {
+            // 已停用：只提供激活 / 信息 / 移除记录
+            Section("已停用（不占用设备名额）") {
+                Button { onActivate() } label: { Label("激活（重新安装）", systemImage: "checkmark.circle") }
+            }
+            Section {
+                Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
+                Button(role: .destructive) { onRemoveRecord() } label: { Label("移除记录", systemImage: "trash") }
+            }
+        } else {
+            Section {
+                Button { onOpen() } label: { Label("打开", systemImage: "arrow.up.forward.app") }
+                Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
+                Button { onResign() } label: { Label("重签（换证书）", systemImage: "signature") }
+            }
+            Section {
+                Menu {
+                    Button { onReinstallCache() } label: { Label("从缓存重装", systemImage: "internaldrive") }
+                    Button { onReinstallIPA() } label: { Label("从 IPA 重装…", systemImage: "doc.badge.plus") }
+                } label: {
+                    Label("重新安装", systemImage: "arrow.triangle.2.circlepath")
+                }
+
+                Menu {
+                    Button { onChangeProfile() } label: { Label("更换描述文件…", systemImage: "doc.text") }
+                    Button { onResetProfile() } label: { Label("恢复自动申请", systemImage: "arrow.uturn.backward") }
+                } label: {
+                    Label("Provisioning Profile", systemImage: "checkmark.seal.text.page")
+                }
+
+                Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
+            }
+            Section {
+                Menu {
+                    Button { onBackup() } label: { Label("备份 IPA + 记录", systemImage: "shippingbox") }
+                    Button { onBackupData() } label: { Label("导出应用数据", systemImage: "externaldrive.badge.timemachine") }
+                } label: {
+                    Label("备份", systemImage: "archivebox")
+                }
+                Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
+                Button { onDeactivate() } label: { Label("停用（释放名额）", systemImage: "xmark.circle") }
+            }
+            Section {
+                Button(role: .destructive) { onDelete() } label: { Label("删除应用", systemImage: "trash") }
+                Button { onRemoveRecord() } label: { Label("仅移除记录（保留 App）", systemImage: "trash.slash") }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 13) {
@@ -733,65 +807,11 @@ private struct AppCard: View {
                 Spacer(minLength: 4)
 
                 Menu {
-                    if app.isCurrentApp {
-                        Label("当前运行的 SLtool", systemImage: "checkmark.seal")
-                        Button { onSelfRefresh() } label: { Label("续签自身", systemImage: "arrow.clockwise") }
-                        Button { onOpen() } label: { Label("打开", systemImage: "arrow.up.forward.app") }
-                        Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
-                    } else if app.deactivated {
-                        // 已停用：只提供激活 / 信息 / 移除记录
-                        Section("已停用（不占用设备名额）") {
-                            Button { onActivate() } label: { Label("激活（重新安装）", systemImage: "checkmark.circle") }
-                        }
-                        Section {
-                            Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
-                            Button(role: .destructive) { onRemoveRecord() } label: { Label("移除记录", systemImage: "trash") }
-                        }
-                    } else {
-                        Section {
-                            Button { onOpen() } label: { Label("打开", systemImage: "arrow.up.forward.app") }
-                            Button { onRefresh() } label: { Label("刷新签名", systemImage: "arrow.clockwise") }
-                            Button { onResign() } label: { Label("重签（换证书）", systemImage: "signature") }
-                        }
-                        Section {
-                            Menu {
-                                Button { onReinstallCache() } label: { Label("从缓存重装", systemImage: "internaldrive") }
-                                Button { onReinstallIPA() } label: { Label("从 IPA 重装…", systemImage: "doc.badge.plus") }
-                            } label: {
-                                Label("重新安装", systemImage: "arrow.triangle.2.circlepath")
-                            }
-
-                            Menu {
-                                Button { onChangeProfile() } label: { Label("更换描述文件…", systemImage: "doc.text") }
-                                Button { onResetProfile() } label: { Label("恢复自动申请", systemImage: "arrow.uturn.backward") }
-                            } label: {
-                                Label("Provisioning Profile", systemImage: "checkmark.seal.text.page")
-                            }
-
-                            Button { onJIT() } label: { Label("启用 JIT", systemImage: "bolt.fill") }
-                        }
-                        Section {
-                            Menu {
-                                Button { onBackup() } label: { Label("备份 IPA + 记录", systemImage: "shippingbox") }
-                                Button { onBackupData() } label: { Label("导出应用数据", systemImage: "externaldrive.badge.timemachine") }
-                            } label: {
-                                Label("备份", systemImage: "archivebox")
-                            }
-                            Button { onInfo() } label: { Label("应用信息", systemImage: "info.circle") }
-                            Button { onDeactivate() } label: { Label("停用（释放名额）", systemImage: "xmark.circle") }
-                        }
-                        Section {
-                            Button(role: .destructive) { onDelete() } label: { Label("删除应用", systemImage: "trash") }
-                            Button { onRemoveRecord() } label: { Label("仅移除记录（保留 App）", systemImage: "trash.slash") }
-                        }
-                    }
+                    menuItems
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.05), in: Circle())
+                    menuLabel
                 }
+                .menuOrder(.fixed)
             }
 
             HStack(spacing: 8) {
@@ -813,6 +833,8 @@ private struct AppCard: View {
         }
         .padding(14)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contextMenu { menuItems }
         .opacity(isWorking ? 0.55 : 1)
         .animation(.easeInOut(duration: 0.2), value: isWorking)
         .overlay(

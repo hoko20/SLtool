@@ -101,6 +101,18 @@ final class AuthService {
             || raw.contains("会话已失效")
     }
 
+    /// 只换一份新的 Anisette，不动令牌。
+    ///
+    /// 为什么需要：Apple 会核对 `X-Apple-I-MD*` 里的时间戳与机器标识。
+    /// 几小时前那次校验留下的 anisette 拿去请求开发者接口，很容易被判 1100
+    /// （用户看到的就是"登录失效"，再点一次又好了 —— 第二次刚好赶上新的 anisette）。
+    /// 这里既不校验令牌、也不重登，只把这份一次性数据换新，成本是一次 anisette 节点请求。
+    func freshen(_ session: Session, settings: Settings) async throws -> Session {
+        var renewed = session
+        renewed.anisetteData = try await AnisetteService.shared.fetch(settings: settings)
+        return renewed
+    }
+
     /// 若同步过客户端信息，就用同一套 User-Agent 发往 Apple，保持指纹一致
     private static func makePortal(settings: Settings) -> DeveloperPortal {
         guard let userAgent = AnisetteService.userAgentOverride(from: settings) else {

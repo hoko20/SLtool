@@ -14,10 +14,10 @@ struct ContainerView: View {
     @State private var toast: String?
     @State private var showErrorDetail = false
     @State private var showCertificate = false
-    /// 身份不一致时拦住的那次运行（确认后才真正执行）
-    @State private var identityGateApp: ContainerApp?
-    @State private var identityGateSource = ""
-    @State private var showIdentityGate = false
+    /// 身份不一致时拦下的那次操作：现在运行按钮直接禁用，这里只用于导入完成后的引导
+    @State private var showAlignPrompt = false
+    /// 正在用容器证书重签并重装自身
+    @State private var aligning = false
 
     /// 导入的证书就是宿主本体的签名身份，有它就不必再登录 Apple ID
     /// 只要有一张可用的签名证书就能跑，不一定非要登录
@@ -32,6 +32,18 @@ struct ContainerView: View {
     }
     private var signedIn: Bool { model.signedIn || availableCertificate != nil }
     private var runtimeReady: Bool { availableCertificate != nil || (model.signedIn && model.certificateReady) }
+
+    /// 身份判定结果：nil 表示宿主没有 CMS 链、无从比对（ad-hoc 安装），此时不拦。
+    private var identityDiagnosis: (matched: Bool, source: String)? {
+        ContainerSigner.hostIdentityMatch(account: model.account)
+    }
+
+    /// 运行按钮是否必须禁用。
+    /// 内核比的是 CMS 里那张叶子证书本身 —— 确认不一致时点下去只会闪退一次，
+    /// 所以按钮直接灰掉，把「怎么修」摆到列表下方。
+    private var launchBlocked: Bool {
+        ContainerSigner.shouldBlockLaunch(account: model.account)
+    }
 
     var body: some View {
         NavigationStack {
@@ -159,22 +171,19 @@ struct ContainerView: View {
                         }
                 }
             }
-            .confirmationDialog("签名身份不一致",
-                                isPresented: $showIdentityGate,
+            .confirmationDialog("签名身份与宿主不一致",
+                                isPresented: $showAlignPrompt,
                                 titleVisibility: .visible) {
-                Button("去处理证书") {
-                    identityGateApp = nil
+                Button("用自建证书重签并重装 SLtool") {
+                    Task { await alignIdentity() }
+                }
+                Button("改为导入宿主同身份的 .p12") {
                     showCertificate = true
                 }
-                Button("仍要尝试", role: .destructive) {
-                    guard let app = identityGateApp else { return }
-                    identityGateApp = nil
-                    Task { await performLaunch(app) }
-                }
-                Button("取消", role: .cancel) { identityGateApp = nil }
+                Button("稍后处理", role: .cancel) {}
             } message: {
-                Text("当前用的是\(identityGateSource)，不是安装 SLtool 时的那张证书。"
-                     + "容器应用会在进入 main 之后被系统终止，不会有可用的界面。")
+                Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
+                     + "「重签自身」会把 SLtool 用容器这张证书覆盖安装一次，装完两边天然一致，这是 SideStore 用的办法。")
             }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
@@ -183,6 +192,12 @@ struct ContainerView: View {
                     error = message
                 }
                 model.syncContainerCertificateIfAvailable()
+                // 登录了却还没有证书时现在补一次：没有证书就判不出「宿主与 guest 是否同一身份」，
+                // 运行按钮会停在可点状态，用户点下去又是一次莫名的失败。
+                if availableCertificate == nil, model.signedIn {
+                    await model.ensureCertificateForContainer()
+                    ContainerSigner.invalidateHostIdentityMatch()
+                }
             }
             // 用原始名字串而不是 ObjC 常量：Swift 会把 …Notification 结尾的常量改名成
             // NSNotification.Name.…（不同 SDK 桥接规则还会变），直接写名字串最稳。
@@ -215,34 +230,79 @@ struct ContainerView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let diagnosis = ContainerSigner.hostIdentityMatch(account: model.account), !diagnosis.matched {
+        if let diagnosis = identityDiagnosis, !diagnosis.matched {
             // 这一条是「点运行就闪退 / 跳回 APP 页」最根本的原因：
             // guest 不是用签宿主本体的那张证书签的，内核会在它真正跑起来时把它掐掉。
-            // 与其让用户一遍遍点运行，不如把原因和出口直接摆在列表下面。
-            VStack(alignment: .leading, spacing: 8) {
-                Label("签名身份与宿主不一致", systemImage: "exclamationmark.triangle.fill")
+            // 运行按钮已按这个结论灰掉，这里负责把唯一的出路摆出来。
+            VStack(alignment: .leading, spacing: 10) {
+                Label("签名身份与宿主不一致，运行已禁用", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(SLTheme.warning)
-                Text("当前用的是\(diagnosis.source)。容器应用会被系统当成外来程序，进入 main 之后立刻被终止。请导入安装 SLtool 时用的那个 .p12。")
+
+                Text("当前用的是\(diagnosis.source)，不是安装 SLtool 时的那张证书。"
+                     + "内核只认宿主自己那张，点运行一定会被终止，所以按钮已置灰。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    Task { await alignIdentity() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if aligning {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(aligning ? "正在重签并重装 SLtool…" : "一键对齐：用这张证书重签 SLtool 本体")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(aligning || model.isBusy)
+
+                if !model.signedIn {
+                    Text("对齐要新建描述文件，需要先登录 Apple ID。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(SLTheme.warning)
+                } else if model.pairing == nil {
+                    Text("对齐是一次覆盖安装，需要先导入配对文件。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(SLTheme.warning)
+                }
+
                 Button {
                     showCertificate = true
                 } label: {
-                    Label("导入容器签名证书", systemImage: "key.fill")
+                    Label("改为导入宿主同身份的 .p12", systemImage: "key.fill")
+                        .font(.system(size: 11.5, weight: .medium))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .foregroundStyle(SLTheme.accent)
+                .disabled(aligning)
+
+                Text("重签会覆盖安装 SLtool 本身（同 bundle id，数据与容器应用都保留），装完完全退出重开即生效。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.top, 2)
         } else if let certificate = availableCertificate {
-            Text("容器应用使用 \(certificate) 签名。改动签名身份后下次运行会自动重签。")
+            if identityDiagnosis?.matched == true {
+                Text("容器应用使用 \(certificate) 签名，与宿主一致。改动签名身份后下次运行会自动重签。")
+            } else {
+                Text("容器应用使用 \(certificate) 签名；宿主本体的签名里没有被工具重签掉的证书链（ad-hoc），无法做身份比对。可以尝试运行，失败时再看下方报告。")
+            }
         } else if !signedIn {
             Text("容器以 JITLess 模式运行，需要先登录 Apple ID。登录后会自动准备签名证书；已导入的应用会保留。")
                 .foregroundStyle(SLTheme.warning)
         } else if !runtimeReady {
             VStack(alignment: .leading, spacing: 8) {
-                Text("正在准备容器签名证书，或证书尚未创建。证书就绪后即可运行，无需重复导入应用。")
+                Text(model.certificateError ?? "容器签名证书尚未就绪。证书就绪后即可运行，无需重复导入应用。")
                     .foregroundStyle(SLTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button {
                     Task { await prepareCertificate() }
                 } label: {
@@ -382,6 +442,11 @@ struct ContainerView: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
+                if launchBlocked {
+                    Text("签名不一致，已禁用运行")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SLTheme.warning)
+                }
             }
 
             Spacer(minLength: 4)
@@ -401,8 +466,8 @@ struct ContainerView: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
-            .tint(runtimeReady ? SLTheme.accent : .gray)
-            .disabled(!runtimeReady || launching != nil)
+            .tint(runtimeReady && !launchBlocked ? SLTheme.accent : .gray)
+            .disabled(!runtimeReady || launchBlocked || launching != nil)
         }
         .padding(.vertical, 3)
     }
@@ -441,22 +506,37 @@ struct ContainerView: View {
     private func prepareCertificate() async {
         preparingCertificate = true
         defer { preparingCertificate = false }
-        await model.ensureCertificateForContainer()
-        if model.certificateReady {
-            error = nil
+        // 直接把真实失败原因抛给界面：1100（令牌过期）、证书名额满、团队不符
+        // 是三种完全不同的处理方式，统一成「请检查网络」等于什么都没说。
+        if let reason = await model.ensureCertificateForContainer() {
+            error = reason
         } else {
-            error = "证书准备失败，请检查网络与 Apple ID 登录状态后重试。"
+            error = nil
+            withAnimation { toast = "签名证书已就绪" }
+        }
+    }
+
+    /// 用容器证书重签并覆盖安装 SLtool 本体 —— 让宿主与 guest 天生同一张证书。
+    /// 这是 SideStore 对自身做的事：它安装的所有 App（包括它自己）都由它管理的那张证书签。
+    private func alignIdentity() async {
+        aligning = true
+        defer { aligning = false }
+        do {
+            try await model.alignHostSigningIdentity()
+            withAnimation {
+                toast = "已重装，完全退出 SLtool 后重新打开再运行"
+                error = nil
+            }
+        } catch {
+            withAnimation { self.error = error.localizedDescription }
         }
     }
 
     private func launch(_ app: ContainerApp) async {
-        // 身份不一致时不要装作能跑：内核比的是签名里那张证书本身，
-        // 用别的证书签出来的 guest 一定会在进入 main 之后被系统终止。
-        // 与其让用户反复点出一个"闪退"，不如把选择摆出来。
-        if let diagnosis = ContainerSigner.hostIdentityMatch(account: model.account), !diagnosis.matched {
-            identityGateApp = app
-            identityGateSource = diagnosis.source
-            showIdentityGate = true
+        // 身份确认不一致时按钮已经禁用，这里再兜一层：万一状态在点击瞬间变了，
+        // 也不能放进去换一次无信号 SIGKILL，而是把修复入口摆出来。
+        guard !launchBlocked else {
+            showAlignPrompt = true
             return
         }
         await performLaunch(app)
@@ -485,6 +565,17 @@ struct ContainerView: View {
             LogStore.shared.info("容器已导入 \(record.name)")
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                 toast = "已导入 \(record.name)"
+            }
+
+            // 导入就顺手把闭环检查做完，而不是等用户点运行才知道跑不起来：
+            //   1. 没有证书 → 现在补（登录后自动签发）；
+            //   2. 有证书但和宿主不是同一张 → 立刻引导「重签自身」对齐。
+            if availableCertificate == nil, model.signedIn {
+                await model.ensureCertificateForContainer()
+            }
+            ContainerSigner.invalidateHostIdentityMatch()
+            if launchBlocked {
+                showAlignPrompt = true
             }
         } catch {
             withAnimation { self.error = error.localizedDescription }
