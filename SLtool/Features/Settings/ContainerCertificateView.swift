@@ -34,7 +34,8 @@ struct ContainerCertificateView: View {
             VStack(alignment: .leading, spacing: 16) {
                 statusCard
                 importedCard
-                selfResignCard
+                // 已经对齐时不必再引导重装，避免用户白白重装一次
+                if !activeMatched { selfResignCard }
                 explainCard
             }
             .padding(18)
