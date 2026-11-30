@@ -253,8 +253,10 @@ final class AppModel: ObservableObject {
         certificateError = nil
         // 证书是这次才读到的：之前判定「不知道身份」的结果已经过期
         ContainerSigner.invalidateHostIdentityMatch()
-        // 清掉上次失败残留的 "JITLess mode is required" 错误
-        SLContainerRuntime.clearGuestLaunchState()
+        // 只清掉「JITLess mode is required」这样的残留脏错误。
+        // 这里以前调的是 clearGuestLaunchState()，会在每次冷启动时把刚由 guest 失败写下的
+        // 错误和失败标记一起抹掉 —— 用户看到的就是「点启动、没报错、回到 APP 页」。
+        SLContainerRuntime.clearStaleContainerError()
     }
 
     /// 像 SideStore 一样，把自己也显示在「我的应用」里
@@ -455,7 +457,7 @@ final class AppModel: ObservableObject {
                                                                     session: current.session)
             certificateExpiry = record.expiry
             try? SLContainerRuntime.setCertificatePassword(record.password)
-            SLContainerRuntime.clearGuestLaunchState()
+            SLContainerRuntime.clearStaleContainerError()
             certificateReady = true
             certificateError = nil
             // 新证书可能换了张（门户上旧的被吊销），身份判定必须重算，
@@ -529,6 +531,13 @@ final class AppModel: ObservableObject {
     func autoMaintainSigning(force: Bool = false) {
         guard SelfRenew.isEnabled else { return }
         guard signedIn, pairing != nil else { return }
+        // 有一次启动正在握手（宿主已请求重启、等新进程接管）：这时绝不能覆盖安装自身。
+        // 那会重启进程，把用户的启动请求、意图文件和失败报告一起吞掉 ——
+        // 表现出来就是「点启动、没报错、直接回到 APP 页」。
+        if SLContainerRuntime.hasPendingGuestLaunch() {
+            LogStore.shared.info("检测到有启动正在进行，暂缓自动维护签名")
+            return
+        }
         guard autoMaintainTask == nil, activeTask == nil, !aligningSelfSigning, !isBusy else { return }
         // 同一分钟内只看一次，避免切来切去反复触发
         if !force, Date().timeIntervalSince(lastAutoMaintainKick) < 60 { return }

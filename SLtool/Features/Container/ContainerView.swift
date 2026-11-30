@@ -617,6 +617,36 @@ struct ContainerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    // 失败之后必须能一步重来：连续失败保护会拦住下一次启动，
+                    // 而以前它只会在后台悄悄放弃，用户完全不知道该点什么。
+                    HStack(spacing: 10) {
+                        Button {
+                            showErrorDetail = false
+                            guard let app = lastFailureApp else { return }
+                            Task { await launch(app) }
+                        } label: {
+                            Label("再试一次", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SLTheme.accent)
+                        .disabled(lastFailureApp == nil)
+
+                        Button {
+                            SLContainerRuntime.resetLaunchGuard()
+                            showErrorDetail = false
+                            error = nil
+                            toast = "已重置启动保护，可以再试一次"
+                        } label: {
+                            Text("重置启动保护")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(SLTheme.accent)
+                    }
                 }
                 .padding(16)
             }

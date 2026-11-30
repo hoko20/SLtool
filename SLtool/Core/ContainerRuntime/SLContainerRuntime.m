@@ -6,6 +6,7 @@
 #import "utils.h"
 #include <crt_externs.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <mach-o/loader.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -136,6 +137,61 @@ static void SLWriteDataDurable(NSString *path, NSData *data) {
     }
 }
 
+#pragma mark - 启动追踪 / 失败落盘
+
+/// 启动链路要跨两个进程：宿主「请求重启自己」→ 新进程 constructor 接管 guest。
+/// 这条链上任何一环静默失败，用户看到的都只是「点一下、什么都没发生」，日志里查不到
+/// 任何东西（错误卡片只在 defaults 里留下 error 时才会出现，而 defaults 会被各种
+/// 「顺手清理」抹掉）。所以这里把整条链的决策逐条落成文件，失败时随诊断一起带走。
+static NSString *SLBootTracePath(void) {
+    return SLPathInHostHome(@"Library/Caches/sl-boot-trace.log");
+}
+
+/// 上一次启动失败的可读结论。**独立于 NSUserDefaults**：
+/// 冷启动时 `syncContainerCertificateIfAvailable` 会「顺手清一下上次的错误」，
+/// 之前清的就是 defaults 里的这个键 —— 于是 failure 标记没了、错误卡片也就没了，
+/// 用户看到的是「点启动、没报错、回到 APP 页」。
+static NSString *SLLastLaunchErrorPath(void) {
+    return SLPathInHostHome(@"Library/Caches/sl-last-launch-error.txt");
+}
+
+static void SLTrace(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (body.length == 0) return;
+
+    static const NSUInteger kMaxLines = 200;
+    NSString *path = SLBootTracePath();
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (existing.length > 0) {
+        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) {
+            if (line.length > 0) [lines addObject:line];
+        }
+    }
+    [lines addObject:[NSString stringWithFormat:@"%.2f %@",
+                      [[NSDate date] timeIntervalSince1970], body]];
+    if (lines.count > kMaxLines) {
+        [lines removeObjectsInRange:NSMakeRange(0, lines.count - kMaxLines)];
+    }
+    NSString *text = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+    SLWriteDataDurable(path, [text dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+/// 记一次「这次启动真的失败了」，同时写进独立文件和 defaults。
+/// 文件是给冷启动后的宿主界面读的（不会被任何清理逻辑顺手抹掉），
+/// defaults 是兼容旧路径与 liveprocess。
+static void SLRecordLaunchFailure(NSString *message) {
+    if (message.length == 0) return;
+    SLWriteDataDurable(SLLastLaunchErrorPath(), [message dataUsingEncoding:NSUTF8StringEncoding]);
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:message forKey:@"error"];
+    [defaults setBool:YES forKey:SLGuestLaunchFailedKey];
+    [defaults synchronize];
+}
+
 /// defaults 在 SIGKILL 前不一定落盘（这也是证书密码要额外写文件的原因），
 /// 所以"这次是用户主动点的运行"除了 defaults 之外再落一份文件。
 static void SLWriteGuestIntent(NSString *bundleID, NSString *uuid, NSString *phase) {
@@ -248,12 +304,12 @@ static void SLReportRestartFailure(NSError *error) {
                          @"\n\n启动意图已经保存：现在从桌面重新打开 SLtool，会直接进入这个容器应用，"
                          @"不会丢数据；回到这里才算放弃。", reason];
     NSLog(@"[SL] 重启进入 guest 失败：%@", reason);
+    SLTrace(@"restart: 系统拒绝打开宿主（%@）", reason);
 
     // mainBundle / defaults 域都只能在主线程上改，回调线程不确定，统一丢回主线程
     dispatch_async(dispatch_get_main_queue(), ^{
+        SLRecordLaunchFailure(message);
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        [defaults setObject:message forKey:@"error"];
-        [defaults setBool:YES forKey:SLGuestLaunchFailedKey];
         [defaults removeObjectForKey:@"selected"];
         [defaults removeObjectForKey:@"selectedContainer"];
         [defaults synchronize];
@@ -339,6 +395,14 @@ static void SLGuestStartupHook(void) {
     }
 
     NSString *selected = [bootDefaults stringForKey:@"selected"];
+    NSDictionary *pendingIntent = SLReadGuestIntent();
+    SLTrace(@"boot: selected=%@ intent=%@/%@ userIntent=%@ blocked=%@",
+            selected.length > 0 ? selected : @"-",
+            pendingIntent[@"bundleID"] ?: @"-",
+            pendingIntent[@"phase"] ?: @"-",
+            [bootDefaults boolForKey:@"slGuestIntent"] ? @"1" : @"0",
+            slGuestJournalShouldBlockLaunch() ? @"1" : @"0");
+
     if (selected.length == 0) {
         // 宿主点过「运行」、已经把启动意图写进文件并请求系统重启自己，
         // 但进程被拉起来时 defaults 里的 selected 没了（这种情况很常见：
@@ -358,7 +422,23 @@ static void SLGuestStartupHook(void) {
             [bootDefaults setBool:YES forKey:@"slGuestIntent"];
             [bootDefaults synchronize];
             NSLog(@"[SL] 接手上次未完成的启动意图：%@", intentBundle);
+            SLTrace(@"boot: 从意图文件接手 %@", intentBundle);
         } else {
+            // 只有「确实有一次启动在等」才算失败：没有任何意图文件说明这是一次普通冷启动。
+            if ([intent[@"phase"] isEqualToString:SLIntentPhaseEntering]) {
+                SLTrace(@"boot: 意图停在 entering 但 selected 已丢，按死因报告处理");
+            } else if (intent) {
+                NSString *message = [NSString stringWithFormat:
+                                     @"上一次启动没有接管成功：系统已经把 SLtool 拉起来了，"
+                                     @"但启动请求里的目标应用信息丢失（selected 为空，意图阶段 %@）。"
+                                     @"\n\n这通常意味着进程在「重启 + 接管」之间被系统干掉过一次。"
+                                     @"再点一次「运行」；如果每次都停在这里，把这份诊断发出来。",
+                                     intent[@"phase"] ?: @"-"];
+                SLRecordLaunchFailure(message);
+                SLTrace(@"boot: 静默失败（意图存在但不可用）→ 已写入错误");
+            } else {
+                SLTrace(@"boot: 普通冷启动，不进 guest");
+            }
             SLClearGuestIntent();
             return;
         }
@@ -377,14 +457,31 @@ static void SLGuestStartupHook(void) {
     [bootDefaults synchronize];
 
     if (!userIntent || slGuestJournalShouldBlockLaunch()) {
+        BOOL blocked = slGuestJournalShouldBlockLaunch();
         [bootDefaults removeObjectForKey:@"selected"];
         [bootDefaults removeObjectForKey:@"selectedContainer"];
         [bootDefaults synchronize];
         SLClearGuestIntent();
+
+        if (blocked) {
+            // 连续失败保护：以前这里是**彻底静默**的 —— 清掉 selected、写一条 E 0，
+            // 界面判定「主动放弃」，于是既没有闪退也没有任何提示，用户只看到回到 APP 页。
+            // 保护本身要保留（否则一点就是无限闪退），但必须把「为什么没启动」说清楚。
+            NSString *message = @"连续多次启动失败，已暂停自动重试以免反复闪退。"
+                                 "\n\n这通常说明容器应用当前这份签名不被内核接受。"
+                                 "在「启动失败详情」里点「重置启动保护」可以再试一次；"
+                                 "反复失败时优先按详情里的签名诊断处理。";
+            SLRecordLaunchFailure(message);
+            SLTrace(@"boot: 被连续失败保护拦下（userIntent=%d）", userIntent ? 1 : 0);
+        } else {
+            SLTrace(@"boot: 没有用户启动意图，放弃进 guest（系统自动重拉，正常）");
+        }
         // 记成"正常结束"：这次是我们主动放弃的，不应该在下次启动时再算一次失败
         slGuestJournalAbort();
         return;
     }
+
+    SLTrace(@"boot: 进入 guest（%@）", selected);
 
     // 意图只用一次：进 guest 之后无论成败都不该再用它自动重进。
     // 但不能删 —— 改成 entering 留个"我正在接管"的记号：
@@ -405,8 +502,10 @@ static void SLGuestStartupHook(void) {
     slGuestJournalMarkStage("boot");
     int argc = *_NSGetArgc();
     char **argv = *_NSGetArgv();
+    SLTrace(@"boot: 调用 LiveContainerMain（loadMode=%ld）", (long)slGuestJournalLoadMode());
     int result = LiveContainerMain(argc, argv);
     // 能走到这里说明 LiveContainerMain 返回了（guest 没接管进程）：软失败，不算崩溃循环
+    SLTrace(@"boot: LiveContainerMain 返回 %d", result);
     slGuestJournalFinish(result);
     // 软失败有确切错误文本，别让 entering 记号在下一次启动时被误读成"死在接管中"
     SLClearGuestIntent();
@@ -432,18 +531,24 @@ static void SLGuestStartupHook(void) {
     // 不恢复的话，新写入的错误会落到 guest 的域里，宿主界面永远读不到。
     SLRestoreHostEnvironment();
 
-    if (result != 0 || guestError.length > 0) {
-        if (guestError.length == 0) {
-            guestError = [NSString stringWithFormat:@"容器应用启动失败（退出码 %d，无详细错误）", result];
-        }
+    // 走到这里就一定是失败：LiveContainerMain 只有在 guest **没能接管进程** 时才会返回。
+    // 之前只在 result != 0 或带 error 时才报，退出码 0 且无 error 的那条路是静默的 ——
+    // 用户看到的就是「点启动、没报错、没闪退、回到 APP 页」，什么线索都没有。
+    if (guestError.length == 0) {
+        guestError = (result == 0)
+            ? @"容器应用没有被接管：内核已经走完加载流程，但没有把界面交给这个应用（退出码 0，无错误信息）。"
+              "\n\n出现这种情况通常是容器应用的主程序入口没有被 dylibify 改写成功，"
+              "或它启动后立刻自己退出了。重新导入这个 IPA 会重新做一次改写。"
+            : [NSString stringWithFormat:@"容器应用启动失败（退出码 %d，无详细错误）", result];
+    }
+    {
         // 把签名实况拼在错误后面：下次再失败时，一张截图就够定位
         guestError = [guestError stringByAppendingString:SLLastGuestSignatureDiagnostics()];
-        NSUserDefaults *hostDefaults = NSUserDefaults.standardUserDefaults;
-        [hostDefaults setObject:guestError forKey:@"error"];
-        [hostDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
-        [hostDefaults synchronize];
+        SLRecordLaunchFailure(guestError);
         [lcUserDefaults setObject:guestError forKey:@"error"];
         [lcUserDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
+        SLTrace(@"guest: 失败（result=%d, error=%@）", result,
+                [guestError componentsSeparatedByString:@"\n"].firstObject ?: @"-");
     }
 
     // guest 态全局变量复位，否则后加载的 hook constructor 会误以为仍在 guest 里而激活，
@@ -690,6 +795,8 @@ static void SLGuestStartupHook(void) {
     // 新进程靠它照样能进 guest。
     [NSUserDefaults.standardUserDefaults synchronize];
     SLWriteGuestIntent(bundleID, uuid, SLIntentPhaseRequested);
+    SLTrace(@"launch: 意图已写 %@/%@，请求重启宿主 %@（identity=%d）",
+            bundleID, uuid, hostBundleID, [self guestIdentityMatched] ? 1 : 0);
     // 顺手清掉上一次留下的失败标记：这次是一次全新的尝试，
     // 不清的话新进程一上来就弹上一次的错误卡片。
     [NSUserDefaults.standardUserDefaults removeObjectForKey:SLGuestLaunchFailedKey];
@@ -712,6 +819,8 @@ static void SLGuestStartupHook(void) {
     // 就会去打开桌面上同 bundle id 的那个 App。请求方式本身则照抄它 ——
     // 见 SLRequestSelfRelaunch 里的说明（_LSOpenConfiguration + 连发两次 + 立刻自杀）。
     SLOpenAppCompletion handler = ^(BOOL success, NSError *err) {
+        SLTrace(@"launch: open 回调 success=%d err=%@", success ? 1 : 0,
+                err.localizedDescription ?: @"-");
         if (!success) {
             NSLog(@"[SL] 系统未接受重启请求：%@", err);
         }
@@ -741,28 +850,98 @@ static void SLGuestStartupHook(void) {
 + (BOOL)guestLaunchDidFail {
     // 日记优先：崩溃/被强杀时进程根本没机会写 defaults，只有日记里留下了阶段与信号
     if (slGuestJournalPreviousRunFailed()) return YES;
+    // 独立失败文件：defaults 太容易被「顺手清一下上次错误」抹掉，
+    // 之前就是这个原因让「启动失败」变成了「什么提示都没有」。
+    if ([self sl_lastLaunchErrorText].length > 0) return YES;
     if ([NSUserDefaults.standardUserDefaults boolForKey:SLGuestLaunchFailedKey]) return YES;
     if (lcUserDefaults && [lcUserDefaults boolForKey:SLGuestLaunchFailedKey]) return YES;
     return NO;
 }
 
++ (NSString *)sl_lastLaunchErrorText {
+    NSString *text = [NSString stringWithContentsOfFile:SLLastLaunchErrorPath()
+                                              encoding:NSUTF8StringEncoding
+                                                 error:nil];
+    return text.length > 0 ? text : @"";
+}
+
 + (nullable NSString *)guestLaunchError {
+    // 两路都取：日记给的是「死在哪一步」，独立错误文件给的是「dyld/LC 的原话」。
+    // 以前是二选一，走了日记就把 LC 的具体错误吞掉了。
     NSString *journal = slGuestJournalPreviousFailureReport();
-    if (journal.length > 0) {
-        return [journal stringByAppendingString:SLLastGuestSignatureDiagnostics()];
-    }
-    // guest 失败后 NSUserDefaults.standardUserDefaults 可能已经被换成 guest 的域，
-    // 两个域都查一遍，保证宿主一定拿得到
+    NSString *durable = [self sl_lastLaunchErrorText];
     NSString *message = [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
     if (message.length == 0 && lcUserDefaults) {
         message = [lcUserDefaults stringForKey:@"error"];
     }
-    return message;
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (durable.length > 0) [parts addObject:durable];
+    if (journal.length > 0 && ![durable containsString:[journal componentsSeparatedByString:@"\n"].firstObject ?: @""]) {
+        [parts addObject:journal];
+    }
+    if (parts.count == 0 && message.length > 0) [parts addObject:message];
+    if (parts.count == 0) return nil;
+    return [parts componentsJoinedByString:@"\n\n"];
 }
 
 + (void)acknowledgeGuestFailure {
     slGuestJournalClear();
+    [[NSFileManager defaultManager] removeItemAtPath:SLLastLaunchErrorPath() error:nil];
     [self clearGuestLaunchState];
+}
+
+/// 只清「上一次加载残留的脏错误」，不动失败标记、不动意图、不动加载策略。
+/// 供冷启动时证书同步之后调用 —— 那里以前调的是 clearGuestLaunchState，
+/// 结果每次启动都把刚写下的失败报告清干净，用户永远看不到错误卡片。
++ (void)clearStaleContainerError {
+    NSUserDefaults *standard = NSUserDefaults.standardUserDefaults;
+    NSString *error = [standard stringForKey:@"error"];
+    BOOL stale = [error containsString:@"JITLess mode is required"];
+    if ([self sl_lastLaunchErrorText].length > 0) return;   // 有真失败报告时什么都不清
+    if (!stale) return;
+    [standard removeObjectForKey:@"error"];
+    [standard synchronize];
+    if (lcUserDefaults) {
+        [lcUserDefaults removeObjectForKey:@"error"];
+        [lcUserDefaults synchronize];
+    }
+}
+
+/// APP 页「重置启动保护」：清掉连续失败计数与加载策略，让下一次可以重新从 m0 试。
++ (void)resetLaunchGuard {
+    slGuestJournalClear();
+    [[NSFileManager defaultManager] removeItemAtPath:SLLastLaunchErrorPath() error:nil];
+    NSUserDefaults *standard = NSUserDefaults.standardUserDefaults;
+    [standard removeObjectForKey:@"error"];
+    [standard removeObjectForKey:SLGuestLaunchFailedKey];
+    [standard removeObjectForKey:@"selected"];
+    [standard removeObjectForKey:@"selectedContainer"];
+    [standard synchronize];
+    if (lcUserDefaults) {
+        [lcUserDefaults removeObjectForKey:@"error"];
+        [lcUserDefaults removeObjectForKey:SLGuestLaunchFailedKey];
+        [lcUserDefaults synchronize];
+    }
+    SLClearGuestIntent();
+}
+
+/// 是否还有一次「已经请求重启、但还没有结论」的启动。
+/// 冷启动时用它拦住自动对齐 / 自动续签 —— 那两条都会覆盖安装自身并重启进程，
+/// 一旦插进启动握手里，用户的启动请求会连同错误一起消失。
++ (BOOL)hasPendingGuestLaunch {
+    NSDictionary *intent = SLReadGuestIntent();
+    if (!intent) return NO;
+    NSString *phase = intent[@"phase"];
+    return [phase isEqualToString:SLIntentPhaseRequested] || [phase isEqualToString:SLIntentPhaseEntering];
+}
+
+/// 最近几次启动的决策链（供诊断文件使用）
++ (NSString *)bootTrace {
+    NSString *text = [NSString stringWithContentsOfFile:SLBootTracePath()
+                                              encoding:NSUTF8StringEncoding
+                                                 error:nil];
+    return text.length > 0 ? text : @"";
 }
 
 
@@ -793,9 +972,12 @@ static void SLGuestStartupHook(void) {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
         [lcUserDefaults removeObjectForKey:key];
     }
+    [NSUserDefaults.standardUserDefaults synchronize];
     [lcUserDefaults synchronize];
-    // 用户主动清掉错误 = 重新开始：加载策略也拨回 0，否则会一直卡在最后一条
-    slGuestJournalResetLoadMode();
+    [[NSFileManager defaultManager] removeItemAtPath:SLLastLaunchErrorPath() error:nil];
+    // 这里**不再**重置加载策略：失败一次界面就会消费一次错误，
+    // 消费即重置的话 0→1→2 的换路逻辑永远走不到第二步，每次都在同一条路上死。
+    // 需要从头再试请用 resetLaunchGuard。
 }
 
 @end

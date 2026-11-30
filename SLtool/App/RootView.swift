@@ -25,6 +25,10 @@ enum RootTab: String, CaseIterable, Identifiable {
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    /// 记住上次停留的页签。容器启动必然会让进程重启一次，若不记住，
+    /// 用户点完「运行」再回来会莫名其妙落在「我的应用」页 —— 看起来就像
+    /// 「点启动之后被跳转到了另一个页面」。
+    @AppStorage("root.tab") private var tabRaw: String = RootTab.apps.rawValue
     @State private var tab: RootTab = .apps
 
     var body: some View {
@@ -40,6 +44,13 @@ struct RootView: View {
             }
         }
         .tint(SLTheme.accent)
+        .onAppear {
+            // 恢复上次页签（进程被容器启动重启过也一样），再处理启动失败
+            tab = RootTab(rawValue: tabRaw) ?? .apps
+        }
+        .onChange(of: tab) { _, newValue in
+            tabRaw = newValue.rawValue
+        }
         .overlay(alignment: .top) {
             if let banner = model.banner {
                 SLToast(text: banner)

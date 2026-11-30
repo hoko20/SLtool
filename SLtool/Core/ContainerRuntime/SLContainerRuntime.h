@@ -59,8 +59,24 @@ extern NSString *const SLGuestRestartDidFailNotification;
 /// 上一次 guest 启动失败的错误（宿主 UI 下次起来后读取并展示）
 + (nullable NSString *)guestLaunchError;
 
-/// 清除 guest 启动标记与错误（只清 defaults，不动崩溃日记）
+/// 清除 guest 启动标记与错误（只清 defaults + 失败文件，不动崩溃日记）
 + (void)clearGuestLaunchState;
+
+/// 只清「上一次加载残留的脏错误」（例如 JITLess 提示），保留真正的启动失败报告。
+/// 冷启动同步证书之后调用它 —— 用 clearGuestLaunchState 会连失败报告一起清掉，
+/// 用户就永远看不到错误卡片。
++ (void)clearStaleContainerError;
+
+/// 重置「连续失败保护」与加载策略：让下一次启动可以重新从第一条加载路径试。
++ (void)resetLaunchGuard;
+
+/// 是否还有一次「已请求重启、但还没有结论」的启动。
+/// 冷启动时用它拦住自动对齐 / 自动续签（那两条会覆盖安装自身并重启进程，
+/// 插进启动握手里会把用户的启动请求连同错误一起吞掉）。
++ (BOOL)hasPendingGuestLaunch;
+
+/// 最近几次启动的决策链（宿主请求重启 → 新进程接管 → 失败原因），供诊断文件使用
++ (NSString *)bootTrace;
 
 /// 告诉 guest 侧「这次的容器应用和宿主是不是同一张证书签的」。
 ///

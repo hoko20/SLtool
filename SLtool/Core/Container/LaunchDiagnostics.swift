@@ -43,11 +43,29 @@ enum LaunchDiagnostics {
         }
         lines.append("")
 
-        lines.append("── guest 阶段日记 ──")
-        let journalPath = home + "/Documents/sl-guest.log"
-        if let journal = try? String(contentsOfFile: journalPath, encoding: .utf8), !journal.isEmpty {
-            lines.append(String(journal.suffix(4000)))
+        lines.append("── 启动链（宿主请求重启 → 新进程接管）──")
+        let trace = SLContainerRuntime.bootTrace()
+        if trace.isEmpty {
+            lines.append("(没有记录：这一版之前还没写过启动链)")
         } else {
+            lines.append(String(trace.suffix(4000)))
+        }
+        lines.append("")
+
+        lines.append("── guest 阶段日记 ──")
+        // 日记写在宿主自己的 Library/Caches 里（constructor 里 HOME 还没被换掉），
+        // 老版本曾放在 Documents，两处都查一遍。
+        let journalCandidates = [home + "/Library/Caches/sl-guest.log", home + "/Documents/sl-guest.log"]
+        var journalFound = false
+        for journalPath in journalCandidates {
+            if let journal = try? String(contentsOfFile: journalPath, encoding: .utf8), !journal.isEmpty {
+                lines.append("[\(journalPath)]")
+                lines.append(String(journal.suffix(4000)))
+                journalFound = true
+                break
+            }
+        }
+        if !journalFound {
             lines.append("(没有日记：guest 进程可能根本没起来)")
         }
         lines.append("")
