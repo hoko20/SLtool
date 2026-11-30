@@ -12,14 +12,15 @@ struct RefreshAllAppsIntent: AppIntent {
     var includeSelf: Bool
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let model = AppModel.shared
-        guard model.signedIn else {
-            return .result(dialog: "请先登录 Apple ID 再续签")
+        // AppModel 是 @MainActor，Intent 的方法不在主 actor 上，所有访问都要切回主线程
+        let summary = await MainActor.run { () -> String in
+            let model = AppModel.shared
+            guard model.signedIn else { return "请先登录 Apple ID 再续签" }
+            let before = model.installed.count
+            Task { await model.refreshAll() }
+            return "已开始续签，共 \(before) 个应用（含自身：\(includeSelf ? "是" : "否")）。"
         }
-        let before = model.installed.count
-        await model.refreshAll()
-        let after = model.installed.count
-        return .result(dialog: "续签完成，共 \(before) 个应用（含自身：\(includeSelf ? "是" : "否")），当前 \(after) 个记录。")
+        return .result(dialog: summary)
     }
 }
 
@@ -30,12 +31,10 @@ struct RefreshSelfIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let model = AppModel.shared
-        guard model.signedIn else {
-            return .result(dialog: "请先登录 Apple ID 再续签")
-        }
+        let signedIn = await MainActor.run { AppModel.shared.signedIn }
+        guard signedIn else { return .result(dialog: "请先登录 Apple ID 再续签") }
         do {
-            try await model.refreshSelf()
+            try await MainActor.run { try await AppModel.shared.refreshSelf() }
             return .result(dialog: "SLtool 自身续签成功，重启后生效")
         } catch {
             return .result(dialog: "续签失败：\(error.localizedDescription)")
@@ -53,18 +52,17 @@ struct RefreshAppByNameIntent: AppIntent {
     var appName: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let model = AppModel.shared
-        guard model.signedIn else {
-            return .result(dialog: "请先登录 Apple ID 再续签")
+        let signedIn = await MainActor.run { AppModel.shared.signedIn }
+        guard signedIn else { return .result(dialog: "请先登录 Apple ID 再续签") }
+        let target = await MainActor.run { () -> InstalledApp? in
+            AppModel.shared.installed.first {
+                $0.name.localizedCaseInsensitiveContains(appName) ||
+                $0.bundleIdentifier.localizedCaseInsensitiveContains(appName)
+            }
         }
-        let matches = model.installed.filter {
-            $0.name.localizedCaseInsensitiveContains(appName) || $0.bundleIdentifier.localizedCaseInsensitiveContains(appName)
-        }
-        guard let target = matches.first else {
-            return .result(dialog: "没有找到名为 \(appName) 的应用")
-        }
+        guard let target else { return .result(dialog: "没有找到名为 \(appName) 的应用") }
         do {
-            try await model.refresh(app: target)
+            try await MainActor.run { try await AppModel.shared.refresh(app: target) }
             return .result(dialog: "\(target.name) 续签成功")
         } catch {
             return .result(dialog: "\(target.name) 续签失败：\(error.localizedDescription)")
