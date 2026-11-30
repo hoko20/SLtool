@@ -1,0 +1,353 @@
+#import "SLGuestJournal.h"
+
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <time.h>
+#include <execinfo.h>
+#include <sys/stat.h>
+
+static const int SLMaxConsecutiveFailures = 2;
+
+static int gJournalFD = -1;
+static char gStage[64] = "init";
+static BOOL gBlocked = NO;
+static NSString *gPrevReport = nil;
+static NSString *gCachesDir = nil;
+
+#pragma mark - 异步信号安全的小工具（信号处理器里只能用这些）
+
+static size_t slAppendStr(char *buf, size_t offset, size_t cap, const char *s) {
+    if (!s) return offset;
+    while (*s && offset + 1 < cap) buf[offset++] = *s++;
+    buf[offset] = '\0';
+    return offset;
+}
+
+static size_t slAppendInt(char *buf, size_t offset, size_t cap, long long value) {
+    char tmp[24];
+    int n = 0;
+    BOOL negative = value < 0;
+    unsigned long long v = negative ? (unsigned long long)(-value) : (unsigned long long)value;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0 && n < 20) { tmp[n++] = (char)('0' + (v % 10)); v /= 10; }
+    if (negative && offset + 1 < cap) buf[offset++] = '-';
+    while (n > 0 && offset + 1 < cap) buf[offset++] = tmp[--n];
+    buf[offset] = '\0';
+    return offset;
+}
+
+static size_t slAppendHex(char *buf, size_t offset, size_t cap, unsigned long long value) {
+    static const char digits[] = "0123456789abcdef";
+    char tmp[18];
+    int n = 0;
+    if (value == 0) tmp[n++] = '0';
+    while (value > 0 && n < 16) { tmp[n++] = digits[value & 0xF]; value >>= 4; }
+    buf[offset++] = '0';
+    if (offset + 1 < cap) buf[offset++] = 'x';
+    while (n > 0 && offset + 1 < cap) buf[offset++] = tmp[--n];
+    buf[offset] = '\0';
+    return offset;
+}
+
+static void slJournalAppend(const char *text) {
+    if (gJournalFD < 0 || !text) return;
+    size_t len = strlen(text);
+    if (len > 0) write(gJournalFD, text, len);
+}
+
+#pragma mark - 信号处理器
+
+static void slSignalHandler(int sig, siginfo_t *info, void *context) {
+    char line[256];
+    size_t n = 0;
+    line[0] = '\0';
+    n = slAppendStr(line, 0, sizeof(line), "X sig=");
+    n = slAppendInt(line, n, sizeof(line), sig);
+    n = slAppendStr(line, n, sizeof(line), " addr=");
+    n = slAppendHex(line, n, sizeof(line), (unsigned long long)(uintptr_t)(info ? info->si_addr : 0));
+    n = slAppendStr(line, n, sizeof(line), " stage=");
+    n = slAppendStr(line, n, sizeof(line), gStage);
+    n = slAppendStr(line, n, sizeof(line), "\n");
+    if (gJournalFD >= 0) write(gJournalFD, line, strlen(line));
+
+    // 调用栈只写地址：backtrace_symbols 会 malloc，信号处理器里用了容易二次死锁
+    void *frames[24];
+    int count = backtrace(frames, 24);
+    for (int i = 0; i < count; i++) {
+        char f[64];
+        size_t m = slAppendStr(f, 0, sizeof(f), "B ");
+        m = slAppendHex(f, m, sizeof(f), (unsigned long long)(uintptr_t)frames[i]);
+        m = slAppendStr(f, m, sizeof(f), "\n");
+        if (gJournalFD >= 0) write(gJournalFD, f, strlen(f));
+    }
+    if (gJournalFD >= 0) fsync(gJournalFD);
+
+    // 直接把进程杀掉，交给下一次启动的宿主去解释；继续跑只会二次崩溃
+    _exit(70);
+}
+
+static void slInstallSignalHandlers(void) {
+    static const int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE, SIGTRAP };
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = slSignalHandler;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+        sigaction(signals[i], &action, NULL);
+    }
+}
+
+/// guest 抛 ObjC 异常时（很多 App 启动失败是 NSException），把原因和符号化栈落盘
+static void slExceptionHandler(NSException *exception) {
+    @try {
+        NSString *text = [NSString stringWithFormat:@"X exception stage=%s name=%@ reason=%@\n%@\n",
+                          gStage, exception.name ?: @"-", exception.reason ?: @"-",
+                          [exception.callStackSymbols componentsJoinedByString:@"\n"]];
+        slJournalAppend(text.UTF8String);
+        if (gJournalFD >= 0) fsync(gJournalFD);
+    } @catch (__unused NSException *ignored) {
+    }
+}
+
+#pragma mark - 读写日记
+
+static NSString *slCachesDirectory(NSString *hostHome) {
+    NSString *caches = [hostHome stringByAppendingPathComponent:@"Library/Caches"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:caches
+                             withIntermediateDirectories:YES
+                                              attributes:nil
+                                                   error:nil];
+    return caches;
+}
+
+static NSString *slJournalPath(void) {
+    return [gCachesDir stringByAppendingPathComponent:@"sl-guest.log"];
+}
+
+static NSString *slFailurePath(void) {
+    return [gCachesDir stringByAppendingPathComponent:@"sl-guest-failures"];
+}
+
+static NSInteger slReadFailures(void) {
+    NSString *text = [NSString stringWithContentsOfFile:slFailurePath()
+                                               encoding:NSUTF8StringEncoding
+                                                  error:nil];
+    return text.integerValue;
+}
+
+static void slWriteFailures(NSInteger value) {
+    [[NSString stringWithFormat:@"%ld", (long)value] writeToFile:slFailurePath()
+                                                      atomically:YES
+                                                        encoding:NSUTF8StringEncoding
+                                                           error:nil];
+}
+
+static NSString *slDescribeSignal(NSInteger sig) {
+    switch (sig) {
+        case SIGSEGV: return @"SIGSEGV（内存访问违规）";
+        case SIGBUS:  return @"SIGBUS（内存映射/代码页失效）";
+        case SIGILL:  return @"SIGILL（非法指令，通常是架构不匹配或代码签名被拒后跳到无效页）";
+        case SIGABRT: return @"SIGABRT（主动中止，常见为断言/异常未捕获）";
+        case SIGFPE:  return @"SIGFPE（算术异常）";
+        case SIGTRAP: return @"SIGTRAP（断点/调试陷阱）";
+        default:      return [NSString stringWithFormat:@"信号 %ld", (long)sig];
+    }
+}
+
+/// 从上次的日记里解析出：最后阶段、是否崩溃、崩溃信号、是否正常结束
+static NSString *slBuildFailureReport(NSString *journal,
+                                      NSString *lastStage,
+                                      BOOL crashed,
+                                      NSInteger sig,
+                                      BOOL ended) {
+    NSMutableString *report = [NSMutableString string];
+
+    if (crashed) {
+        [report appendFormat:@"容器应用在「%@」阶段崩溃：%@。", lastStage, slDescribeSignal(sig)];
+        if ([lastStage isEqualToString:@"entered-main"]) {
+            [report appendString:@"\n说明签名与加载这一关已经过了，是应用自己的启动流程崩了"
+                                  "（多见于该应用依赖 JIT、越狱环境或私有接口）。"];
+        }
+    } else if (!ended) {
+        [report appendFormat:@"容器应用在「%@」阶段被系统强制终止（没有任何返回信息）。", lastStage];
+        [report appendString:@"\n这种没有信号的终止一般来自内核：代码页的签名校验（amfid）拒绝执行，或者进程占用内存超限。"];
+    }
+
+    // 附上崩溃时的调用栈地址（相对加载地址，配合日志可以定位）
+    NSMutableArray<NSString *> *frames = [NSMutableArray array];
+    for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
+        if ([line hasPrefix:@"B "]) {
+            [frames addObject:[line substringFromIndex:2]];
+            if (frames.count >= 12) break;
+        }
+    }
+    if (frames.count > 0) {
+        [report appendFormat:@"\n调用栈：%@", [frames componentsJoinedByString:@" "]];
+    }
+    for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
+        if ([line hasPrefix:@"X exception"]) {
+            [report appendFormat:@"\n%@", [line substringFromIndex:2]];
+            break;
+        }
+    }
+    return report;
+}
+
+#pragma mark - 对外接口
+
+void slGuestJournalBegin(NSString *hostHomeDirectory) {
+    @autoreleasepool {
+        if (gJournalFD >= 0) { close(gJournalFD); gJournalFD = -1; }
+        gCachesDir = hostHomeDirectory.length > 0 ? slCachesDirectory(hostHomeDirectory) : nil;
+        if (!gCachesDir) return;
+
+        NSString *journalPath = slJournalPath();
+        NSString *previous = [NSString stringWithContentsOfFile:journalPath
+                                                      encoding:NSUTF8StringEncoding
+                                                         error:nil];
+
+        BOOL ended = NO, crashed = NO, hasStage = NO;
+        NSInteger sig = 0;
+        NSString *lastStage = nil;
+
+        if (previous.length > 0) {
+            for (NSString *line in [previous componentsSeparatedByString:@"\n"]) {
+                if ([line hasPrefix:@"S "]) {
+                    hasStage = YES;
+                    lastStage = [line substringFromIndex:2];
+                } else if ([line hasPrefix:@"X sig="]) {
+                    crashed = YES;
+                    // X sig=<n> addr=... stage=...
+                    NSScanner *scanner = [NSScanner scannerWithString:line];
+                    [scanner scanUpToString:@"sig=" intoString:NULL];
+                    [scanner scanString:@"sig=" intoString:NULL];
+                    NSInteger value = 0;
+                    if ([scanner scanInteger:&value]) sig = value;
+                    NSString *stage = nil;
+                    NSRange range = [line rangeOfString:@"stage="];
+                    if (range.location != NSNotFound) {
+                        stage = [line substringFromIndex:NSMaxRange(range)];
+                        stage = [stage componentsSeparatedByString:@"\n"].firstObject;
+                    }
+                    if (stage.length > 0) lastStage = stage;
+                } else if ([line hasPrefix:@"X exception"]) {
+                    crashed = YES;
+                    NSString *stage = nil;
+                    NSRange range = [line rangeOfString:@"stage="];
+                    if (range.location != NSNotFound) {
+                        stage = [line substringFromIndex:NSMaxRange(range)];
+                        stage = [stage componentsSeparatedByString:@" "].firstObject;
+                    }
+                    if (stage.length > 0) lastStage = stage;
+                } else if ([line hasPrefix:@"E "]) {
+                    ended = YES;
+                }
+            }
+        }
+        if (lastStage.length == 0) lastStage = @"init";
+        // 只有 BEGIN 一条：上次是"主动放弃进入 guest"（没有用户意图/被崩溃保护拦下），
+        // 不是一次真实运行，不能算作失败
+        if (!hasStage && !crashed && !ended) previous = @"";
+
+        BOOL ranIntoGuest = [lastStage isEqualToString:@"entered-main"];
+        NSInteger failures = slReadFailures();
+        if (previous.length > 0) {
+            // 上一次真的进到 guest 的 main 了，说明启动是成功的（之后被杀是正常退出/被系统回收）
+            failures = (ended || ranIntoGuest) ? 0 : failures + 1;
+            slWriteFailures(failures);
+        }
+
+        gBlocked = failures >= SLMaxConsecutiveFailures;
+        gPrevReport = nil;
+        if (previous.length > 0 && !ended && !ranIntoGuest) {
+            gPrevReport = slBuildFailureReport(previous, lastStage, crashed, sig, ended);
+            if (gBlocked) {
+                gPrevReport = [[NSString stringWithFormat:
+                                @"连续 %ld 次启动失败，已暂停自动重试（避免一直闪退）。\n\n%@",
+                                (long)failures, gPrevReport] mutableCopy];
+            }
+        }
+
+        // 开一份新的日记（覆盖上次）
+        gJournalFD = open(journalPath.fileSystemRepresentation,
+                          O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+        char head[96];
+        size_t n = slAppendStr(head, 0, sizeof(head), "BEGIN ");
+        n = slAppendInt(head, n, sizeof(head), (long long)time(NULL));
+        n = slAppendStr(head, n, sizeof(head), "\n");
+        if (gJournalFD >= 0) write(gJournalFD, head, strlen(head));
+
+        // 信号/异常都要抓：guest 崩在 dyld 里是信号，崩在 App 里多半是异常
+        NSSetUncaughtExceptionHandler(&slExceptionHandler);
+        slInstallSignalHandlers();
+    }
+}
+
+BOOL slGuestJournalPreviousRunFailed(void) {
+    return gPrevReport.length > 0;
+}
+
+NSString *slGuestJournalPreviousFailureReport(void) {
+    return gPrevReport;
+}
+
+BOOL slGuestJournalShouldBlockLaunch(void) {
+    return gBlocked;
+}
+
+void slGuestJournalMarkStage(const char *stage) {
+    if (!stage) return;
+    strncpy(gStage, stage, sizeof(gStage) - 1);
+    gStage[sizeof(gStage) - 1] = '\0';
+    char line[96];
+    size_t n = slAppendStr(line, 0, sizeof(line), "S ");
+    n = slAppendStr(line, n, sizeof(line), gStage);
+    n = slAppendStr(line, n, sizeof(line), "\n");
+    if (gJournalFD >= 0) {
+        write(gJournalFD, line, strlen(line));
+        fsync(gJournalFD);   // 被强杀时页面缓存可能丢，这里落盘
+    }
+}
+
+void slGuestJournalFinish(int resultCode) {
+    char line[64];
+    size_t n = slAppendStr(line, 0, sizeof(line), "E ");
+    n = slAppendInt(line, n, sizeof(line), resultCode);
+    n = slAppendStr(line, n, sizeof(line), "\n");
+    if (gJournalFD >= 0) {
+        write(gJournalFD, line, strlen(line));
+        fsync(gJournalFD);
+        close(gJournalFD);
+        gJournalFD = -1;
+    }
+    // LiveContainerMain 返回说明 guest 没能接管进程，这次不算崩溃循环，清零
+    slWriteFailures(0);
+    gPrevReport = nil;
+    gBlocked = NO;
+}
+
+void slGuestJournalAbort(void) {
+    if (gJournalFD >= 0) {
+        const char *end = "E 0\n";
+        write(gJournalFD, end, strlen(end));
+        fsync(gJournalFD);
+        close(gJournalFD);
+        gJournalFD = -1;
+    }
+    slWriteFailures(0);
+    // 注意：这里不清 gPrevReport —— 本次宿主界面还要把它显示出来
+}
+
+void slGuestJournalClear(void) {
+    if (gJournalFD >= 0) { close(gJournalFD); gJournalFD = -1; }
+    gPrevReport = nil;
+    gBlocked = NO;
+    if (gCachesDir) {
+        [[NSFileManager defaultManager] removeItemAtPath:slJournalPath() error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:slFailurePath() error:nil];
+    }
+}

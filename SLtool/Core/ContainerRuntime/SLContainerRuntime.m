@@ -1,5 +1,6 @@
 #import "SLContainerRuntime.h"
 #import "SLCodeSignature.h"
+#import "SLGuestJournal.h"
 #import "LCSharedUtils.h"
 #import "LCMachOUtils.h"
 #import "utils.h"
@@ -28,13 +29,53 @@ static NSError *SLError(NSInteger code, NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
+/// guest 主程序的签名实况。失败时贴进错误里，一眼能看出是页哈希不符、签名被截断，
+/// 还是根本没有 CMS 证书链（没有 CMS 内核必判无效）。
+static NSString *SLLastGuestSignatureDiagnostics(void) {
+    NSString *execPath = [NSUserDefaults.standardUserDefaults stringForKey:@"slLastGuestExec"];
+    if (execPath.length == 0 && lcUserDefaults) {
+        execPath = [lcUserDefaults stringForKey:@"slLastGuestExec"];
+    }
+    if (execPath.length == 0) return @"";
+    NSDictionary *s = [SLCodeSignature summaryOfExecutable:execPath];
+    if (s.count == 0) return @"";
+    return [NSString stringWithFormat:
+            @"\n\n[签名诊断] id=%@ team=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@",
+            s[@"identifier"] ?: @"-", s[@"teamID"] ?: @"-", s[@"pages"] ?: @"-",
+            s[@"signatureBlobLength"] ?: @"-", s[@"signatureSize"] ?: @"-",
+            s[@"cmsBytes"] ?: @"-", s[@"datasizeOK"] ?: @"-", s[@"inFile"] ?: @"-"];
+}
+
 /// 进程加载期接管：只有在 userDefaults 里留下 selected 标记（说明是「运行容器应用」触发的重启）
 /// 时才把整个进程交给 LiveContainer。没有标记就什么都不做，SwiftUI 正常启动。
 /// 优先级 101 保证它早于任何 +load / constructor hook 执行。
 __attribute__((constructor(101)))
 static void SLGuestStartupHook(void) {
-    NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:@"selected"];
+    NSUserDefaults *bootDefaults = NSUserDefaults.standardUserDefaults;
+
+    // 第一件事：解析上一次的启动日记（必须在改 HOME 之前，日记写在宿主自己的 Caches 里）。
+    // 它会顺手装上信号/异常处理器，让"闪退"变成下次能看到的死因报告。
+    slGuestJournalBegin(NSHomeDirectory());
+
+    NSString *selected = [bootDefaults stringForKey:@"selected"];
     if (selected.length == 0) return;
+
+    // userIntent 标记只有「用户在 APP 页点了运行」那一刻才写。
+    // 系统被 SIGKILL 后自动重拉进程时这个标记已经不存在了 —— 这时如果还往 guest 里进，
+    // guest 一崩就再崩、再拉，用户看到的就是"点一次运行、闪退一整片"。
+    // 所以：没有意图标记就不是用户要的启动，直接放弃并清掉标记，把上次的死因交给界面显示。
+    BOOL userIntent = [bootDefaults boolForKey:@"slGuestIntent"];
+    [bootDefaults removeObjectForKey:@"slGuestIntent"];
+    [bootDefaults synchronize];
+
+    if (!userIntent || slGuestJournalShouldBlockLaunch()) {
+        [bootDefaults removeObjectForKey:@"selected"];
+        [bootDefaults removeObjectForKey:@"selectedContainer"];
+        [bootDefaults synchronize];
+        // 记成"正常结束"：这次是我们主动放弃的，不应该在下次启动时再算一次失败
+        slGuestJournalAbort();
+        return;
+    }
 
     // invokeAppMain 会把 HOME / TMPDIR / CFFIXED_USER_HOME 全部改成 guest 的数据容器，
     // 并把 NSBundle.mainBundle 换成 guest 的。guest 正常跑起来这些改动不用管（进程就是它），
@@ -47,9 +88,12 @@ static void SLGuestStartupHook(void) {
     const char *savedLCHome = getenv("LC_HOME_PATH") ? strdup(getenv("LC_HOME_PATH")) : NULL;
     const char *savedExecPath = strdup(*_CFGetProcessPath());
 
+    slGuestJournalMarkStage("boot");
     int argc = *_NSGetArgc();
     char **argv = *_NSGetArgv();
     int result = LiveContainerMain(argc, argv);
+    // 能走到这里说明 LiveContainerMain 返回了（guest 没接管进程）：软失败，不算崩溃循环
+    slGuestJournalFinish(result);
 
     if (savedHome)      setenv("HOME", savedHome, 1);
     if (savedTmp)       setenv("TMPDIR", savedTmp, 1);
@@ -80,17 +124,7 @@ static void SLGuestStartupHook(void) {
         }
         // 把签名实况拼在错误后面：下次再失败时，一张截图就够定位
         // （是页哈希不符、还是签名被截断、还是没有 CMS 证书链）
-        NSString *execPath = [lcUserDefaults stringForKey:@"slLastGuestExec"];
-        if (execPath.length > 0) {
-            NSDictionary *s = [SLCodeSignature summaryOfExecutable:execPath];
-            if (s.count > 0) {
-                guestError = [guestError stringByAppendingFormat:
-                              @"\n\n[签名诊断] id=%@ team=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@",
-                              s[@"identifier"] ?: @"-", s[@"teamID"] ?: @"-", s[@"pages"] ?: @"-",
-                              s[@"signatureBlobLength"] ?: @"-", s[@"signatureSize"] ?: @"-",
-                              s[@"cmsBytes"] ?: @"-", s[@"datasizeOK"] ?: @"-", s[@"inFile"] ?: @"-"];
-            }
-        }
+        guestError = [guestError stringByAppendingString:SLLastGuestSignatureDiagnostics()];
         [lcUserDefaults setObject:guestError forKey:@"error"];
         [lcUserDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
         [NSUserDefaults.standardUserDefaults setObject:guestError forKey:@"error"];
@@ -308,7 +342,10 @@ static void SLGuestStartupHook(void) {
         [hostDefaults synchronize];
     }
 
-    // LiveContainerMain 会在新进程里读这两个键决定接管哪个 guest
+    // LiveContainerMain 会在新进程里读这两个键决定接管哪个 guest。
+    // slGuestIntent 是"这次是用户主动点的运行"的凭证：新进程起来后只有看到它才会进 guest，
+    // 否则（= 被系统自动重拉）直接放弃，从根上掐掉崩溃重试循环。
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"slGuestIntent"];
     [NSUserDefaults.standardUserDefaults setObject:bundleID forKey:@"selected"];
     [NSUserDefaults.standardUserDefaults setObject:uuid forKey:@"selectedContainer"];
     // 紧接着就会 SIGKILL 重启，异步落盘可能丢；显式 synchronize 保证新进程能读到标记
@@ -324,12 +361,18 @@ static void SLGuestStartupHook(void) {
 }
 
 + (BOOL)guestLaunchDidFail {
+    // 日记优先：崩溃/被强杀时进程根本没机会写 defaults，只有日记里留下了阶段与信号
+    if (slGuestJournalPreviousRunFailed()) return YES;
     if ([NSUserDefaults.standardUserDefaults boolForKey:SLGuestLaunchFailedKey]) return YES;
     if (lcUserDefaults && [lcUserDefaults boolForKey:SLGuestLaunchFailedKey]) return YES;
     return NO;
 }
 
 + (nullable NSString *)guestLaunchError {
+    NSString *journal = slGuestJournalPreviousFailureReport();
+    if (journal.length > 0) {
+        return [journal stringByAppendingString:SLLastGuestSignatureDiagnostics()];
+    }
     // guest 失败后 NSUserDefaults.standardUserDefaults 可能已经被换成 guest 的域，
     // 两个域都查一遍，保证宿主一定拿得到
     NSString *message = [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
@@ -338,6 +381,12 @@ static void SLGuestStartupHook(void) {
     }
     return message;
 }
+
++ (void)acknowledgeGuestFailure {
+    slGuestJournalClear();
+    [self clearGuestLaunchState];
+}
+
 
 + (void)clearGuestLaunchState {
     NSArray<NSString *> *keys = @[@"selected", @"selectedContainer", @"error", SLGuestLaunchFailedKey];

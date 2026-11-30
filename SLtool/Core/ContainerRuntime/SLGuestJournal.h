@@ -1,0 +1,35 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// guest 启动日记：把「上一次 guest 启动到底走到哪一步、怎么死的」写进宿主的 Caches 目录。
+///
+/// 为什么需要它：guest 崩溃时进程是被直接杀掉的（SIGSEGV / SIGBUS / 内核 SIGKILL），
+/// LiveContainerMain 不会返回，宿主没有任何机会写错误信息，用户看到的就是"闪退"。
+/// 这里在进入 guest 之前先落一条记录，再用信号处理器/异常处理器补上死因；
+/// 下次宿主起来时读回来，就能给出「在哪个阶段、被什么信号终止」而不是一片空白。
+void slGuestJournalBegin(NSString *hostHomeDirectory);
+
+/// 上一次运行是否没走完（崩溃或被强杀）。宿主据此决定要不要自动跳回 APP 页。
+BOOL slGuestJournalPreviousRunFailed(void);
+
+/// 上一次运行的失败描述（含阶段、信号、调用栈地址）。成功/首次运行时为 nil。
+nullable NSString *slGuestJournalPreviousFailureReport(void);
+
+/// 连续失败次数已经达到上限，本次不要再进入 guest（否则就是无限闪退循环）。
+BOOL slGuestJournalShouldBlockLaunch(void);
+
+/// 标记当前阶段（在 LCBootstrap 里逐段调用）
+void slGuestJournalMarkStage(const char *stage);
+
+/// guest 正常返回时调用（LiveContainerMain 返回了），认为是软失败，不计入崩溃循环
+void slGuestJournalFinish(int resultCode);
+
+/// 放弃本次进入 guest（没有用户意图 / 崩溃循环保护触发）。
+/// 会把这次记为"正常结束"，避免下次启动又算一次失败，但保留本次要展示的报告。
+void slGuestJournalAbort(void);
+
+/// 清掉全部状态（用户主动清除错误时调用）
+void slGuestJournalClear(void);
+
+NS_ASSUME_NONNULL_END

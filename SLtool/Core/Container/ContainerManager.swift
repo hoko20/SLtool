@@ -240,7 +240,7 @@ final class ContainerManager: ObservableObject {
     /// guest 上次启动失败时写入的错误，宿主界面下次起来后取出来展示
     func consumeLaunchError() -> String? {
         guard let message = SLContainerRuntime.guestLaunchError() else { return nil }
-        SLContainerRuntime.clearGuestLaunchState()
+        SLContainerRuntime.acknowledgeGuestFailure()
         return message
     }
 

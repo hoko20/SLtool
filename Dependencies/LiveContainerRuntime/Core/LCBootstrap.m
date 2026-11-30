@@ -19,6 +19,11 @@
 #import "Tweaks.h"
 #include <mach-o/ldsyms.h>
 
+// SLtool: guest 启动阶段埋点（实现在 SLtool/Core/ContainerRuntime/SLGuestJournal.m）。
+// guest 崩在 dyld 里时进程直接被信号杀掉，宿主拿不到任何返回值，
+// 只能靠这些「最后走到哪一步」的记录来判断死因。用 extern 声明避免依赖头文件搜索路径。
+extern void slGuestJournalMarkStage(const char *stage);
+
 extern char **environ;
 static int (*appMain)(int, char**, char**);
 NSUserDefaults *lcUserDefaults;
@@ -332,6 +337,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
 
 static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     NSString *appError = nil;
+    slGuestJournalMarkStage("invoke");
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
     }
@@ -568,6 +574,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     [LCSharedUtils setContainerUsingByLC:lcAppUrlScheme folderName:dataUUID auditToken:0];
 
+    slGuestJournalMarkStage("bundle");
     // Overwrite NSBundle
     overwriteMainNSBundle(appBundle);
 
@@ -612,6 +619,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // SLtool 走 classic mode 接管整个进程，同样需要这条路径。
     BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword &&
                       (isLiveProcess || !checkJITEnabled());
+    slGuestJournalMarkStage("hooks");
     DyldHooksInit([guestAppInfo[@"hideLiveContainer"] boolValue], hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
     
     if([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
@@ -662,6 +670,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // dlerror 就是那句 "code signature invalid ... (errno=1)"。
     // 原版只在 JIT 模式下装完整绕过（含 mmap，需要 JIT 才能 mprotect 可执行页）；
     // 这里只放行 dyld 的签名结论，mmap 仍走 JITLess 的断点钩子。
+    slGuestJournalMarkStage("dlopen");
     sl_install_dyld_fcntl_bypass();
     NSLog(@"[LC] guest 主程序签名豁免=%s", sl_dyld_fcntl_bypass_active() ? "on" : "off");
 
@@ -681,6 +690,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
 
     appExecutableHandle = appHandle;
+    slGuestJournalMarkStage("dlopen-returned");
     const char *dlerr = dlerror();
     
     if (!appHandle || (uint64_t)appHandle > 0xf00000000000) {
@@ -728,6 +738,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
     NSLog(@"[LCBootstrap] loaded bundle");
 
+    slGuestJournalMarkStage("entry");
     // Find main()
     appMain = getAppEntryPoint(appHandle);
     if (!appMain) {
@@ -738,6 +749,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
 
     // Go!
+    slGuestJournalMarkStage("entered-main");
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
     int ret;
     if(!is32bit) {

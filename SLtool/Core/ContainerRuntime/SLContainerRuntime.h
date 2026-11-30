@@ -47,8 +47,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 上一次 guest 启动失败的错误（宿主 UI 下次起来后读取并展示）
 + (nullable NSString *)guestLaunchError;
 
-/// 清除 guest 启动标记与错误
+/// 清除 guest 启动标记与错误（只清 defaults，不动崩溃日记）
 + (void)clearGuestLaunchState;
+
+/// 用户已经看到失败报告：连崩溃日记一起清掉，避免下次再弹一遍
++ (void)acknowledgeGuestFailure;
 
 @end
 
