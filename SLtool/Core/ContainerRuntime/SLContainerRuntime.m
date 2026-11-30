@@ -1,7 +1,9 @@
 #import "SLContainerRuntime.h"
 #import "LCSharedUtils.h"
+#import "LCMachOUtils.h"
 #import "utils.h"
 #include <crt_externs.h>
+#include <mach-o/loader.h>
 #include <sys/stat.h>
 
 static NSString *const SLContainerGroupID = @"group.com.hoko20.SLtool";
@@ -106,6 +108,31 @@ static void SLGuestStartupHook(void) {
                                     error:(NSError **)error {
     if (![self validateGuestAtPath:bundlePath error:error]) return nil;
 
+    // LiveContainer 不是 exec 新进程，而是把 guest 主程序当 dylib  dlopen 进来，
+    // 再跳到它的 main()。dyld 从 iOS 16 起拒绝 dlopen MH_EXECUTE，
+    // 所以首次准备时必须做 LC 标准的 dylibify：filetype→MH_DYLIB、修正 __PAGEZERO、
+    // 插入 LC_ID_DYLIB / TweakLoader。缺这一步就会报 "cannot dlopen a main executable"。
+    // 该操作幂等：已转换过的包 filetype 已是 MH_DYLIB，直接跳过。
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                          [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *executable = info[@"CFBundleExecutable"];
+    NSString *execPath = [bundlePath stringByAppendingPathComponent:executable];
+    __block int patchFlags = 0;
+    NSString *patchError = LCParseMachO(execPath.fileSystemRepresentation, false,
+        ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+            if (header->magic == MH_MAGIC_64 && header->filetype == MH_DYLIB) return;
+            // doInject=NO：只做 dylibify，不写 LC_LOAD_DYLIB/TweakLoader。
+            // SLtool 容器布局与 LC 原生 ~/Documents/Applications 不同，
+            // @loader_path/../../Tweaks 会落到不存在的目录，注入反而让 dlopen 失败。
+            patchFlags = LCPatchExecSlice(path, header, false);
+        });
+    if (patchError) {
+        if (error) *error = SLError(8, [@"容器应用 Mach-O 转换失败: " stringByAppendingString:patchError]);
+        return nil;
+    }
+    // A12+ 设备上 arm64e slice 缺 CPU_SUBTYPE_LIB64 会让 dyld 拒绝加载
+    LCPatchAppBundleFixupARM64eSlice([NSURL fileURLWithPath:bundlePath isDirectory:YES]);
+
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *home = NSHomeDirectory();
     NSString *documents = [home stringByAppendingPathComponent:@"Documents"];
@@ -133,6 +160,11 @@ static void SLGuestStartupHook(void) {
     appInfo[@"doUseLCBundleId"] = @NO;
     appInfo[@"is32bit"] = @NO;
     appInfo[@"helperProcessesSupport"] = @NO;
+    // 不注入 TweakLoader：容器不是 LC 原生目录结构，硬注入会让 guest 加载失败
+    appInfo[@"dontInjectTweakLoader"] = @YES;
+    appInfo[@"dontLoadTweakLoader"] = @YES;
+    // iOS 27+ 的 linkedit 校验需要这个标志位，由 LCPatchExecSlice 探测得出
+    appInfo[@"segCountMismatch"] = @((patchFlags & PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH) != 0);
     NSString *appInfoPath = [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"];
     if (![appInfo writeToFile:appInfoPath atomically:YES]) {
         if (error) *error = SLError(6, @"无法写入容器元数据 LCAppInfo.plist");

@@ -606,7 +606,11 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // ignore setting handler from guest app
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler, hook_do_nothing, nil);
     
-    BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword && isLiveProcess;
+    // JITLess（iOS 26+ 无 JIT）下 guest 主程序 dlopen 必须走 jitless_hook_dlopen，
+    // 否则 dyld 在沙盒内 mmap __TEXT 会被拦截。原版只对 LiveProcess 启用，
+    // SLtool 走 classic mode 接管整个进程，同样需要这条路径。
+    BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword &&
+                      (isLiveProcess || !checkJITEnabled());
     DyldHooksInit([guestAppInfo[@"hideLiveContainer"] boolValue], hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
     
     if([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
@@ -755,6 +759,9 @@ int LiveContainerMain(int argc, char *argv[]) {
     lcAppGroupPath = [[NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[NSClassFromString(@"LCSharedUtils") appGroupID]] path];
     isLiveProcess = [lcAppUrlScheme isEqualToString:@"liveprocess"];
     setenv("LC_HOME_PATH", getenv("HOME"), 0);
+    // classic JITLess 下 jitless_hook_mmap 需要 LP_HOME_PATH 作为临时路径，
+    // 原版只有 LiveProcess 子进程会设置；这里补上，否则 getenv 为 NULL 会拼出 "(null)/Documents/..."。
+    setenv("LP_HOME_PATH", getenv("HOME"), 0);
 
     NSString *selectedApp = [lcUserDefaults stringForKey:@"selected"];
     NSString *selectedContainer = [lcUserDefaults stringForKey:@"selectedContainer"];
