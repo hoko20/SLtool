@@ -62,7 +62,14 @@ struct QuotaView: View {
                         }
                     }
                 } footer: {
-                    Text("免费账号每 7 天最多创建 10 个 App ID，每个应用扩展单独占一个。左滑可删除不再使用的。")
+                    if let error = model.quotaError {
+                        Text("这次没能刷新（沿用上次结果）：\(error)")
+                            .foregroundStyle(SLTheme.warning)
+                    } else if let updated = model.quotaUpdatedAt {
+                        Text("更新于 \(shortDate(updated))。免费账号每 7 天最多创建 10 个 App ID，每个应用扩展单独占一个。左滑可删除不再使用的。")
+                    } else {
+                        Text("免费账号每 7 天最多创建 10 个 App ID，每个应用扩展单独占一个。左滑可删除不再使用的。")
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -72,6 +79,14 @@ struct QuotaView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await model.refreshQuota(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(model.loadingQuota)
+                }
+                ToolbarItem(placement: .topBarLeading) {
                     Button("完成") { dismiss() }
                 }
             }

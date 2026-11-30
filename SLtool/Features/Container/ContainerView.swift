@@ -18,6 +18,16 @@ struct ContainerView: View {
     @State private var showAlignPrompt = false
     /// 正在用容器证书重签并重装自身
     @State private var aligning = false
+    /// 选好的 IPA 撞上了容器里已有的同一个 bundle id：等用户决定「覆盖」还是「再存一份」
+    @State private var duplicateImport: DuplicateImport?
+
+    struct DuplicateImport: Identifiable {
+        let id = UUID()
+        let url: URL
+        let name: String
+        let version: String
+        let existing: ContainerApp
+    }
 
     /// 导入的证书就是宿主本体的签名身份，有它就不必再登录 Apple ID
     /// 只要有一张可用的签名证书就能跑，不一定非要登录
@@ -154,7 +164,7 @@ struct ContainerView: View {
             .sheet(isPresented: $showPicker) {
                 DocumentPicker(types: [.data], asCopy: false) { url in
                     showPicker = false
-                    Task { await importApp(url) }
+                    Task { await prepareImport(url) }
                 }
                 .ignoresSafeArea()
             }
@@ -184,6 +194,28 @@ struct ContainerView: View {
             } message: {
                 Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
                      + "「重签自身」会把 SLtool 用容器这张证书覆盖安装一次，装完两边天然一致，这是 SideStore 用的办法。")
+            }
+            .confirmationDialog("容器里已经有这个应用",
+                                isPresented: Binding(get: { duplicateImport != nil },
+                                                     set: { if !$0 { duplicateImport = nil } }),
+                                titleVisibility: .visible,
+                                presenting: duplicateImport) { item in
+                Button("覆盖现有（保留数据）") {
+                    let url = item.url
+                    duplicateImport = nil
+                    Task { await importApp(url, policy: .overwrite) }
+                }
+                Button("再存一份（独立数据）") {
+                    let url = item.url
+                    duplicateImport = nil
+                    Task { await importApp(url, policy: .keepBoth) }
+                }
+                Button("取消", role: .cancel) { duplicateImport = nil }
+            } message: { item in
+                Text("\(item.name) \(item.version) 的标识 \(item.existing.bundleIdentifier) 已经在容器里"
+                     + "（已装版本 \(item.existing.version)）。\n\n"
+                     + "覆盖：替换应用包，登录状态与数据保留。\n"
+                     + "再存一份：两份同时存在，各自独立的登录与数据。")
             }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
@@ -564,14 +596,35 @@ struct ContainerView: View {
         }
     }
 
-    private func importApp(_ url: URL) async {
+    /// 选完文件先探一下：撞上已有的 bundle id 就先问「覆盖 / 再存一份」，
+    /// 而不是像以前那样直接删掉旧目录 —— 那等于静默覆盖，用户的登录态也会一起没。
+    private func prepareImport(_ url: URL) async {
         do {
-            let record = try await manager.importApp(from: url)
+            let meta = try await Task.detached(priority: .userInitiated) {
+                try ContainerManager.probe(url: url)
+            }.value
+            if let existing = manager.existingApp(bundleIdentifier: meta.bundleIdentifier) {
+                duplicateImport = DuplicateImport(url: url,
+                                                  name: meta.name,
+                                                  version: meta.version,
+                                                  existing: existing)
+                return
+            }
+        } catch {
+            // 读不出元信息（包损坏 / 结构不标准）就直接走导入，让真实错误在那一步暴露
+            LogStore.shared.warn("读取 IPA 信息失败：\(error.localizedDescription)")
+        }
+        await importApp(url, policy: .overwrite)
+    }
+
+    private func importApp(_ url: URL, policy: ContainerImportPolicy = .overwrite) async {
+        do {
+            let record = try await manager.importApp(from: url, policy: policy)
             error = nil
             model.refreshCacheSize()
             LogStore.shared.info("容器已导入 \(record.name)")
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                toast = "已导入 \(record.name)"
+                toast = policy == .keepBoth ? "已新建副本 \(record.name)" : "已导入 \(record.name)"
             }
 
             // 导入就顺手把闭环检查做完，而不是等用户点运行才知道跑不起来：

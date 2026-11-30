@@ -1,5 +1,21 @@
 import Foundation
 import SwiftUI
+import ZIPFoundation
+
+/// 导入同名应用时的选择（与 LiveContainer 一致：不静默覆盖，先问用户）
+enum ContainerImportPolicy: String {
+    /// 覆盖现有副本：保留它的数据容器（LCDataUUID 不变），只换 App 包
+    case overwrite
+    /// 再存一份：新目录、新数据容器，两份可以各自登录各自的账号
+    case keepBoth
+}
+
+/// 从 IPA 里先读出来的一点点信息：够用来问「已存在，覆盖还是新建」
+struct ContainerIPAMeta {
+    let bundleIdentifier: String
+    let name: String
+    let version: String
+}
 
 /// 容器里的一个应用（已解包到 App 私有目录）
 struct ContainerApp: Codable, Identifiable, Hashable {
@@ -52,7 +68,7 @@ final class ContainerManager: ObservableObject {
     }
 
     @discardableResult
-    func importApp(from url: URL) async throws -> ContainerApp {
+    func importApp(from url: URL, policy: ContainerImportPolicy = .overwrite) async throws -> ContainerApp {
         importingName = url.deletingPathExtension().lastPathComponent
         withAnimation(.easeOut(duration: 0.2)) { importing = true }
         defer {
@@ -66,19 +82,58 @@ final class ContainerManager: ObservableObject {
 
         // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住
         let record = try await Task.detached(priority: .userInitiated) {
-            try ContainerManager.extract(from: url, root: root)
+            try ContainerManager.extract(from: url, root: root, policy: policy)
         }.value
 
         withAnimation(.snappy(duration: 0.32)) {
-            apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
+            // 覆盖时按目录替换；「再存一份」保留原有那份，两份可以共存
+            apps.removeAll { $0.folder == record.folder }
+            if policy == .overwrite {
+                apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
+            }
             apps.insert(record, at: 0)
         }
         save()
-        LogStore.shared.info("容器导入：\(record.name) \(record.version)")
+        LogStore.shared.info("容器导入：\(record.name) \(record.version)（\(policy == .overwrite ? "覆盖" : "新建副本")）")
         return record
     }
 
-    private nonisolated static func extract(from url: URL, root: URL) throws -> ContainerApp {
+    /// 容器里是否已经有同一个 bundle id 的应用
+    func existingApp(bundleIdentifier: String) -> ContainerApp? {
+        apps.first { $0.bundleIdentifier == bundleIdentifier }
+    }
+
+    /// 只读 IPA 里的 Info.plist，先判断要不要弹出「已存在」的选择框。
+    /// 不解包整个包：一百多兆的 IPA 全解一遍要好几秒，不该为了问一句话先付这个代价。
+    nonisolated static func probe(url: URL) throws -> ContainerIPAMeta {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        let archive = try Archive(url: url, accessMode: .read)
+        guard let entry = archive.first(where: { entry in
+            let parts = entry.path.components(separatedBy: "/")
+            return parts.count == 3 && parts[0] == "Payload"
+                && parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
+        }) else {
+            throw SLToolError.message("IPA 结构不正确（缺少 Payload/*.app/Info.plist）")
+        }
+
+        var data = Data()
+        _ = try archive.extract(entry) { chunk in data.append(chunk) }
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty else {
+            throw SLToolError.message("读不到应用信息（Info.plist）")
+        }
+        let name = (plist["CFBundleDisplayName"] as? String)
+            ?? (plist["CFBundleName"] as? String)
+            ?? entry.path.components(separatedBy: "/")[1].replacingOccurrences(of: ".app", with: "")
+        let version = plist["CFBundleShortVersionString"] as? String ?? "—"
+        return ContainerIPAMeta(bundleIdentifier: bundleID, name: name, version: version)
+    }
+
+    private nonisolated static func extract(from url: URL,
+                                            root: URL,
+                                            policy: ContainerImportPolicy) throws -> ContainerApp {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
@@ -112,15 +167,47 @@ final class ContainerManager: ObservableObject {
         let build = info["CFBundleVersion"] as? String ?? "—"
         let executable = info["CFBundleExecutable"] as? String ?? ""
 
-        let folder = safeFolderName(bundleID)
+        let baseFolder = safeFolderName(bundleID)
+        var folder = baseFolder
+        if policy == .keepBoth {
+            // 与 LiveContainer 的「Keep Both」一致：新目录名加序号，两份互不影响
+            var index = 2
+            while FileManager.default.fileExists(atPath: root.appendingPathComponent(folder).path) {
+                folder = "\(baseFolder)-\(index)"
+                index += 1
+            }
+        }
         let destination = root.appendingPathComponent(folder, isDirectory: true)
+
+        // 覆盖时必须保住 LCAppInfo 里的 LCDataUUID：guest 的 Documents/Preferences
+        // 是按这个 UUID 存到宿主 Documents/Data/Application 下的。
+        // 直接删目录会让 UUID 重新生成 —— 表现就是「覆盖安装后登录状态、聊天记录全没了」。
+        var previousAppInfo: [String: Any]?
         if FileManager.default.fileExists(atPath: destination.path) {
+            if let oldApp = (try? FileManager.default.contentsOfDirectory(at: destination,
+                                                                         includingPropertiesForKeys: nil,
+                                                                         options: [.skipsHiddenFiles]))?
+                .first(where: { $0.pathExtension == "app" }),
+               let dict = NSDictionary(contentsOf: oldApp.appendingPathComponent("LCAppInfo.plist")) as? [String: Any] {
+                previousAppInfo = dict
+            }
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
         let storedApp = destination.appendingPathComponent(appURL.lastPathComponent)
         try FileManager.default.moveItem(at: appURL, to: storedApp)
+
+        if let previousAppInfo {
+            var merged = previousAppInfo
+            // 新包是未 patch 的原始 Mach-O：必须让 0.6.x 的 patch 逻辑重新跑一遍，
+            // 否则 LCPatchRevision 还停在 7，主程序却没 dylibify → dlopen 直接失败。
+            merged["LCPatchRevision"] = 0
+            merged["patchFlags"] = 0
+            // 旧签名标记作废：这个包的字节已经换了
+            merged.removeValue(forKey: "SLSignMarker")
+            (merged as NSDictionary).write(to: storedApp.appendingPathComponent("LCAppInfo.plist"), atomically: true)
+        }
 
         // 留一份未改动的主程序：dylibify 与重签都可能留下损坏的 Mach-O，
         // 有了它就能在签名校验失败时原地重建，不必让用户删了重导。
@@ -305,6 +392,14 @@ final class ContainerManager: ObservableObject {
         //    不一致才装 fcntl 豁免把加载推过去。
         SLContainerRuntime.setGuestIdentityMatched(identityMatched)
 
+        // 5.5 落一份「启动快照」。guest 被内核无信号掐死时，用户态什么都留不下，
+        //     只能靠宿主在启动前写下的这些事实还原现场（宿主/guest 各自身份、签名结构）。
+        writeLaunchSnapshot(app: app,
+                            execURL: execURL,
+                            identity: identity,
+                            identityMatched: identityMatched,
+                            loadMode: SLContainerRuntime.guestLoadMode())
+
         // 6. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
         try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
         LogStore.shared.info("容器启动：\(app.name)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
@@ -318,26 +413,73 @@ final class ContainerManager: ObservableObject {
         // 只有身份确实不一致时才提示换证书。
         // 身份已经一致还甩这句话，会把排查方向整个带偏 —— 那时问题在加载路径（dlopen），
         // 0.6.39 的 dlopen/m1 就是被这条提示误导成"证书又不对了"。
-        guard !SLContainerRuntime.guestIdentityMatched() else { return message }
+        if !SLContainerRuntime.guestIdentityMatched() {
+            if let imported = ImportedCertificateStore.load() {
+                if !HostIdentity.matches(imported) {
+                    message += """
 
-        if let imported = ImportedCertificateStore.load() {
-            if !HostIdentity.matches(imported) {
+
+                    [身份] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张。\
+                    内核只认宿主自己那张：点 APP 页下方「一键对齐」，或到 设置 → 容器签名证书 导入宿主同身份 .p12。
+                    """
+                }
+            } else {
                 message += """
 
 
-                [身份] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张。\
-                内核只认宿主自己那张：点 APP 页下方「一键对齐」，或到 设置 → 容器签名证书 导入宿主同身份 .p12。
+                [身份] guest 与宿主不是同一张证书签的。点 APP 页下方「一键对齐：用这张证书重签 SLtool 本体」，\
+                装完完全退出重开，宿主与 guest 就自动一致。
                 """
             }
-        } else {
-            message += """
+        }
 
-
-            [身份] guest 与宿主不是同一张证书签的。点 APP 页下方「一键对齐：用这张证书重签 SLtool 本体」，\
-            装完完全退出重开，宿主与 guest 就自动一致。
-            """
+        // 把启动前写下的快照附上：guest 被内核掐死时用户态什么都没有，
+        // 宿主这边只有这几行事实能说明"到底是不是身份问题"。
+        if let snapshot = try? String(contentsOf: launchSnapshotURL, encoding: .utf8),
+           !snapshot.isEmpty {
+            message += "\n\n" + snapshot
         }
         return message
+    }
+
+    /// 启动前写下的现场快照（宿主机 guest 双方签名事实 + 本次加载策略）
+    private var launchSnapshotURL: URL {
+        AppPaths.support.appendingPathComponent("last-launch.txt")
+    }
+
+    private func writeLaunchSnapshot(app: ContainerApp,
+                                     execURL: URL,
+                                     identity: ContainerSigner.SigningIdentity,
+                                     identityMatched: Bool,
+                                     loadMode: Int) {
+        var lines: [String] = []
+        lines.append("[启动快照] \(Self.stamp())")
+        lines.append("host.team=\(HostIdentity.teamID ?? "-") host.cms=\(HostIdentity.hasCertificateChain ? "1" : "0")")
+        lines.append("host.path=\(HostIdentity.bundlePath ?? "-")")
+        lines.append("identity=\(identity.source) team=\(identity.teamID) serial=\(String(identity.serial.prefix(16))) matched=\(identityMatched ? 1 : 0)")
+        lines.append("guest.id=\(app.bundleIdentifier) exec=\(execURL.lastPathComponent)")
+        let summary = SLCodeSignature.summary(ofExecutable: execURL.path)
+        let ident = (summary["identifier"] as? String) ?? "-"
+        let team = (summary["teamID"] as? String) ?? "-"
+        let cdhash = (summary["cdhash"] as? String) ?? "-"
+        let pages = summary["pages"] as? Int ?? 0
+        let blob = summary["signatureBlobLength"] as? UInt32 ?? 0
+        let declared = summary["signatureSize"] as? UInt32 ?? 0
+        let cms = summary["cmsBytes"] as? UInt32 ?? 0
+        let datasizeOK = (summary["datasizeOK"] as? Bool) ?? false
+        let inFile = (summary["inFile"] as? Bool) ?? false
+        lines.append("guest.sig id=\(ident) team=\(team) cdhash=\(cdhash)")
+        lines.append("guest.sig pages=\(pages) blob=\(blob) declared=\(declared) cms=\(cms) datasizeOK=\(datasizeOK ? 1 : 0) inFile=\(inFile ? 1 : 0)")
+        lines.append("loadMode=\(loadMode)")
+        try? lines.joined(separator: "\n").write(to: launchSnapshotURL,
+                                                  atomically: true,
+                                                  encoding: .utf8)
+    }
+
+    private static func stamp() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        return formatter.string(from: Date())
     }
 
     private func save() {

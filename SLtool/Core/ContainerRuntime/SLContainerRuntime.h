@@ -73,6 +73,9 @@ extern NSString *const SLGuestRestartDidFailNotification;
 /// 界面用它决定要不要提示「换证书」—— 身份一致还提示，只会把排查方向带偏。
 + (BOOL)guestIdentityMatched;
 
+/// 当前加载策略编号（0=纯 dyld，1=JITLess 钩子，2=钩子+fcntl 豁免）。用于启动快照。
++ (NSInteger)guestLoadMode;
+
 /// 用户已经看到失败报告：连崩溃日记一起清掉，避免下次再弹一遍
 + (void)acknowledgeGuestFailure;
 

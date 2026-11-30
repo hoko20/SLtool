@@ -43,6 +43,13 @@ final class AppModel: ObservableObject {
     /// 是否正在用自建证书重签并重装自身（对齐宿主与 guest 的签名身份）
     @Published var aligningSelfSigning = false
     @Published var loadingQuota = false
+    /// App ID 列表最后一次成功获取的时间 / 失败原因。
+    /// 失败时界面继续显示上一次的结果，而不是掉成 0/10 —— 那看起来像"账号被清空了"。
+    @Published private(set) var quotaUpdatedAt: Date?
+    @Published private(set) var quotaError: String?
+    private var lastQuotaAttempt = Date.distantPast
+    /// 自动补证书的节流时间戳
+    private var lastCertificateAttempt = Date.distantPast
     /// 本地缓存占用（后台统计后缓存，避免每帧遍历目录）
     @Published private(set) var cacheBytes: Int64 = 0
 
@@ -214,6 +221,17 @@ final class AppModel: ObservableObject {
 
         // 证书可能已缓存但 JITLess 密码未同步（例如升级/重装后），冷启动时补齐一次
         syncContainerCertificateIfAvailable()
+
+        // 配额缓存：冷启动先用上次的结果（0/10 只应该出现在真的没拉过的时候）。
+        // SideStore 也是这么做的——开发者数据落地缓存，界面不等网络。
+        if let cachedIDs = store.read([AppID].self, from: "quota.appIDs") {
+            appIDs = cachedIDs
+        }
+        if let cachedLimit = store.read(Int.self, from: "quota.limit"), cachedLimit > 0 {
+            appIDLimit = cachedLimit
+        }
+        quotaUpdatedAt = store.read(Date.self, from: "quota.updatedAt")
+
         refreshCacheSize()
     }
 
@@ -395,6 +413,23 @@ final class AppModel: ObservableObject {
             return certificateError
         }
 
+        // 已经就绪且缓存有效：直接返回，不打网络。
+        // 之前进入 APP 页会调这里一次，`ensure` 里要拉一次「证书列表」开发者接口，
+        // 于是每次切 Tab 都在联网 —— 用户感受到的「软件一直在刷新」有一半来自这里。
+        if !allowNewCertificate, certificateReady,
+           let record = CertificateService.shared.stored(), !record.isExpired {
+            certificateExpiry = record.expiry
+            certificateError = nil
+            return nil
+        }
+        // 没证书时的自动补齐也要节流：失败后每切一次页面就重试一次，只会制造更多 1100
+        if !allowNewCertificate,
+           Date().timeIntervalSince(lastCertificateAttempt) < 300,
+           certificateError != nil {
+            return certificateError
+        }
+        lastCertificateAttempt = Date()
+
         // 钉住校验：本地这张证书如果已经不是「签宿主的那张」，就不再往 Apple 要新的 ——
         // 新证书只会让 guest 更不可能和宿主一致，正确动作是重签自身。
         // 本地记录丢失（重装 / 清数据）同样走这条：那时更要先对齐，否则就是拿一张
@@ -502,9 +537,10 @@ final class AppModel: ObservableObject {
         let drifted = usable && ContainerSigner.shouldBlockLaunch(account: account)
         let missing = !usable && (SelfRenew.hasAligned || SigningPinStore.load() != nil)
         if drifted || missing {
-            // 对齐只在失败后冷却，不用 recentlySucceeded 挡：
-            // 证书被清掉（退出登录 / 重装）时必须能立刻恢复。
-            guard !SelfRenew.isCoolingDown else { return }
+            // 自动对齐只在「这个 build 还没试过」时做一次。
+            // 装完进程一定被杀；若一次没成功还反复自动装，用户看到的就是「一打开就闪退」。
+            guard SelfRenew.canAutoAlign(), !SelfRenew.isCoolingDown else { return }
+            SelfRenew.markAutoAlignAttempt()
             autoMaintainTask = Task { [weak self] in
                 await self?.performAutoAlign()
                 self?.autoMaintainTask = nil
@@ -879,21 +915,48 @@ final class AppModel: ObservableObject {
     }
 
     /// 读取证书与 App ID 使用情况
-    func refreshQuota() async {
+    ///
+    /// SideStore 的做法值得照抄：**配额属于「开发者数据」，不是「登录状态」**。
+    /// 拉失败（超时、1100、限流）绝不能把界面清成 0/10，也不能把 sessionCheck 打成失效——
+    /// 那会让用户以为账号掉了。这里改成：
+    ///   - 成功：写缓存，界面用新值；
+    ///   - 失败：保留上次成功的列表（冷启动也从缓存恢复），只记一个 quotaError；
+    ///   - 自动触发有节流，只有主动「刷新」才强制打网络。
+    func refreshQuota(force: Bool = false) async {
         guard signedIn else { return }
+        guard !loadingQuota else { return }
+        // 自动刷新节流：5 分钟内最多一次。之前每次进「我的应用」都打一次开发者接口，
+        // 那既慢又容易吃到 1100，用户看到的就是「打开就一直在刷新」。
+        if !force, Date().timeIntervalSince(lastQuotaAttempt) < 300 { return }
+        lastQuotaAttempt = Date()
+
         loadingQuota = true
         defer { loadingQuota = false }
 
         certificateExpiry = CertificateService.shared.stored()?.expiry
 
         do {
-            let current = try await operationAccount()
-            let list = try await ProvisioningService.shared.fetchAppIDs(team: current.team, session: current.session)
+            // 命中 1100 会静默重登并重试一次，而不是直接把错误甩给界面
+            let list = try await runWithRenewedSession(announce: false) { current in
+                try await ProvisioningService.shared.fetchAppIDs(team: current.team,
+                                                                 session: current.session)
+            }
             appIDs = list.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
-            appIDLimit = Self.appIDLimit(for: current.team)
+            appIDLimit = Self.appIDLimit(for: currentTeamType())
+            quotaUpdatedAt = Date()
+            quotaError = nil
+            store.write(appIDs, to: "quota.appIDs")
+            store.write(appIDLimit, to: "quota.limit")
+            if let quotaUpdatedAt { store.write(quotaUpdatedAt, to: "quota.updatedAt") }
         } catch {
-            LogStore.shared.warn("读取 App ID 列表失败：\(error.localizedDescription)")
+            // 不清空、不改 sessionCheck：保留上次的列表，只标记这次没拉到
+            quotaError = error.localizedDescription
+            LogStore.shared.warn("读取 App ID 列表失败（保留上次结果）：\(error.localizedDescription)")
         }
+    }
+
+    private func currentTeamType() -> TeamType {
+        account?.team.type ?? .free
     }
 
     func deleteAppID(_ appID: AppID) async {
@@ -901,6 +964,7 @@ final class AppModel: ObservableObject {
         do {
             try await ProvisioningService.shared.deleteAppID(appID, team: current.team, session: current.session)
             appIDs.removeAll { $0.identifier == appID.identifier }
+            store.write(appIDs, to: "quota.appIDs")
             banner = "已删除 App ID \(appID.bundleIdentifier)"
         } catch {
             banner = "删除失败：\(error.localizedDescription)"
@@ -1014,7 +1078,8 @@ final class AppModel: ObservableObject {
     /// 或者长时间空闲），操作开始时的校验通过、几十秒后调开发者接口就吃到 1100。
     /// 以前这会把 1100 直接抛到界面，用户只能自己再点一次；现在第一次失败就地续期重跑，
     /// 用户看到的是一次成功的刷新，而不是一句"登录失效"。
-    private func runWithRenewedSession<T>(_ body: (AccountState) async throws -> T) async throws -> T {
+    private func runWithRenewedSession<T>(announce: Bool = true,
+                                         _ body: (AccountState) async throws -> T) async throws -> T {
         let account = try await operationAccount()
         do {
             return try await body(account)
@@ -1024,7 +1089,7 @@ final class AppModel: ObservableObject {
             let fresh = try await renewedAccount(force: true)
             do {
                 let result = try await body(fresh)
-                banner = "登录态已自动续期，操作已重试成功"
+                if announce { banner = "登录态已自动续期，操作已重试成功" }
                 return result
             } catch {
                 // 第二次仍然 1100：此时才把"需要重新登录"交给用户，
@@ -1085,11 +1150,14 @@ final class AppModel: ObservableObject {
             }
 
             let message = error.localizedDescription
-            sessionCheck = .invalid(message)
             if AuthService.isSessionExpired(error) {
+                sessionCheck = .invalid(message)
                 throw SLToolError.message("登录已过期（1100），且本机没有保存凭据可用于自动续期。请到登录页重新登录一次")
             }
-            throw SLToolError.message("登录会话校验失败：\(message)")
+            // 网络超时 / Anisette 服务不可达 / Apple 5xx 都不是「登录失效」。
+            // 之前这里无条件把 sessionCheck 打成 invalid，界面就一直挂着「验证未通过」，
+            // 用户以为账号掉了，其实下一次请求就正常。状态只在真正的 1100 时才变。
+            throw SLToolError.message("登录状态暂时无法确认：\(message)")
         }
     }
 
