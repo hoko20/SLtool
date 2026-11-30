@@ -40,6 +40,7 @@ struct AdvancedView: View {
                 tunnelCard
                 ddiCard
                 installCard
+                bundleIDCard
                 selfCard
                 diagnoseCard
             }
@@ -206,6 +207,42 @@ struct AdvancedView: View {
         }
     }
 
+    // MARK: - 标识规则
+
+    private var bundleIDCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Bundle ID 标识规则")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("所有标识统一为「原始ID.团队ID」（如 com.hoko20.SLtool.PJP25LQZX9，团队 ID 大写）。关闭开关则用原始 ID；若原始 ID 已被占用，安装时会提示可一键改用团队 ID。刷新已安装的应用时始终沿用原有标识，不受开关影响。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                Toggle(isOn: binding(\.importUsesTeamID)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("导入 IPA 时加团队 ID")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("默认开启。新安装的应用标识为「原始ID.团队ID」，避免公共包名被占用")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(SLTheme.accent)
+
+                Toggle(isOn: binding(\.selfSignUsesTeamID)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自身签名时加团队 ID")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("默认开启。SLtool 自身标识为 \(Settings.selfBundleID(team: model.account?.team.identifier))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(SLTheme.accent)
+            }
+        }
+    }
+
     // MARK: - 自身续签
 
     private var selfCard: some View {
@@ -241,7 +278,7 @@ struct AdvancedView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
 
-                Text("当前标识：\(Settings.selfBundleID(team: model.settings.selfBundleIDTeam.isEmpty ? model.account?.team.identifier : model.settings.selfBundleIDTeam))")
+                Text("当前标识：\(model.settings.selfSignUsesTeamID ? Settings.selfBundleID(team: model.settings.selfBundleIDTeam.isEmpty ? model.account?.team.identifier : model.settings.selfBundleIDTeam) : Settings.selfBaseBundleID)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(SLTheme.accent)
             }

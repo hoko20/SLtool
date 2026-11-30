@@ -57,12 +57,22 @@ final class InstallPipeline: ObservableObject {
 
     // MARK: - 对外入口
 
-    func install(ipa sourceURL: URL, account: AccountState, pairing: PairingFile, settings: Settings) async throws -> InstalledApp {
+    func install(ipa sourceURL: URL,
+                 account: AccountState,
+                 pairing: PairingFile,
+                 settings: Settings,
+                 forceUseTeamID: Bool = false) async throws -> InstalledApp {
         let cacheName = "\(UUID().uuidString).ipa"
         let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
         try await PipelineIO.copy(from: sourceURL, to: cacheURL)
         do {
-            return try await perform(ipaURL: cacheURL, cacheName: cacheName, account: account, pairing: pairing, settings: settings, previous: nil)
+            return try await perform(ipaURL: cacheURL,
+                                     cacheName: cacheName,
+                                     account: account,
+                                     pairing: pairing,
+                                     settings: settings,
+                                     previous: nil,
+                                     forceUseTeamID: forceUseTeamID)
         } catch {
             try? FileManager.default.removeItem(at: cacheURL)
             throw error
@@ -199,7 +209,15 @@ final class InstallPipeline: ObservableObject {
                          settings: Settings,
                          previous: InstalledApp?,
                          reuseStaging: Bool = false,
-                         isSelfSign: Bool = false) async throws -> InstalledApp {
+                         isSelfSign: Bool = false,
+                         forceUseTeamID: Bool = false) async throws -> InstalledApp {
+        // 是否给标识加团队后缀：自身签名和导入安装各有独立开关；冲突重试时强制开启
+        let useTeamID: Bool
+        if isSelfSign {
+            useTeamID = settings.selfSignUsesTeamID || forceUseTeamID
+        } else {
+            useTeamID = settings.importUsesTeamID || forceUseTeamID
+        }
         running = true
         completed = []
         errorText = nil
@@ -249,23 +267,29 @@ final class InstallPipeline: ObservableObject {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
 
-            // 自身签名：标识必须与设备上当前安装的那份完全一致（SideStore 的做法）。
-            // 已安装记录的 bundleIdentifier 优先，设置里的前缀只在首次安装/记录丢失时生效。
-            // 若下载包标识不同却强行改写，会被当作新 App 安装，撑爆免费账号 3 个名额。
-            var originalSelfBundleID: String? = nil
-            if isSelfSign {
-                let fixed = Self.selfTargetBundleID(previous: previous,
-                                                    settings: settings,
-                                                    teamID: account.team.identifier)
-                originalSelfBundleID = bundle.bundleIdentifier
-                if bundle.bundleIdentifier != fixed {
-                    try Self.rewriteBundleIdentifier(at: bundle.fileURL, to: fixed)
-                    guard let refreshed = AppBundle(fileURL: appURL) else {
-                        throw SLToolError.message("改写自身包名后无法重新解析应用")
-                    }
-                    bundle = refreshed
-                    LogStore.shared.info("自身签名沿用已安装标识 \(fixed)（下载包原标识 \(originalSelfBundleID ?? "")）")
+            // 标识改写规则（SideStore 的做法）：
+            // 1) 刷新已安装记录时一律沿用已装标识，绝不因开关变化而改动，避免覆盖失败/占新名额。
+            // 2) 首次安装按开关决定是否加「原始ID.团队ID」后缀（团队 ID 大写）。
+            //    自身签名的基础 ID 固定为 com.hoko20.SLtool；普通导入用 IPA 原始 ID。
+            let originalID = bundle.bundleIdentifier
+            let teamsID = account.team.identifier
+            let targetID: String
+            if let installed = previous?.bundleIdentifier, installed.contains(".") {
+                targetID = installed
+            } else if isSelfSign {
+                targetID = Self.selfTargetBundleID(settings: settings, teamID: teamsID, useTeamID: useTeamID)
+            } else {
+                targetID = useTeamID
+                    ? Settings.bundleID(originalID, withTeamID: teamsID)
+                    : originalID
+            }
+            if bundle.bundleIdentifier != targetID {
+                try Self.rewriteBundleIdentifier(at: bundle.fileURL, to: targetID)
+                guard let refreshed = AppBundle(fileURL: appURL) else {
+                    throw SLToolError.message("改写包名后无法重新解析应用")
                 }
+                bundle = refreshed
+                LogStore.shared.info("安装标识 \(originalID) → \(targetID)")
             }
 
             // 对应 SideStore 的 verifyApp：包结构、可执行文件、系统版本
@@ -309,22 +333,29 @@ final class InstallPipeline: ObservableObject {
 
                 advance(.appID, "准备 \(originalMainID)…")
                 let resolvedMain: (bundleID: String, appID: AppID)
-                if isSelfSign {
-                    // 自身签名标识必须固定：被占用时直接提示改前缀，不能随机加后缀
-                    let appID = try await ProvisioningService.shared.ensureAppID(
-                        bundleID: originalMainID,
-                        name: bundle.name,
-                        team: account.team,
-                        session: account.session
-                    )
-                    resolvedMain = (originalMainID, appID)
-                } else {
+                if useTeamID {
+                    // 已带团队后缀，标识一般独占；万一仍被占用，按原有 fallback 处理
                     resolvedMain = try await ProvisioningService.shared.ensureAppIDWithFallback(
                         bundleID: originalMainID,
                         name: bundle.name,
                         team: account.team,
                         session: account.session
                     )
+                } else {
+                    // 用户明确要求用原始 ID：被占用时给出可一键改用团队 ID 的提示
+                    do {
+                        let appID = try await ProvisioningService.shared.ensureAppID(
+                            bundleID: originalMainID,
+                            name: bundle.name,
+                            team: account.team,
+                            session: account.session
+                        )
+                        resolvedMain = (originalMainID, appID)
+                    } catch {
+                        guard ProvisioningService.isUnavailable(error) else { throw error }
+                        let suggested = Settings.bundleID(originalMainID, withTeamID: account.team.identifier)
+                        throw SLToolError.bundleIDOccupied(original: originalMainID, suggested: suggested)
+                    }
                 }
                 if appIDIdentifier.isEmpty { appIDIdentifier = resolvedMain.appID.identifier }
 
@@ -569,16 +600,14 @@ final class InstallPipeline: ObservableObject {
         return removed
     }
 
-    /// 自身签名目标标识：
-    /// - 已安装记录存在 → 原样沿用（SideStore 的 app.bundleIdentifier 规则，刷新绝不换 ID）
-    /// - 首次安装 → 基础标识 + 团队 ID（图1 的 com.hoko20.SLtool.PJP25LQZX9）
+    /// 自身签名目标标识（仅首次安装使用，刷新由 previous 分支原样沿用）：
+    /// - 开关开启 → 基础标识 + 团队 ID（图1 的 com.hoko20.SLtool.PJP25LQZX9）
     ///   设置里 selfBundleIDTeam 非空则用自定义值，否则用当前登录团队 ID。
-    private static func selfTargetBundleID(previous: InstalledApp?,
-                                           settings: Settings,
-                                           teamID: String?) -> String {
-        if let installed = previous?.bundleIdentifier, installed.contains(Settings.selfBaseBundleID) {
-            return installed
-        }
+    /// - 开关关闭 → 仅基础标识 com.hoko20.SLtool
+    private static func selfTargetBundleID(settings: Settings,
+                                           teamID: String?,
+                                           useTeamID: Bool) -> String {
+        guard useTeamID else { return Settings.selfBaseBundleID }
         let custom = settings.selfBundleIDTeam.trimmingCharacters(in: .whitespacesAndNewlines)
         return Settings.selfBundleID(team: custom.isEmpty ? teamID : custom)
     }

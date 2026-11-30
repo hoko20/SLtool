@@ -44,6 +44,17 @@ final class AppModel: ObservableObject {
     @Published var pendingImportURL: URL?
     @Published var sessionCheck: SessionCheck = .unknown
 
+    /// 原始 Bundle ID 被占用，询问用户是否改用团队 ID 标识重新安装
+    struct BundleIDConflict: Identifiable {
+        let id = UUID()
+        /// nil 表示自身签名重试（无需 IPA 文件）
+        let ipaURL: URL?
+        let original: String
+        let suggested: String
+        var stripExtensions: Bool?
+    }
+    @Published var bundleIDConflict: BundleIDConflict?
+
     private let store = Store.shared
     private let pipeline = InstallPipeline.shared
     private let device = DeviceService.shared
@@ -473,7 +484,9 @@ final class AppModel: ObservableObject {
 
     // MARK: - 安装 / 刷新
 
-    func install(ipa url: URL, stripExtensionsOverride: Bool? = nil) async throws {
+    func install(ipa url: URL,
+                 stripExtensionsOverride: Bool? = nil,
+                 forceUseTeamID: Bool = false) async throws {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
@@ -490,13 +503,46 @@ final class AppModel: ObservableObject {
         }
 
         do {
-            let record = try await pipeline.install(ipa: url, account: account, pairing: pairing, settings: runSettings)
+            let record = try await pipeline.install(ipa: url,
+                                                    account: account,
+                                                    pairing: pairing,
+                                                    settings: runSettings,
+                                                    forceUseTeamID: forceUseTeamID)
             upsert(record)
             banner = "\(record.name) 安装完成"
             completeTask()
+        } catch let error as SLToolError {
+            if case .bundleIDOccupied(let original, let suggested) = error {
+                // 不把任务卡标红，交给 UI 弹窗询问是否改用团队 ID
+                activeTask = nil
+                bundleIDConflict = BundleIDConflict(ipaURL: url,
+                                                    original: original,
+                                                    suggested: suggested,
+                                                    stripExtensions: stripExtensionsOverride)
+            } else {
+                failTask(error)
+            }
+            throw error
         } catch {
             failTask(error)
             throw error
+        }
+    }
+
+    /// 用户在「标识被占用」弹窗里选择改用团队 ID 后重试
+    func installWithTeamID() async {
+        guard let conflict = bundleIDConflict else { return }
+        bundleIDConflict = nil
+        do {
+            if let url = conflict.ipaURL {
+                try await install(ipa: url,
+                                  stripExtensionsOverride: conflict.stripExtensions,
+                                  forceUseTeamID: true)
+            } else {
+                try await refreshSelf(forceUseTeamID: true)
+            }
+        } catch {
+            banner = error.localizedDescription
         }
     }
 
@@ -630,7 +676,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 续签 SLtool 自身：把自己的包重签后装回去，数据保留
-    func refreshSelf() async throws {
+    func refreshSelf(forceUseTeamID: Bool = false) async throws {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
@@ -641,13 +687,26 @@ final class AppModel: ObservableObject {
 
         do {
             let account = try await renewedAccount()
+            var runSettings = settings
+            // 冲突重试时直接把团队后缀开关打开，保证这次一定带上团队 ID
+            if forceUseTeamID { runSettings.selfSignUsesTeamID = true }
             let record = try await pipeline.installSelf(account: account,
                                                         pairing: pairing,
-                                                        settings: settings,
+                                                        settings: runSettings,
                                                         previous: current)
             upsert(record)
             banner = "SLtool 已续签，重新打开后生效"
             completeTask()
+        } catch let error as SLToolError {
+            if case .bundleIDOccupied(let original, let suggested) = error {
+                activeTask = nil
+                bundleIDConflict = BundleIDConflict(ipaURL: nil,
+                                                    original: original,
+                                                    suggested: suggested)
+            } else {
+                failTask(error)
+            }
+            throw error
         } catch {
             failTask(error)
             throw error

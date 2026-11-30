@@ -106,6 +106,19 @@ struct MyAppsView: View {
             } message: {
                 Text("会从设备卸载该应用，并删除本地缓存的 IPA。")
             }
+            .confirmationDialog("标识已被其他账号占用",
+                                isPresented: Binding(get: { model.bundleIDConflict != nil },
+                                                     set: { if !$0 { model.bundleIDConflict = nil } }),
+                                titleVisibility: .visible) {
+                Button("改用团队 ID 标识重装") {
+                    Task { await model.installWithTeamID() }
+                }
+                Button("取消", role: .cancel) { model.bundleIDConflict = nil }
+            } message: {
+                if let conflict = model.bundleIDConflict {
+                    Text("原始标识 \(conflict.original) 已被占用，无法用当前标识安装。\n\n改用 \(conflict.suggested) 可避开冲突，应用数据不会与旧版共享。")
+                }
+            }
         }
     }
 

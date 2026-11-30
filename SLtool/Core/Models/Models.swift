@@ -90,6 +90,11 @@ struct Settings: Codable {
     var ddiMirrorPrefix: String = ""
     /// 自身续签用的 IPA 下载地址（空 = 用当前包重新签名）
     var selfUpdateURL: String = ""
+    /// 导入安装时是否给 Bundle ID 加团队后缀（原始ID.团队ID）。默认开。
+    /// 关闭则用 IPA 原始 ID；若原始 ID 已被占用，会提示可改用团队 ID。
+    var importUsesTeamID: Bool = true
+    /// 自身签名时是否给标识加团队后缀（基础ID.团队ID）。默认开。
+    var selfSignUsesTeamID: Bool = true
     /// 自身签名标识的团队后缀。留空 = 自动用当前登录 Apple ID 的团队 ID。
     /// 生成 com.hoko20.SLtool.<团队ID>（与 SideStore 的 9401 后缀规则一致），
     /// 标识固定、刷新时覆盖安装；也可直接粘贴设备上已装的完整标识原样使用。
@@ -102,11 +107,21 @@ struct Settings: Codable {
 
     static let selfBaseBundleID = "com.hoko20.SLtool"
 
-    /// 自身签名的固定 Bundle ID，默认「基础标识 + 团队 ID」，与 SideStore 的
-    /// 9401 冲突后缀规则一致（图1：com.hoko20.SLtool.PJP25LQZX9）。
-    /// - cleaned 含基础标识（用户粘贴了完整标识）→ 原样使用
-    /// - 否则视为团队 ID → 基础标识 + "." + 团队 ID
-    /// - 团队 ID 为空 → 仅返回基础标识（未登录时的兜底）
+    /// 统一的「原始 ID + 团队 ID」后缀式生成：com.hoko20.SLtool.PJP25LQZX9。
+    /// 团队 ID 按 Apple 官方格式转为大写；原始 ID 已含该后缀时不重复追加。
+    /// 团队 ID 为空 → 返回原始 ID（未登录/开关关闭时的兜底）。
+    static func bundleID(_ original: String, withTeamID raw: String?) -> String {
+        let team = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .uppercased()
+        guard !team.isEmpty else { return original }
+        let suffix = "." + team
+        if original.hasSuffix(suffix) { return original }
+        return original + suffix
+    }
+
+    /// 自身签名的固定 Bundle ID：基础标识 + 团队 ID（团队 ID 大写）。
+    /// 用户粘贴了完整标识（含基础标识）时原样使用，避免重复拼接。
     static func selfBundleID(team raw: String?) -> String {
         let cleaned = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -114,7 +129,7 @@ struct Settings: Codable {
         if cleaned.contains(selfBaseBundleID) {
             return cleaned
         }
-        return selfBaseBundleID + "." + cleaned
+        return bundleID(selfBaseBundleID, withTeamID: cleaned)
     }
 
     static let defaultAnisetteListURL = "https://servers.sidestore.io/servers.json"
@@ -138,6 +153,8 @@ struct Settings: Codable {
         enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false
         ddiMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .ddiMirrorPrefix) ?? ""
         selfUpdateURL = try c.decodeIfPresent(String.self, forKey: .selfUpdateURL) ?? ""
+        importUsesTeamID = try c.decodeIfPresent(Bool.self, forKey: .importUsesTeamID) ?? true
+        selfSignUsesTeamID = try c.decodeIfPresent(Bool.self, forKey: .selfSignUsesTeamID) ?? true
         // 旧字段 bundleIDPrefix 是「前缀式」语义，与新字段不同，不做迁移；
         // 老用户升级后这里为空，会自动使用当前团队 ID（推荐行为）。
         selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) ?? ""
