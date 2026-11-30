@@ -15,7 +15,7 @@ enum ContainerSigner {
     private static let markerKey = "SLSignMarker"
     /// 签名方案版本。改过签名流程就换版本号，让旧版本留下的签名强制重做一次，
     /// 否则旧的 SLSignMarker 会让幂等判断跳过重签，问题永远复现。
-    private static let markerFormat = "v2"
+    private static let markerFormat = "v3"
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
     ///
@@ -64,6 +64,7 @@ enum ContainerSigner {
         // 第一次：直接用当前包重签
         LogStore.shared.info("容器重签：\(bundleURL.lastPathComponent)")
         try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
+        try replaceWithFreshInode(execURL)
 
         if let problem = verify() {
             LogStore.shared.error("容器重签校验未通过（首轮）：\(problem)")
@@ -77,6 +78,7 @@ enum ContainerSigner {
                 resetPatchState(bundleURL: bundleURL)
                 try reprepare?()
                 try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
+                try replaceWithFreshInode(execURL)
 
                 if let second = verify() {
                     throw SLToolError.message("容器应用签名校验失败：\(second)。请删除后重新导入该 IPA。")
@@ -89,14 +91,21 @@ enum ContainerSigner {
         setAppInfoValue(marker, bundleURL: bundleURL, key: markerKey)
         try? FileManager.default.removeItem(at: bundleURL.appendingPathComponent("LCAppInfo.plist.slbak"))
 
-        // 诊断日志：内核视角的结论单独记录，不作为阻断条件
+        // 诊断日志：把 dyld 真正会看的那几个量和内核结论一起记下来。
+        // 注意这里**不再**调用内核的 F_ADDFILESIGS/F_CHECK_LV —— 那会把签名块挂到
+        // 这个 vnode 上并带上"不被本进程信任"的结论，guest 进程随后再挂就是 EPERM，
+        // 表现正是 dlerror 里的 "code signature invalid (errno=1)"。
         let summary = SLCodeSignature.summary(ofExecutable: execURL.path)
         let ident = (summary["identifier"] as? String) ?? "-"
         let team = (summary["teamID"] as? String) ?? "-"
         let cdhash = (summary["cdhash"] as? String) ?? "-"
         let pages = summary["pages"] as? Int ?? 0
-        let kernelOK = SLCodeSignature.kernelTrustsExecutable(execURL.path)
-        LogStore.shared.info("容器签名完成 id=\(ident) team=\(team) cdhash=\(cdhash) pages=\(pages) kernel=\(kernelOK ? "ok" : "rejected")")
+        let blob = summary["signatureBlobLength"] as? UInt32 ?? 0
+        let declared = summary["signatureSize"] as? UInt32 ?? 0
+        let cms = summary["cmsBytes"] as? UInt32 ?? 0
+        let datasizeOK = (summary["datasizeOK"] as? Bool) ?? false
+        let inFile = (summary["inFile"] as? Bool) ?? false
+        LogStore.shared.info("容器签名完成 id=\(ident) team=\(team) cdhash=\(cdhash) pages=\(pages) blob=\(blob) declared=\(declared) cms=\(cms) datasizeOK=\(datasizeOK) inFile=\(inFile)")
     }
 
     /// 清掉重签标记，强制下次重新签名（导入/替换 IPA 后调用）
@@ -121,9 +130,23 @@ enum ContainerSigner {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// 恢复原始主程序：拷贝到临时文件再原子替换，避免写到一半失败把包也弄坏
-    private static func restore(pristine: URL, to execURL: URL) throws {
+    /// 把刚签好的主程序换成一个**全新的 inode**。
+    ///
+    /// 内核会把代码签名块挂在 vnode 上缓存，同一个 inode 被重签（长度变化）之后再
+    /// F_ADDFILESIGS 就会一直返回 EPERM，guest 里表现为 "code signature invalid (errno=1)"。
+    /// 复制成新文件再 rename 覆盖，guest 打开的是没有任何历史状态的 vnode。
+    private static func replaceWithFreshInode(_ url: URL) throws {
         let fm = FileManager.default
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(".slfresh-\(UUID().uuidString)")
+        try? fm.removeItem(at: tmp)
+        try fm.copyItem(at: url, to: tmp)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
+        _ = try fm.replaceItemAt(url, withItemAt: tmp)
+    }
+
+    /// 恢复原始主程序：拷贝到临时文件再原子替换，避免写到一半失败把包也弄坏
+    private static func restore(pristine: URL, to execURL: URL) throws {        let fm = FileManager.default
         let tmp = execURL.deletingLastPathComponent()
             .appendingPathComponent(".slexec-\(UUID().uuidString)")
         try? fm.removeItem(at: tmp)

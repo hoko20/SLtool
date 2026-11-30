@@ -1,10 +1,12 @@
 #import "SLContainerRuntime.h"
+#import "SLCodeSignature.h"
 #import "LCSharedUtils.h"
 #import "LCMachOUtils.h"
 #import "utils.h"
 #include <crt_externs.h>
 #include <mach-o/loader.h>
 #include <sys/stat.h>
+#include <stdlib.h>
 
 static NSString *const SLContainerGroupID = @"group.com.hoko20.SLtool";
 static NSString *const SLContainerErrorDomain = @"SLContainer";
@@ -18,6 +20,8 @@ extern NSBundle *lcMainBundle;
 extern NSString *lcAppUrlScheme;
 extern NSString *lcGuestAppId;
 extern int LiveContainerMain(int argc, char *argv[]);
+/// LCBootstrap.m 里把 dyld 缓存的 executable path 改回指定值
+extern void overwriteExecPath(const char *newExecPath);
 
 static NSError *SLError(NSInteger code, NSString *message) {
     return [NSError errorWithDomain:SLContainerErrorDomain code:code
@@ -32,9 +36,32 @@ static void SLGuestStartupHook(void) {
     NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:@"selected"];
     if (selected.length == 0) return;
 
+    // invokeAppMain 会把 HOME / TMPDIR / CFFIXED_USER_HOME 全部改成 guest 的数据容器，
+    // 并把 NSBundle.mainBundle 换成 guest 的。guest 正常跑起来这些改动不用管（进程就是它），
+    // 但 guest **启动失败**时 LiveContainerMain 会返回，宿主 SwiftUI 接着在同一个进程里跑，
+    // 于是 AppPaths / Store 全部落到 guest 的沙盒里 —— 界面就变成"已导入 0 个、0 KB"。
+    // 这里先把环境快照下来，失败后原样恢复，宿主才看得到自己的数据。
+    const char *savedHome = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    const char *savedTmp = getenv("TMPDIR") ? strdup(getenv("TMPDIR")) : NULL;
+    const char *savedCFFixed = getenv("CFFIXED_USER_HOME") ? strdup(getenv("CFFIXED_USER_HOME")) : NULL;
+    const char *savedLCHome = getenv("LC_HOME_PATH") ? strdup(getenv("LC_HOME_PATH")) : NULL;
+    const char *savedExecPath = strdup(*_CFGetProcessPath());
+
     int argc = *_NSGetArgc();
     char **argv = *_NSGetArgv();
     int result = LiveContainerMain(argc, argv);
+
+    if (savedHome)      setenv("HOME", savedHome, 1);
+    if (savedTmp)       setenv("TMPDIR", savedTmp, 1);
+    if (savedCFFixed)   setenv("CFFIXED_USER_HOME", savedCFFixed, 1);
+    if (savedLCHome)    setenv("LC_HOME_PATH", savedLCHome, 1);
+    if (savedExecPath) {
+        *_CFGetProcessPath() = savedExecPath;
+        overwriteExecPath(savedExecPath);
+        // 注意：savedExecPath 会被 dyld 直接引用，不能 free
+    }
+    free((void *)savedHome); free((void *)savedTmp); free((void *)savedCFFixed);
+    free((void *)savedLCHome);
 
     // LiveContainerMain 只有在 guest 正常退出时才会返回（guest 运行时进程被它接管）。
     // 返回非 0 或留下 error 都算失败，必须打上标记，让宿主 UI 起来后能跳回 APP 页并展示原因。
@@ -51,7 +78,21 @@ static void SLGuestStartupHook(void) {
         if (guestError.length == 0) {
             guestError = [NSString stringWithFormat:@"容器应用启动失败（退出码 %d，无详细错误）", result];
         }
+        // 把签名实况拼在错误后面：下次再失败时，一张截图就够定位
+        // （是页哈希不符、还是签名被截断、还是没有 CMS 证书链）
+        NSString *execPath = [lcUserDefaults stringForKey:@"slLastGuestExec"];
+        if (execPath.length > 0) {
+            NSDictionary *s = [SLCodeSignature summaryOfExecutable:execPath];
+            if (s.count > 0) {
+                guestError = [guestError stringByAppendingFormat:
+                              @"\n\n[签名诊断] id=%@ team=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@",
+                              s[@"identifier"] ?: @"-", s[@"teamID"] ?: @"-", s[@"pages"] ?: @"-",
+                              s[@"signatureBlobLength"] ?: @"-", s[@"signatureSize"] ?: @"-",
+                              s[@"cmsBytes"] ?: @"-", s[@"datasizeOK"] ?: @"-", s[@"inFile"] ?: @"-"];
+            }
+        }
         [lcUserDefaults setObject:guestError forKey:@"error"];
+        [lcUserDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
         [NSUserDefaults.standardUserDefaults setObject:guestError forKey:@"error"];
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
     }
@@ -226,7 +267,12 @@ static void SLGuestStartupHook(void) {
     NSString *executable = info[@"CFBundleExecutable"];
     if (executable.length == 0) return NO;
     NSString *execPath = [bundlePath stringByAppendingPathComponent:executable];
-    return checkCodeSignature(execPath.fileSystemRepresentation);
+    // 不要用 checkCodeSignature（F_ADDFILESIGS_RETURN + F_CHECK_LV）：
+    // 它会把签名块挂到这个 vnode 上，并带上"不被当前进程信任"的结论，
+    // guest 进程随后再挂同一条 vnode 就是 EPERM —— dlerror 里的
+    // "code signature invalid ... (errno=1)" 就是这么来的。
+    // 这里只做结构自洽校验（页哈希 / 标识 / 团队）。
+    return [SLCodeSignature problemOfExecutable:execPath expectedID:nil teamID:nil] == nil;
 }
 
 + (BOOL)launchGuestAtPath:(NSString *)bundlePath
@@ -249,6 +295,19 @@ static void SLGuestStartupHook(void) {
     // 清掉上一次的错误，避免 guest 退出回到宿主后仍显示旧错误
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"error"];
 
+    // 记下这次要跑的 guest 主程序：失败时宿主会把它的签名实况拼进错误里
+    NSDictionary *guestInfo = [NSDictionary dictionaryWithContentsOfFile:
+                               [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *guestExec = guestInfo[@"CFBundleExecutable"];
+    if (guestExec.length > 0) {
+        // 此刻 standard 还是宿主自己的域（重启后由 LiveContainerMain 接管），
+        // 失败时 hook 从 lcUserDefaults（同一个域）里读回来
+        NSUserDefaults *hostDefaults = lcUserDefaults ?: NSUserDefaults.standardUserDefaults;
+        [hostDefaults setObject:[bundlePath stringByAppendingPathComponent:guestExec]
+                         forKey:@"slLastGuestExec"];
+        [hostDefaults synchronize];
+    }
+
     // LiveContainerMain 会在新进程里读这两个键决定接管哪个 guest
     [NSUserDefaults.standardUserDefaults setObject:bundleID forKey:@"selected"];
     [NSUserDefaults.standardUserDefaults setObject:uuid forKey:@"selectedContainer"];
@@ -265,18 +324,28 @@ static void SLGuestStartupHook(void) {
 }
 
 + (BOOL)guestLaunchDidFail {
-    return [NSUserDefaults.standardUserDefaults boolForKey:SLGuestLaunchFailedKey];
+    if ([NSUserDefaults.standardUserDefaults boolForKey:SLGuestLaunchFailedKey]) return YES;
+    if (lcUserDefaults && [lcUserDefaults boolForKey:SLGuestLaunchFailedKey]) return YES;
+    return NO;
 }
 
 + (nullable NSString *)guestLaunchError {
-    return [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+    // guest 失败后 NSUserDefaults.standardUserDefaults 可能已经被换成 guest 的域，
+    // 两个域都查一遍，保证宿主一定拿得到
+    NSString *message = [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+    if (message.length == 0 && lcUserDefaults) {
+        message = [lcUserDefaults stringForKey:@"error"];
+    }
+    return message;
 }
 
 + (void)clearGuestLaunchState {
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selected"];
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"selectedContainer"];
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"error"];
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:SLGuestLaunchFailedKey];
+    NSArray<NSString *> *keys = @[@"selected", @"selectedContainer", @"error", SLGuestLaunchFailedKey];
+    for (NSString *key in keys) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+        [lcUserDefaults removeObjectForKey:key];
+    }
+    [lcUserDefaults synchronize];
 }
 
 @end

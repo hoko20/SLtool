@@ -264,6 +264,19 @@ typedef struct {
 
     const uint8_t *b = data.bytes;
 
+    // LC_CODE_SIGNATURE 声明的 datasize 必须能装下签名块本身：
+    // dyld 把 datasize 原样交给内核（F_ADDFILESIGS_RETURN.fs_blob_size），
+    // 声明小了就是"签名被截断"，内核直接 EPERM，dlerror 显示 code signature invalid。
+    uint32_t blobLength = SLBig(b + sigStart + 4);
+    if (blobLength > sigSize) {
+        return [NSString stringWithFormat:@"签名被截断：加载命令声明 %u 字节，签名块实际 %u 字节",
+                sigSize, blobLength];
+    }
+    if (!SLRangeOK(data.length, sigStart, MAX((NSUInteger)blobLength, (NSUInteger)sigSize))) {
+        return [NSString stringWithFormat:@"签名区域超出文件末尾（偏移 %lu，声明 %u，文件 %lu）",
+                (unsigned long)sigStart, sigSize, (unsigned long)data.length];
+    }
+
     if (info.codeLimit > sliceLen) {
         return [NSString stringWithFormat:@"签名覆盖范围(%u)超过文件长度(%lu)，签名已损坏",
                 info.codeLimit, (unsigned long)sliceLen];
@@ -386,6 +399,30 @@ typedef struct {
     out[@"codeLimit"] = @(info.codeLimit);
     out[@"signatureOffset"] = @(sigStart);
     out[@"signatureSize"] = @(sigSize);
+
+    // 与 dyld 看到的一致：加载命令声明的长度 vs 签名块自身长度、是否落在文件内
+    const uint8_t *raw = data.bytes;
+    uint32_t blobLength = SLBig(raw + sigStart + 4);
+    out[@"signatureBlobLength"] = @(blobLength);
+    out[@"fileSize"] = @(data.length);
+    out[@"datasizeOK"] = @(blobLength <= sigSize);
+    out[@"inFile"] = @(SLRangeOK(data.length, sigStart, MAX((NSUInteger)blobLength, (NSUInteger)sigSize)));
+
+    // CMS 证书链：没有它内核/amfid 一律判签名无效（ad-hoc 也算没有）
+    uint32_t cmsBytes = 0;
+    uint32_t count = SLBig(raw + sigStart + 8);
+    for (uint32_t i = 0; i < count; i++) {
+        NSUInteger entry = sigStart + 12 + (NSUInteger)i * 8;
+        if (!SLRangeOK(data.length, entry, 8)) break;
+        uint32_t type = SLBig(raw + entry);
+        uint32_t off = SLBig(raw + entry + 4);
+        if (type != 0x10000) continue;                    // CSSLOT_SIGNATURESLOT
+        NSUInteger abs = sigStart + off;
+        if (!SLRangeOK(data.length, abs, 8)) break;
+        if (SLBig(raw + abs) == 0xfade0b01) cmsBytes = SLBig(raw + abs + 4);
+        break;
+    }
+    out[@"cmsBytes"] = @(cmsBytes);
 
     NSString *ident = [self sl_stringAt:info.cdAbs + info.identOffset maxLength:info.cdLength - info.identOffset data:data];
     if (ident) out[@"identifier"] = ident;

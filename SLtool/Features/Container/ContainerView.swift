@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContainerView: View {
     @ObservedObject private var manager = ContainerManager.shared
@@ -11,6 +12,7 @@ struct ContainerView: View {
     @State private var preparingCertificate = false
     @State private var showDeleteConfirm = false
     @State private var toast: String?
+    @State private var showErrorDetail = false
 
     private var signedIn: Bool { model.signedIn }
     private var runtimeReady: Bool { signedIn && model.certificateReady }
@@ -56,10 +58,42 @@ struct ContainerView: View {
 
                 if let error {
                     Section {
-                        Text(error)
-                            .font(.system(size: 12))
-                            .foregroundStyle(SLTheme.danger)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        Button {
+                            showErrorDetail = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("容器应用启动失败")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Spacer(minLength: 6)
+                                    Text("详情")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .foregroundStyle(SLTheme.danger)
+
+                                // dyld 的原文很长，这里只露前几行，完整内容点进详情看
+                                Text(error)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(4)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                withAnimation(.easeInOut(duration: 0.2)) { self.error = nil }
+                            } label: {
+                                Label("清除", systemImage: "xmark")
+                            }
+                        }
                     }
                 }
             }
@@ -92,6 +126,9 @@ struct ContainerView: View {
                     Task { await importApp(url) }
                 }
                 .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showErrorDetail) {
+                errorDetailSheet
             }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
@@ -207,6 +244,50 @@ struct ContainerView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { self.toast = nil }
                 }
         }
+    }
+
+    @ViewBuilder
+    private var errorDetailSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("这是什么")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("容器应用是把 IPA 主程序当动态库加载进当前进程运行的，失败时系统会把 dyld 的原始结论整段抛回来。下面这段就是系统原文。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Text(error ?? "")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .padding(16)
+            }
+            .background(SLTheme.background)
+            .navigationTitle("启动失败详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { showErrorDetail = false }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        UIPasteboard.general.string = error
+                        toast = "错误已复制"
+                        showErrorDetail = false
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private func row(_ app: ContainerApp) -> some View {

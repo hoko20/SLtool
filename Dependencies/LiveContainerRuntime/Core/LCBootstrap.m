@@ -3,6 +3,7 @@
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
+#import "dyld_bypass_validation.h"
 
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
@@ -655,6 +656,15 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         tweakLoaderLoaded = true;
     }
     
+    // SLtool: JITLess 下也装「只 hook fcntl」的签名豁免。
+    // guest 主程序是我们自己重签的（dylibify 之后必须重签），amfid 在容器进程里
+    // 不认识这份签名，dyld 会在 F_ADDFILESIGS_RETURN 阶段拿到 EPERM 直接放弃，
+    // dlerror 就是那句 "code signature invalid ... (errno=1)"。
+    // 原版只在 JIT 模式下装完整绕过（含 mmap，需要 JIT 才能 mprotect 可执行页）；
+    // 这里只放行 dyld 的签名结论，mmap 仍走 JITLess 的断点钩子。
+    sl_install_dyld_fcntl_bypass();
+    NSLog(@"[LC] guest 主程序签名豁免=%s", sl_dyld_fcntl_bypass_active() ? "on" : "off");
+
     // Preload executable to bypass RT_NOLOAD
     appMainImageIndex = _dyld_image_count();
     __block void *appHandle = 0;

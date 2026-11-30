@@ -20,6 +20,8 @@
 
 static int (*orig_fcntl)(int fildes, int cmd, void *param) = 0;
 
+static bool sl_fcntlBypassActive = false;
+
 // 全工程唯一定义（头文件里是 extern 声明）
 int (*sl_orig_dyld_fcntl)(int fildes, int cmd, void *param) = 0;
 int (*sl_orig_dyld_mmap)(int fildes, int cmd, void *param) = 0;
@@ -166,4 +168,30 @@ void searchDyldFunctions(void) {
             NSLog(@"[DyldLVBypass] Dopamine hook not found");
         }
     }
+}
+
+#pragma mark - SLtool: 只装 fcntl 的签名豁免（JITLess 可用）
+
+bool sl_dyld_fcntl_bypass_active(void) {
+    return sl_fcntlBypassActive;
+}
+
+/// 见头文件说明。可以重复调用，只装一次。
+/// 失败（dyld 结构变了、符号找不到）时返回，不 assert、不影响后续流程。
+void sl_install_dyld_fcntl_bypass(void) {
+    static void (^once)(void) = ^{
+        searchDyldFunctions();
+        if (!sl_orig_dyld_fcntl) {
+            NSLog(@"[SLDyldBypass] dyld fcntl 未找到，跳过签名豁免");
+            return;
+        }
+        if (!orig_fcntl) orig_fcntl = __fcntl;
+        if (!orig_fcntl) return;
+        if (redirectFunction("dyld_fcntl", sl_orig_dyld_fcntl, hooked___fcntl)) {
+            sl_fcntlBypassActive = true;
+            NSLog(@"[SLDyldBypass] 签名豁免已生效（fcntl @ %p）", sl_orig_dyld_fcntl);
+        }
+    };
+    static dispatch_once_t token;
+    dispatch_once(&token, once);
 }
