@@ -561,6 +561,47 @@ final class AppModel: ObservableObject {
         selfRenewNote = nil
     }
 
+    /// 快捷指令 / 自动化入口：同步做一次「保持签名有效」，用一句话返回结论。
+    ///
+    /// 与 `autoMaintainSigning` 的区别：不看 60 秒节流、也不看 12 小时成功冷却，
+    /// 因为这是用户（或他设的每日自动化）显式要求的一次执行。
+    func maintainSigningNow() async -> String {
+        guard signedIn else { return "请先登录 Apple ID" }
+        guard pairing != nil else { return "还没有导入配对文件，无法重签自身" }
+
+        let usable = (try? ContainerSigner.signingIdentity(account: account)) != nil
+        if !usable || ContainerSigner.shouldBlockLaunch(account: account) {
+            do {
+                try await alignHostSigningIdentity()
+                SelfRenew.markAttempt()
+                SelfRenew.hasAligned = true
+                return "签名身份已对齐：SLtool 已用容器同一张证书重装，重新打开后生效"
+            } catch {
+                SelfRenew.markAttempt()
+                SelfRenew.markFailure(error.localizedDescription)
+                return "对齐失败：\(error.localizedDescription)"
+            }
+        }
+
+        guard let due = SelfRenew.due() else {
+            let text = SelfRenew.earliest().map {
+                "\(SelfRenew.dateText($0.date))（\(SelfRenew.remainingText($0.date))）"
+            } ?? "未读到有效期"
+            return "签名仍然有效，最早到期 \(text)，本次无需续签"
+        }
+
+        do {
+            try await refreshSelf(forceRenewProfiles: true)
+            SelfRenew.markAttempt()
+            SelfRenew.markSuccess()
+            return "已续签 SLtool 自身（\(due.label) 原本 \(SelfRenew.dateText(due.date)) 到期），重新打开后生效"
+        } catch {
+            SelfRenew.markAttempt()
+            SelfRenew.markFailure(error.localizedDescription)
+            return "续签失败：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: - 账号授权文件
 
     var archive: AccountArchive? {
@@ -773,7 +814,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshAll() async {
+    func refreshAll(includeSelf: Bool = true) async {
         guard signedIn else {
             banner = "请先登录 Apple ID"
             return

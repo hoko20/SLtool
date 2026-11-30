@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 容器签名证书：让容器里的应用和 SLtool 本体用**同一张证书**签名。
@@ -178,6 +179,27 @@ struct ContainerCertificateView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Divider().opacity(0.35)
+
+                Text("双保险：交给快捷指令")
+                    .font(.system(size: 12.5, weight: .semibold))
+
+                Text("打开「快捷指令 → 自动化 → 每天定时」，动作选「保持签名有效」。"
+                     + "它会自己判断：身份不一致就先对齐，描述文件快到期就续签，没到期不做任何事。"
+                     + "App 很久没打开时，这条自动化仍然能帮你把 7 天有效期接下去。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    openShortcuts()
+                } label: {
+                    Label("打开快捷指令", systemImage: "square.stack.3d.up")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
     }
@@ -298,6 +320,11 @@ struct ContainerCertificateView: View {
         } catch {
             self.error = "重签失败：\(error.localizedDescription)"
         }
+    }
+
+    private func openShortcuts() {
+        guard let url = URL(string: "shortcuts://") else { return }
+        UIApplication.shared.open(url)
     }
 
     private func exportP12() {
