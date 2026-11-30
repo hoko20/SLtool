@@ -90,9 +90,10 @@ struct Settings: Codable {
     var ddiMirrorPrefix: String = ""
     /// 自身续签用的 IPA 下载地址（空 = 用当前包重新签名）
     var selfUpdateURL: String = ""
-    /// 自身签名用的 Bundle ID 前缀（一般是证书团队 ID）。
-    /// 留空用 com.hoko20.SLtool；填写后变成「前缀.com.hoko20.SLtool」，标识固定、刷新时覆盖安装。
-    var bundleIDPrefix: String = ""
+    /// 自身签名标识的团队后缀。留空 = 自动用当前登录 Apple ID 的团队 ID。
+    /// 生成 com.hoko20.SLtool.<团队ID>（与 SideStore 的 9401 后缀规则一致），
+    /// 标识固定、刷新时覆盖安装；也可直接粘贴设备上已装的完整标识原样使用。
+    var selfBundleIDTeam: String = ""
     /// 安装时移除应用扩展（每个扩展会占用一个 App ID）
     var stripExtensions: Bool = true
     var overrideTunnelPeerIP: String = ""
@@ -101,17 +102,19 @@ struct Settings: Codable {
 
     static let selfBaseBundleID = "com.hoko20.SLtool"
 
-    /// 自身签名的固定 Bundle ID。前缀一般是证书团队 ID，会自动去掉首尾的点与空白。
-    /// 留空 → com.hoko20.SLtool；填写 ABC → ABC.com.hoko20.SLtool。
-    static func selfBundleID(prefix raw: String) -> String {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// 自身签名的固定 Bundle ID，默认「基础标识 + 团队 ID」，与 SideStore 的
+    /// 9401 冲突后缀规则一致（图1：com.hoko20.SLtool.PJP25LQZX9）。
+    /// - cleaned 含基础标识（用户粘贴了完整标识）→ 原样使用
+    /// - 否则视为团队 ID → 基础标识 + "." + 团队 ID
+    /// - 团队 ID 为空 → 仅返回基础标识（未登录时的兜底）
+    static func selfBundleID(team raw: String?) -> String {
+        let cleaned = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
         guard !cleaned.isEmpty else { return selfBaseBundleID }
-        // 用户直接粘贴了完整包名（含历史遗留的前后缀）时也兼容，避免拼出重复前缀
         if cleaned.contains(selfBaseBundleID) {
             return cleaned
         }
-        return cleaned + "." + selfBaseBundleID
+        return selfBaseBundleID + "." + cleaned
     }
 
     static let defaultAnisetteListURL = "https://servers.sidestore.io/servers.json"
@@ -135,7 +138,9 @@ struct Settings: Codable {
         enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false
         ddiMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .ddiMirrorPrefix) ?? ""
         selfUpdateURL = try c.decodeIfPresent(String.self, forKey: .selfUpdateURL) ?? ""
-        bundleIDPrefix = try c.decodeIfPresent(String.self, forKey: .bundleIDPrefix) ?? ""
+        // 兼容旧键：此前叫 bundleIDPrefix（前缀式），现改为 selfBundleIDTeam（团队后缀）
+        selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam)
+            ?? c.decodeIfPresent(String.self, forKey: .bundleIDPrefix) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"

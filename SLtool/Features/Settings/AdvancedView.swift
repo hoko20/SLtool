@@ -233,15 +233,15 @@ struct AdvancedView: View {
 
                 Divider()
 
-                field(label: "自身签名标识（团队 ID 前缀）",
-                      text: binding(\.bundleIDPrefix),
-                      placeholder: "留空 = com.hoko20.SLtool")
+                field(label: "自身签名标识的团队后缀",
+                      text: binding(\.selfBundleIDTeam),
+                      placeholder: "留空 = 自动用当前团队 ID")
 
-                Text("填团队 ID 得到「团队ID.com.hoko20.SLtool」，标识固定、刷新时覆盖安装。若设备上已装着旧版（如 团队ID.com.hoko20.SLtool.团队ID），直接把那个完整标识粘贴进来即可原样覆盖，不占新名额。")
+                Text("默认即「自身标识 + 团队 ID」，例如 com.hoko20.SLtool.PJP25LQZX9，标识固定、刷新时覆盖安装，不占新名额。留空会自动取当前登录的团队 ID；想手动指定就填团队 ID，也可直接粘贴设备上已装的完整标识原样覆盖。")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
 
-                Text("当前标识：\(Settings.selfBundleID(prefix: model.settings.bundleIDPrefix))")
+                Text("当前标识：\(Settings.selfBundleID(team: model.settings.selfBundleIDTeam.isEmpty ? model.account?.team.identifier : model.settings.selfBundleIDTeam))")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(SLTheme.accent)
             }

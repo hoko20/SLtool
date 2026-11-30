@@ -254,7 +254,9 @@ final class InstallPipeline: ObservableObject {
             // 若下载包标识不同却强行改写，会被当作新 App 安装，撑爆免费账号 3 个名额。
             var originalSelfBundleID: String? = nil
             if isSelfSign {
-                let fixed = Self.selfTargetBundleID(previous: previous, settings: settings)
+                let fixed = Self.selfTargetBundleID(previous: previous,
+                                                    settings: settings,
+                                                    teamID: account.team.identifier)
                 originalSelfBundleID = bundle.bundleIdentifier
                 if bundle.bundleIdentifier != fixed {
                     try Self.rewriteBundleIdentifier(at: bundle.fileURL, to: fixed)
@@ -567,13 +569,18 @@ final class InstallPipeline: ObservableObject {
         return removed
     }
 
-    /// 自身签名目标标识：优先沿用已安装记录（SideStore 的 app.bundleIdentifier 规则），
-    /// 没有记录时才根据设置前缀构造。这样刷新永远覆盖同一个 App。
-    private static func selfTargetBundleID(previous: InstalledApp?, settings: Settings) -> String {
+    /// 自身签名目标标识：
+    /// - 已安装记录存在 → 原样沿用（SideStore 的 app.bundleIdentifier 规则，刷新绝不换 ID）
+    /// - 首次安装 → 基础标识 + 团队 ID（图1 的 com.hoko20.SLtool.PJP25LQZX9）
+    ///   设置里 selfBundleIDTeam 非空则用自定义值，否则用当前登录团队 ID。
+    private static func selfTargetBundleID(previous: InstalledApp?,
+                                           settings: Settings,
+                                           teamID: String?) -> String {
         if let installed = previous?.bundleIdentifier, installed.contains(Settings.selfBaseBundleID) {
             return installed
         }
-        return Settings.selfBundleID(prefix: settings.bundleIDPrefix)
+        let custom = settings.selfBundleIDTeam.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Settings.selfBundleID(team: custom.isEmpty ? teamID : custom)
     }
 
     private static func rewriteBundleIdentifier(at appURL: URL, to newID: String) throws {

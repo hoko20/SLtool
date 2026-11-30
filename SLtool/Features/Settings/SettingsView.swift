@@ -222,17 +222,16 @@ struct SettingsView: View {
                 SLRow(icon: "text.alignleft", title: "运行日志", subtitle: "排查安装与登录问题")
             }
 
-            Button {
-                model.clearCache()
+            NavigationLink {
+                CacheView()
             } label: {
                 SLRow(icon: "trash",
                       tint: SLTheme.warning,
-                      title: "清理本地缓存",
-                      subtitle: "只清缓存 IPA，不影响安装记录",
+                      title: "缓存管理",
+                      subtitle: "逐项查看并清理缓存、日志与凭据",
                       value: model.cacheSizeText,
-                      showsChevron: false)
+                      showsChevron: true)
             }
-            .buttonStyle(.plain)
 
             NavigationLink {
                 AboutView()

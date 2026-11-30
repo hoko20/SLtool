@@ -83,6 +83,13 @@ final class AnisetteServerCatalog {
         store.write(servers, to: key)
     }
 
+    /// 清掉服务器列表缓存（含自定义节点），下次登录会自动重新拉取
+    func clearCache() {
+        store.remove(key)
+        servers = []
+        LogStore.shared.info("Anisette 服务器列表缓存已清除")
+    }
+
     func server(for address: String) -> AnisetteServer? {
         servers.first { $0.address == address }
     }

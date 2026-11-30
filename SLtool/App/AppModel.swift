@@ -775,4 +775,99 @@ final class AppModel: ObservableObject {
         let bytes = AppPaths.sizeOfDirectory(AppPaths.ipaCache) + AppPaths.sizeOfDirectory(AppPaths.staging)
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
+
+    // MARK: - 缓存明细（供「缓存管理」页逐项清理）
+
+    /// 可清理项。凭据类清理后需要重新登录/配对，页面会标注影响。
+    enum CacheItem: String, CaseIterable, Identifiable {
+        case ipa, staging, work, logs, anisette, anisetteServers, certificate, pairing
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .ipa: return "IPA 缓存"
+            case .staging: return "解包暂存"
+            case .work: return "临时工作目录"
+            case .logs: return "运行日志"
+            case .anisette: return "Anisette 设备数据"
+            case .anisetteServers: return "Anisette 服务器列表"
+            case .certificate: return "签名证书"
+            case .pairing: return "设备配对文件"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .ipa: return "重签用的 IPA 副本；清理后刷新需重新选择 IPA 文件"
+            case .staging: return "解包与重签的中间目录，可安全清理"
+            case .work: return "解包、压缩过程的临时文件，可安全清理"
+            case .logs: return "本地排障日志，清理不影响功能"
+            case .anisette: return "Apple 登录设备指纹；清理后需重新登录 Apple ID"
+            case .anisetteServers: return "节点缓存；清理后自动重新拉取，自定义节点会丢失"
+            case .certificate: return "本机 p12 证书；清理后需重新申请，容器运行会暂时不可用"
+            case .pairing: return "设备配对文件；清理后需重新导入配对才能连接设备"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .ipa: return "doc.zipper"
+            case .staging: return "square.stack.3d.up"
+            case .work: return "folder"
+            case .logs: return "text.alignleft"
+            case .anisette: return "fingerprint"
+            case .anisetteServers: return "server.rack"
+            case .certificate: return "key.fill"
+            case .pairing: return "link"
+            }
+        }
+
+        /// 是否需要二次确认（凭据类）
+        var needsConfirm: Bool {
+            switch self {
+            case .anisette, .certificate, .pairing: return true
+            default: return false
+            }
+        }
+    }
+
+    /// 单项大小（字节）
+    func cacheSize(of item: CacheItem) -> Int64 {
+        switch item {
+        case .ipa: return AppPaths.sizeOfDirectory(AppPaths.ipaCache)
+        case .staging: return AppPaths.sizeOfDirectory(AppPaths.staging)
+        case .work: return AppPaths.sizeOfDirectory(AppPaths.work)
+        case .logs: return AppPaths.support.appendingPathComponent("log.json").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
+        case .anisette: return Store.shared.url(for: "anisette").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
+        case .anisetteServers: return Store.shared.url(for: "anisette.servers").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
+        case .certificate: return Store.shared.url(for: "certificate").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
+        case .pairing: return Store.shared.url(for: "pairing").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
+        }
+    }
+
+    /// 清理单个缓存项，返回展示文案
+    @discardableResult
+    func cleanCache(_ item: CacheItem) -> String {
+        switch item {
+        case .ipa: try? FileManager.default.removeItem(at: AppPaths.ipaCache)
+        case .staging: try? FileManager.default.removeItem(at: AppPaths.staging)
+        case .work: try? FileManager.default.removeItem(at: AppPaths.work)
+        case .logs: LogStore.shared.clear()
+        case .anisette: AnisetteService.shared.clearCache()
+        case .anisetteServers: AnisetteServerCatalog.shared.clearCache()
+        case .certificate:
+            CertificateService.shared.clearCache()
+            certificateReady = false
+            certificateExpiry = nil
+        case .pairing:
+            PairingService.shared.clear()
+            pairing = nil
+        }
+        _ = AppPaths.prepare()
+        let message = "\(item.title) 已清理"
+        banner = message
+        LogStore.shared.info(message)
+        return message
+    }
 }
