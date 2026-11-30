@@ -289,6 +289,7 @@ struct ContainerCertificateView: View {
                 ImportedCertificateStore.clear()
                 imported = nil
                 confirmRemove = false
+                ContainerSigner.invalidateHostIdentityMatch()
                 refreshActiveIdentity()
                 withAnimation { toast = "已移除导入的证书" }
             } onCancel: {
@@ -368,6 +369,7 @@ struct ContainerCertificateView: View {
 
         // 换身份后旧签名全部作废，强制下次运行时重签
         ContainerSigner.invalidateAll()
+        ContainerSigner.invalidateHostIdentityMatch()
     }
 
     private func cancelImport() {

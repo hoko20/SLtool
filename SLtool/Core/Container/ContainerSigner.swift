@@ -87,13 +87,32 @@ enum ContainerSigner {
 
     /// 给界面用的身份判定：当前选中的证书是不是签宿主本体的那一张。
     /// - Returns: `nil` 表示宿主侧没有 CMS 证书链（被工具重签成 ad-hoc），无从比对。
+    ///
+    /// 结果做了进程内缓存：解析 .p12 / 逐页校验签名都是重活，而列表页的 footer
+    /// 每次重绘都会问一次。
     static func hostIdentityMatch(account: AccountState?) -> (matched: Bool, source: String)? {
+        if hostMatchComputed { return hostMatchCache }
+        hostMatchComputed = true
+
         guard HostIdentity.hasCertificateChain,
               let hostPath = HostIdentity.executablePath,
-              let identity = try? signingIdentity(account: account) else { return nil }
+              let identity = try? signingIdentity(account: account) else {
+            hostMatchCache = nil
+            return nil
+        }
         let matched = SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
-        return (matched, identity.source)
+        hostMatchCache = (matched, identity.source)
+        return hostMatchCache
     }
+
+    /// 导入 / 移除证书后必须调用，否则界面还拿着旧结论
+    static func invalidateHostIdentityMatch() {
+        hostMatchComputed = false
+        hostMatchCache = nil
+    }
+
+    private static var hostMatchComputed = false
+    private static var hostMatchCache: (matched: Bool, source: String)?
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
     ///

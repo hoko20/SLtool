@@ -14,6 +14,10 @@ struct ContainerView: View {
     @State private var toast: String?
     @State private var showErrorDetail = false
     @State private var showCertificate = false
+    /// 身份不一致时拦住的那次运行（确认后才真正执行）
+    @State private var identityGateApp: ContainerApp?
+    @State private var identityGateSource = ""
+    @State private var showIdentityGate = false
 
     /// 导入的证书就是宿主本体的签名身份，有它就不必再登录 Apple ID
     /// 只要有一张可用的签名证书就能跑，不一定非要登录
@@ -151,6 +155,23 @@ struct ContainerView: View {
                             }
                         }
                 }
+            }
+            .confirmationDialog("签名身份不一致",
+                                isPresented: $showIdentityGate,
+                                titleVisibility: .visible) {
+                Button("去导入证书") {
+                    identityGateApp = nil
+                    showCertificate = true
+                }
+                Button("仍要尝试", role: .destructive) {
+                    guard let app = identityGateApp else { return }
+                    identityGateApp = nil
+                    Task { await performLaunch(app) }
+                }
+                Button("取消", role: .cancel) { identityGateApp = nil }
+            } message: {
+                Text("当前用的是\(identityGateSource)，不是安装 SLtool 时的那张证书。"
+                     + "容器应用会在进入 main 之后被系统终止，不会有可用的界面。")
             }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
@@ -424,6 +445,19 @@ struct ContainerView: View {
     }
 
     private func launch(_ app: ContainerApp) async {
+        // 身份不一致时不要装作能跑：内核比的是签名里那张证书本身，
+        // 用别的证书签出来的 guest 一定会在进入 main 之后被系统终止。
+        // 与其让用户反复点出一个"闪退"，不如把选择摆出来。
+        if let diagnosis = ContainerSigner.hostIdentityMatch(account: model.account), !diagnosis.matched {
+            identityGateApp = app
+            identityGateSource = diagnosis.source
+            showIdentityGate = true
+            return
+        }
+        await performLaunch(app)
+    }
+
+    private func performLaunch(_ app: ContainerApp) async {
         launching = app.bundleIdentifier
         defer { launching = nil }
         do {
