@@ -338,6 +338,16 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
 static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     NSString *appError = nil;
     slGuestJournalMarkStage("invoke");
+
+    // SLtool: 宿主在启动前写下「guest 与宿主是否同一张证书签名」。
+    // 必须在这里读 —— 下面的流程会把 HOME 换成 guest 的数据容器，之后就读不到了。
+    static BOOL slIdentityMatched = NO;
+    {
+        NSString *flagPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
+        slIdentityMatched = [[NSString stringWithContentsOfFile:flagPath
+                                                       encoding:NSUTF8StringEncoding
+                                                          error:nil] boolValue];
+    }
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
     }
@@ -671,8 +681,16 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 原版只在 JIT 模式下装完整绕过（含 mmap，需要 JIT 才能 mprotect 可执行页）；
     // 这里只放行 dyld 的签名结论，mmap 仍走 JITLess 的断点钩子。
     slGuestJournalMarkStage("dlopen");
-    sl_install_dyld_fcntl_bypass();
-    NSLog(@"[LC] guest 主程序签名豁免=%s", sl_dyld_fcntl_bypass_active() ? "on" : "off");
+    // 身份一致时**不**装豁免：让 dyld 走真实的签名校验。
+    // 这和 JITLess 模式下的 LiveContainer 完全一致 —— 它也不装 fcntl 绕过，
+    // 因为 guest 和它自己是同一张证书，内核本来就认。装上去反而把真实错误藏起来。
+    if (slIdentityMatched) {
+        NSLog(@"[LC] guest 签名身份与宿主一致，走真实校验（不装签名豁免）");
+    } else {
+        sl_install_dyld_fcntl_bypass();
+    }
+    NSLog(@"[LC] guest 主程序签名豁免=%s identityMatched=%d",
+          sl_dyld_fcntl_bypass_active() ? "on" : "off", slIdentityMatched);
 
     // Preload executable to bypass RT_NOLOAD
     appMainImageIndex = _dyld_image_count();

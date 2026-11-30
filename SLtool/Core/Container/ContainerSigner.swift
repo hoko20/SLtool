@@ -205,7 +205,8 @@ enum ContainerSigner {
     }
 
     /// 恢复原始主程序：拷贝到临时文件再原子替换，避免写到一半失败把包也弄坏
-    private static func restore(pristine: URL, to execURL: URL) throws {        let fm = FileManager.default
+    private static func restore(pristine: URL, to execURL: URL) throws {
+        let fm = FileManager.default
         let tmp = execURL.deletingLastPathComponent()
             .appendingPathComponent(".slexec-\(UUID().uuidString)")
         try? fm.removeItem(at: tmp)

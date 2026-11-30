@@ -21,6 +21,11 @@ struct ImportedCertificate: Codable, Equatable {
 
     var isExpired: Bool { expiry <= Date() }
 
+    /// 证书 DER。用它去宿主签名里做字节比对，判断「这张是不是签我自己的那张」。
+    var certificateDER: Data? {
+        (try? KeyStore(p12Data: p12, password: password))?.certificate.rawDER
+    }
+
     var expiryText: String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
@@ -132,8 +137,28 @@ enum HostIdentity {
         return profile.teamIdentifier
     }
 
-    static var isMatched: Bool {
-        guard let host = teamID, let imported = ImportedCertificateStore.load() else { return false }
+    /// 宿主自己的签名里有没有 CMS 证书链。
+    /// 没有（ad-hoc / 被工具重签掉）就没法做字节比对，只能退回团队 ID 判断。
+    static var hasCertificateChain: Bool {
+        guard let path = Bundle.main.executablePath else { return false }
+        let summary = SLCodeSignature.summary(ofExecutable: path)
+        guard let bytes = summary["cmsBytes"] as? UInt32 else { return false }
+        return bytes > 0
+    }
+
+    /// 这张导入证书是否**就是**签 SLtool 本体的那张。
+    ///
+    /// 内核在 dlopen 时比的是 CMS 里的叶子证书本身，不是团队字符串：
+    /// 同团队、不同 key 一样会被 EPERM。所以这里直接做 DER 字节比对。
+    /// 宿主没有 CMS 链时退回团队 ID 比较（此时本来也无法做更准确的判断）。
+    static func matches(_ imported: ImportedCertificate) -> Bool {
+        guard !imported.isExpired else { return false }
+        if hasCertificateChain {
+            guard let path = Bundle.main.executablePath,
+                  let der = imported.certificateDER else { return false }
+            return SLCodeSignature.executable(path, embedsCertificate: der)
+        }
+        guard let host = teamID else { return false }
         return host == imported.teamID
     }
 }

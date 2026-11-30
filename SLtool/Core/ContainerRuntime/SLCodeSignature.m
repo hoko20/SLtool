@@ -362,6 +362,36 @@ typedef struct {
     return checkCodeSignature(execPath.fileSystemRepresentation);
 }
 
++ (BOOL)executable:(NSString *)execPath embedsCertificate:(NSData *)der {
+    if (execPath.length == 0 || der.length < 64) return NO;
+
+    NSData *data = [NSData dataWithContentsOfFile:execPath options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length == 0) return NO;
+
+    NSString *problem = nil;
+    NSUInteger sliceOff = 0, sliceLen = 0;
+    if (![self sl_findSlice:data offset:&sliceOff length:&sliceLen problem:&problem]) return NO;
+
+    NSUInteger sigStart = 0, sigSize = 0;
+    if (![self sl_locateCodeSignature:data slice:sliceOff sigStart:&sigStart sigSize:&sigSize problem:&problem]) {
+        return NO;
+    }
+    if (!SLRangeOK(data.length, sigStart, sigSize)) return NO;
+
+    // CMS 的 ContentInfo 是「把证书 DER 原样包进 OCTET STRING」，
+    // 所以整体字节序列一定出现在签名区里，直接按字节搜索即可。
+    const uint8_t *hay = (const uint8_t *)data.bytes + sigStart;
+    NSUInteger hayLen = sigSize;
+    const uint8_t *needle = (const uint8_t *)der.bytes;
+    NSUInteger needleLen = der.length;
+    if (needleLen > hayLen) return NO;
+
+    for (NSUInteger i = 0; i + needleLen <= hayLen; i++) {
+        if (hay[i] == needle[0] && memcmp(hay + i, needle, needleLen) == 0) return YES;
+    }
+    return NO;
+}
+
 + (NSDictionary<NSString *, id> *)summaryOfExecutable:(NSString *)execPath {
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     out[@"path"] = execPath;

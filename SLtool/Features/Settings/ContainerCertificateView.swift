@@ -15,6 +15,7 @@ struct ContainerCertificateView: View {
     @State private var password = ""
     @State private var showPasswordSheet = false
     @State private var confirmRemove = false
+    @State private var pendingMismatch: ImportedCertificate?
     @State private var error: String?
     @State private var toast: String?
 
@@ -68,11 +69,16 @@ struct ContainerCertificateView: View {
                     infoRow("宿主（SLtool 本体）", hostTeam ?? "未读取到")
                     infoRow("guest 签名使用", imported.map { "\($0.teamID) · \(String($0.serial.prefix(8)))" }
                             ?? (CertificateService.shared.stored().map { "自建证书 \($0.teamID)" } ?? "未准备"))
+                    if let imported {
+                        infoRow("证书比对", HostIdentity.matches(imported)
+                                ? "与宿主完全一致"
+                                : (imported.isExpired ? "已过期" : "不在宿主签名中"))
+                    }
                 }
 
                 Text(matched
-                     ? "容器里的应用会与你安装 SLtool 时用的证书保持同一身份，内核不会再在 dlopen 阶段终止进程。"
-                     : "没对齐时，签名结构再正确内核也会拒绝执行——这就是点「运行」闪退的原因。")
+                     ? "容器应用与你安装 SLtool 时用的证书保持同一身份，内核不会再在 dlopen 阶段终止进程。"
+                     : "内核比的是签名里那张证书本身，团队 ID 相同也不算一致。没对齐时点「运行」会被系统直接终止。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -95,8 +101,8 @@ struct ContainerCertificateView: View {
     }
 
     private var matched: Bool {
-        guard let imported, let hostTeam else { return false }
-        return imported.teamID == hostTeam && !imported.isExpired
+        guard let imported else { return false }
+        return HostIdentity.matches(imported)
     }
 
     // MARK: - 已导入证书
@@ -274,6 +280,16 @@ struct ContainerCertificateView: View {
             } onCancel: {
                 confirmRemove = false
             }
+        } else if let pendingMismatch {
+            SLConfirmDialog(title: "这张证书不是签 SLtool 的那张",
+                            message: "它属于团队 \(pendingMismatch.teamID)，但没有出现在 SLtool 本体的签名里。\n\n内核只认「签宿主的那一张」，用它会继续在启动时被系统终止。只有从 SideStore 导出当前在用的证书再导入才有效。",
+                            confirmTitle: "仍然使用",
+                            confirmRole: .destructive) {
+                apply(pendingMismatch)
+                self.pendingMismatch = nil
+            } onCancel: {
+                self.pendingMismatch = nil
+            }
         }
     }
 
@@ -313,19 +329,30 @@ struct ContainerCertificateView: View {
             let certificate = try ImportedCertificateStore.inspect(p12: data,
                                                                   password: password,
                                                                   expectedTeam: hostTeam)
-            ImportedCertificateStore.save(certificate)
-            imported = certificate
             showPasswordSheet = false
             pendingData = nil
             password = ""
-            withAnimation { toast = "证书已导入" }
-            LogStore.shared.info("导入容器签名证书 team=\(certificate.teamID) serial=\(certificate.serial.prefix(12))")
 
-            // 换身份后旧签名全部作废，强制下次运行时重签
-            ContainerSigner.invalidateAll()
+            if HostIdentity.matches(certificate) {
+                apply(certificate)
+            } else {
+                // 团队对得上、但证书不是签本体那张：内核照样不认，得让用户确认
+                pendingMismatch = certificate
+            }
         } catch {
             withAnimation { self.error = error.localizedDescription }
         }
+    }
+
+    private func apply(_ certificate: ImportedCertificate) {
+        ImportedCertificateStore.save(certificate)
+        imported = certificate
+        error = nil
+        withAnimation { toast = "证书已导入" }
+        LogStore.shared.info("导入容器签名证书 team=\(certificate.teamID) serial=\(certificate.serial.prefix(12))")
+
+        // 换身份后旧签名全部作废，强制下次运行时重签
+        ContainerSigner.invalidateAll()
     }
 
     private func cancelImport() {

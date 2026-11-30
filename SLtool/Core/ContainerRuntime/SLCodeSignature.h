@@ -29,6 +29,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// 签名摘要（identifier / teamID / cdhash / 页数 / 是否 ad-hoc），用于日志与界面展示。
 + (NSDictionary<NSString *, id> *)summaryOfExecutable:(NSString *)execPath;
 
+/// 该可执行文件的 CMS 签名链里是否包含这张证书（按 DER 字节比对）。
+///
+/// 这是判断「导入的 p12 是不是签我自己的那张」的唯一准确办法：
+/// 团队 ID 相同不代表同一把 key，而内核在 dlopen 时比的是证书本身。
+/// - Parameter der: X.509 证书的完整 DER（`X509Certificate.rawDER`）。
++ (BOOL)executable:(NSString *)execPath embedsCertificate:(NSData *)der;
+
 @end
 
 NS_ASSUME_NONNULL_END

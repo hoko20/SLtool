@@ -50,6 +50,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// 清除 guest 启动标记与错误（只清 defaults，不动崩溃日记）
 + (void)clearGuestLaunchState;
 
+/// 告诉 guest 侧「这次的容器应用和宿主是不是同一张证书签的」。
+///
+/// 身份一致时不该装 dyld 签名豁免，让内核走真实校验（与 JITLess 下的 LiveContainer 一致）；
+/// 身份不一致时只能靠豁免把加载推过去。
+/// 结果写到 Documents 下的标记文件 —— defaults 跨 SIGKILL 重启不一定落盘，文件更可靠。
++ (void)setGuestIdentityMatched:(BOOL)matched;
+
 /// 用户已经看到失败报告：连崩溃日记一起清掉，避免下次再弹一遍
 + (void)acknowledgeGuestFailure;
 

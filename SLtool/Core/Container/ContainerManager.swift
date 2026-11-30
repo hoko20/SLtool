@@ -238,9 +238,14 @@ final class ContainerManager: ObservableObject {
             throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
         }
 
-        // 5. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
+        // 5. 告诉 guest 侧身份是否一致：一致就让 dyld 走真实校验（LC 同款），
+        //    不一致才装 fcntl 豁免把加载推过去。
+        let identityMatched = imported.map { HostIdentity.matches($0) } ?? false
+        SLContainerRuntime.setGuestIdentityMatched(identityMatched)
+
+        // 6. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
         try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
-        LogStore.shared.info("容器启动：\(app.name)")
+        LogStore.shared.info("容器启动：\(app.name)（身份一致=\(identityMatched ? "是" : "否")）")
     }
 
     /// guest 上次启动失败时写入的错误，宿主界面下次起来后取出来展示
@@ -248,9 +253,18 @@ final class ContainerManager: ObservableObject {
         guard var message = SLContainerRuntime.guestLaunchError() else { return nil }
         SLContainerRuntime.acknowledgeGuestFailure()
 
-        // 用自建证书签名时，guest 与宿主不是同一身份，内核会在 dlopen 阶段直接终止进程。
-        // 这种情况下最有效的动作是导入安装 SLtool 时用的那张 .p12，所以顺手给出指引。
-        if ImportedCertificateStore.load() == nil {
+        // 签名身份不是宿主那张时，内核会在 dlopen 阶段直接终止进程，
+        // 最有效的动作是导入安装 SLtool 时用的那张 .p12，所以顺手给出指引。
+        if let imported = ImportedCertificateStore.load() {
+            if !HostIdentity.matches(imported) {
+                message += """
+
+
+                [建议] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张，\
+                内核只认宿主自己那张。请到「设置 → 容器签名证书」换成安装 SLtool 时用的 .p12。
+                """
+            }
+        } else {
             message += """
 
 

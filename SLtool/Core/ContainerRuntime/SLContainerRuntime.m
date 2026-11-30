@@ -388,6 +388,15 @@ static void SLGuestStartupHook(void) {
 }
 
 
++ (void)setGuestIdentityMatched:(BOOL)matched {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                           withIntermediateDirectories:YES
+                                            attributes:nil
+                                                 error:nil];
+    [(matched ? @"1" : @"0") writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 + (void)clearGuestLaunchState {
     NSArray<NSString *> *keys = @[@"selected", @"selectedContainer", @"error", SLGuestLaunchFailedKey];
     for (NSString *key in keys) {
