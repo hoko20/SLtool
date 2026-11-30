@@ -56,6 +56,8 @@ final class AppModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     /// 由「用 SLtool 打开」传进来的 IPA
     @Published var pendingImportURL: URL?
+    /// 由 sltool://launch?bundle=… 传进来的容器应用标识（桌面图标 / 快捷指令）
+    @Published var pendingLaunchBundle: String?
     @Published var sessionCheck: SessionCheck = .unknown
     /// 上一次成功续期/校验的时间。用于节流：短时间内重复校验同一条令牌，
     /// 反而更容易被 Apple 判成 1100（这就是"老是提示登录失效"的主要来源之一）。

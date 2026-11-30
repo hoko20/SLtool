@@ -24,6 +24,12 @@ struct ContainerView: View {
     @State private var diagnosticURL: URL?
     /// 触发这次失败的应用，写诊断时带进上下文
     @State private var lastFailureApp: ContainerApp?
+    /// 列表搜索词
+    @State private var query = ""
+    /// 长按菜单打开的三个页面
+    @State private var settingsApp: ContainerApp?
+    @State private var dataBrowserApp: ContainerApp?
+    @State private var homeScreenApp: ContainerApp?
 
     struct DuplicateImport: Identifiable {
         let id = UUID()
@@ -59,84 +65,64 @@ struct ContainerView: View {
         ContainerSigner.shouldBlockLaunch(account: model.account)
     }
 
+    /// 搜索后的列表（排序交给 manager，界面只负责过滤）
+    private var shownApps: [ContainerApp] {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let list = manager.visibleApps
+        guard !keyword.isEmpty else { return list }
+        return list.filter {
+            $0.name.localizedCaseInsensitiveContains(keyword)
+                || $0.bundleIdentifier.localizedCaseInsensitiveContains(keyword)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    if manager.apps.isEmpty {
-                        SLEmptyState(icon: "shippingbox",
-                                     title: "容器里还没有应用",
-                                     message: "点右上角 + 选择 IPA，应用会解包后存放在本机")
-                            .frame(maxWidth: .infinity)
+                if manager.apps.isEmpty {
+                    SLEmptyState(icon: "shippingbox",
+                                 title: "容器里还没有应用",
+                                 message: "点右上角 + 选择 IPA，应用会解包后存放在本机")
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                } else if shownApps.isEmpty {
+                    SLEmptyState(icon: "magnifyingglass",
+                                 title: "没有匹配的应用",
+                                 message: "换个关键字试试，可以搜名称或标识")
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                } else {
+                    ForEach(shownApps) { app in
+                        card(app)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    } else {
-                        ForEach(manager.apps) { app in
-                            row(app)
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        presentDelete(app)
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
-                                    }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    presentDelete(app)
+                                } label: {
+                                    Label("卸载", systemImage: "trash")
                                 }
-                                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
-                                                        removal: .scale(scale: 0.94).combined(with: .opacity)))
-                        }
+                            }
+                            .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                                    removal: .scale(scale: 0.94).combined(with: .opacity)))
                     }
-                } header: {
-                    HStack {
-                        Text("已导入 \(manager.apps.count) 个")
-                            .contentTransition(.numericText())
-                        Spacer()
-                        Text(manager.totalSizeText)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
-                    }
-                } footer: {
-                    footer
+                }
+
+                Section {
+                    footerCard
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 12, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
 
                 if let error {
-                    Section {
-                        Button {
-                            showErrorDetail = true
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text("容器应用启动失败")
-                                        .font(.system(size: 13, weight: .semibold))
-                                    Spacer(minLength: 6)
-                                    Text("详情")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .foregroundStyle(SLTheme.danger)
-
-                                // dyld 的原文很长，这里只露前几行，完整内容点进详情看
-                                Text(error)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(4)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            .padding(.vertical, 3)
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                withAnimation(.easeInOut(duration: 0.2)) { self.error = nil }
-                            } label: {
-                                Label("清除", systemImage: "xmark")
-                            }
-                        }
-                    }
+                    errorCard
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
             }
             // 行增删统一交给这里做动画：容器包体积大，解包/删除耗时较长，
@@ -145,15 +131,17 @@ struct ContainerView: View {
             // 同 ID 的两条记录（旧版本遗留）会让 key 不变，行被 SwiftUI 原地复用 →
             // 删掉一条看着还留在列表里。
             .animation(.snappy(duration: 0.3), value: manager.apps.map(\.folder))
+            .animation(.snappy(duration: 0.28), value: manager.sortOrder)
             .animation(.easeInOut(duration: 0.22), value: error)
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
-            .navigationTitle("APP")
+            .navigationTitle("App")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索")
             .overlay { importOverlay }
             .overlay(alignment: .top) { toastView }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         showPicker = true
                     } label: {
@@ -163,6 +151,9 @@ struct ContainerView: View {
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.circle)
                     .tint(SLTheme.accent)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    sortMenu
                 }
             }
             .sheet(isPresented: $showPicker) {
@@ -184,6 +175,15 @@ struct ContainerView: View {
                             }
                         }
                 }
+            }
+            .sheet(item: $settingsApp) { app in
+                ContainerAppSettingsView(app: app)
+            }
+            .sheet(item: $dataBrowserApp) { app in
+                ContainerDataBrowserView(app: app)
+            }
+            .sheet(item: $homeScreenApp) { app in
+                AddToHomeScreenSheet(app: app)
             }
             .confirmationDialog("签名身份与宿主不一致",
                                 isPresented: $showAlignPrompt,
@@ -234,6 +234,11 @@ struct ContainerView: View {
                     await model.ensureCertificateForContainer()
                     ContainerSigner.invalidateHostIdentityMatch()
                 }
+                // 冷启动时 URL 已经先到（RootView 收的 onOpenURL），这里补一次
+                await consumePendingLaunch()
+            }
+            .onChange(of: model.pendingLaunchBundle) { _, _ in
+                Task { await consumePendingLaunch() }
             }
             // 用原始名字串而不是 ObjC 常量：Swift 会把 …Notification 结尾的常量改名成
             // NSNotification.Name.…（不同 SDK 桥接规则还会变），直接写名字串最稳。
@@ -263,6 +268,129 @@ struct ContainerView: View {
     }
 
     // MARK: - 片段
+
+    /// 排序菜单：与 LiveContainer 一致，选中项打勾，各项带自己的图标
+    private var sortMenu: some View {
+        Menu {
+            ForEach(ContainerSortOrder.allCases) { order in
+                Toggle(isOn: Binding(get: { manager.sortOrder == order },
+                                     set: { if $0 { manager.sortOrder = order } })) {
+                    Label(order.title, systemImage: order.icon)
+                }
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 15, weight: .semibold))
+        }
+    }
+
+    /// 一张应用卡片 + 长按菜单
+    private func card(_ app: ContainerApp) -> some View {
+        ContainerAppCard(app: app,
+                         launching: launching == app.bundleIdentifier,
+                         blocked: launchBlocked,
+                         ready: runtimeReady) {
+            Task { await launch(app) }
+        }
+        .contextMenu {
+            Button {
+                dataBrowserApp = app
+            } label: {
+                Label("打开数据文件夹", systemImage: "folder")
+            }
+
+            Button {
+                homeScreenApp = app
+            } label: {
+                Label("添加到主屏幕", systemImage: "plus.app")
+            }
+
+            if manager.sortOrder.allowsManualMove {
+                Menu {
+                    Button {
+                        manager.move(app, by: -1)
+                    } label: {
+                        Label("上移", systemImage: "arrow.up")
+                    }
+                    Button {
+                        manager.move(app, by: 1)
+                    } label: {
+                        Label("下移", systemImage: "arrow.down")
+                    }
+                } label: {
+                    Label("调整顺序", systemImage: "arrow.up.arrow.down")
+                }
+            }
+
+            Button {
+                settingsApp = app
+            } label: {
+                Label("设置", systemImage: "gear")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                presentDelete(app)
+            } label: {
+                Label("卸载", systemImage: "trash")
+            }
+        }
+    }
+
+    private var errorCard: some View {
+        Button {
+            showErrorDetail = true
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("容器应用启动失败")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 6)
+                    Text("详情")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .foregroundStyle(SLTheme.danger)
+
+                // dyld 的原文很长，这里只露前几行，完整内容点进详情看
+                Text(error ?? "")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var footerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("已导入 \(manager.apps.count) 个")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+                Spacer()
+                Text(manager.totalSizeText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .contentTransition(.numericText())
+            }
+            footer
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
 
     @ViewBuilder
     private var footer: some View {
@@ -360,7 +488,7 @@ struct ContainerView: View {
                 .disabled(preparingCertificate)
             }
         } else {
-            Text("点「运行」会在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
+            Text("点「启动」会在容器内运行应用；长按卡片可以打开数据文件夹、加桌面图标或卸载。")
         }
     }
 
@@ -484,51 +612,6 @@ struct ContainerView: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func row(_ app: ContainerApp) -> some View {
-        HStack(spacing: 12) {
-            SLAppIcon(data: app.icon, size: 46)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(app.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                Text("v\(app.version) · \(app.sizeText)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text(app.bundleIdentifier)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                if launchBlocked {
-                    Text("签名不一致，已禁用运行")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(SLTheme.warning)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                Task { await launch(app) }
-            } label: {
-                if launching == app.bundleIdentifier {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 44, height: 26)
-                } else {
-                    Text("运行")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 44, height: 26)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(runtimeReady && !launchBlocked ? SLTheme.accent : .gray)
-            .disabled(!runtimeReady || launchBlocked || launching != nil)
-        }
-        .padding(.vertical, 3)
-    }
-
     // MARK: - 动作
 
     private func presentDelete(_ app: ContainerApp) {
@@ -558,6 +641,17 @@ struct ContainerView: View {
             manager.remove(app)
             model.refreshCacheSize()
         }
+    }
+
+    /// 处理 sltool://launch?bundle=…（桌面图标 / 快捷指令用）
+    private func consumePendingLaunch() async {
+        guard let bundle = model.pendingLaunchBundle, !bundle.isEmpty else { return }
+        model.pendingLaunchBundle = nil
+        guard let app = manager.apps.first(where: { $0.bundleIdentifier == bundle }) else {
+            withAnimation { error = "容器里没有 \(bundle)，请先导入对应的 IPA" }
+            return
+        }
+        await launch(app)
     }
 
     private func prepareCertificate() async {

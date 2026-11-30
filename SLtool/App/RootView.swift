@@ -71,8 +71,19 @@ struct RootView: View {
         }
         .overlay { autoMaintainOverlay }
         .onOpenURL { url in
-            guard url.isFileURL else { return }
-            model.pendingImportURL = url
+            if url.isFileURL {
+                model.pendingImportURL = url
+                return
+            }
+            // sltool://launch?bundle=<bundleID>：桌面图标 / 快捷指令用来一键启动容器应用
+            guard url.scheme == "sltool", url.host == "launch" else { return }
+            let bundle = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "bundle" })?
+                .value
+            guard let bundle, !bundle.isEmpty else { return }
+            model.pendingLaunchBundle = bundle
+            tab = .container
         }
         .animation(.easeInOut(duration: 0.2), value: model.banner)
     }

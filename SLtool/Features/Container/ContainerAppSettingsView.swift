@@ -1,0 +1,300 @@
+import SwiftUI
+import UIKit
+
+/// 单个容器应用的信息与操作页（相当于 LiveContainer 菜单里的「设置」）。
+struct ContainerAppSettingsView: View {
+    let app: ContainerApp
+
+    @ObservedObject private var manager = ContainerManager.shared
+    @ObservedObject private var model = AppModel.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var toast: String?
+    @State private var showDataBrowser = false
+    @State private var confirmClearData = false
+    @State private var confirmUninstall = false
+    @State private var error: String?
+
+    private var identity: (matched: Bool, source: String)? {
+        ContainerSigner.hostIdentityMatch(account: model.account)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        SLAppIcon(data: app.icon, size: 52)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name)
+                                .font(.system(size: 16, weight: .semibold))
+                                .lineLimit(1)
+                            Text("\(app.version)（\(app.buildVersion)）")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section("应用信息") {
+                    infoRow("标识", app.bundleIdentifier, mono: true)
+                    infoRow("可执行文件", app.executable.isEmpty ? "—" : app.executable, mono: true)
+                    infoRow("占用空间", app.sizeText)
+                    infoRow("导入时间", Self.dateText(app.importedAt))
+                    infoRow("上次打开", app.lastOpenedAt.map(Self.dateText) ?? "还没有打开过")
+                    infoRow("打开次数", "\(app.openCount ?? 0)")
+                }
+
+                Section {
+                    if let uuid = app.dataUUID, !uuid.isEmpty {
+                        infoRow("数据容器", uuid.uppercased(), mono: true)
+                    } else {
+                        infoRow("数据容器", "首次启动后创建")
+                    }
+                    Button {
+                        copy(manager.containerDirectory(for: app).path, hint: "应用目录路径已复制")
+                    } label: {
+                        Label("复制应用目录路径", systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        if let dir = manager.dataDirectory(for: app) {
+                            copy(dir.path, hint: "数据目录路径已复制")
+                        }
+                    } label: {
+                        Label("复制数据目录路径", systemImage: "folder.badge.gearshape")
+                    }
+                    .disabled(app.dataUUID?.isEmpty ?? true)
+                } header: {
+                    Text("目录")
+                } footer: {
+                    Text("应用包与 guest 数据都放在 SLtool 沙盒的 Documents 下，可用「文件」App 直接访问。")
+                }
+
+                Section("签名") {
+                    if let identity {
+                        infoRow("容器证书", identity.source)
+                        LabeledContent("与宿主一致") {
+                            Text(identity.matched ? "是" : "否")
+                                .foregroundStyle(identity.matched ? SLTheme.success : SLTheme.danger)
+                        }
+                    } else {
+                        infoRow("容器证书", "宿主没有证书链（ad-hoc），无法比对")
+                    }
+                }
+
+                Section {
+                    Button {
+                        showDataBrowser = true
+                    } label: {
+                        Label("打开数据文件夹", systemImage: "folder")
+                    }
+                    Button {
+                        copy(launchURL(for: app).absoluteString, hint: "启动链接已复制")
+                    } label: {
+                        Label("复制启动链接", systemImage: "link")
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        confirmClearData = true
+                    } label: {
+                        Label("清空应用数据", systemImage: "trash.slash")
+                    }
+                    Button(role: .destructive) {
+                        confirmUninstall = true
+                    } label: {
+                        Label("从容器卸载", systemImage: "trash")
+                    }
+                } footer: {
+                    Text("清空数据只删这个应用的数据容器，应用包保留；卸载会把应用包一起删掉。都不会影响已经装到桌面的同名应用。")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("应用设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showDataBrowser) {
+                ContainerDataBrowserView(app: app)
+            }
+            .confirmationDialog("清空 \(app.name) 的数据？",
+                                isPresented: $confirmClearData,
+                                titleVisibility: .visible) {
+                Button("清空", role: .destructive) {
+                    do {
+                        try manager.clearApplicationData(app)
+                        withAnimation { toast = "数据已清空" }
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("登录状态、聊天记录、缓存都会被删掉，应用包本身保留。")
+            }
+            .confirmationDialog("从容器卸载 \(app.name)？",
+                                isPresented: $confirmUninstall,
+                                titleVisibility: .visible) {
+                Button("卸载", role: .destructive) {
+                    manager.remove(app)
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只删除本机容器里的副本，不影响已安装到桌面的应用。")
+            }
+            .overlay(alignment: .top) {
+                if let toast {
+                    SLToast(text: toast, style: .success)
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .task(id: toast) {
+                            try? await Task.sleep(nanoseconds: 1_800_000_000)
+                            withAnimation { self.toast = nil }
+                        }
+                }
+            }
+            .alert("操作失败", isPresented: Binding(get: { error != nil },
+                                                    set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: {
+                Text(error ?? "")
+            }
+        }
+    }
+
+    private func launchURL(for app: ContainerApp) -> URL {
+        var components = URLComponents()
+        components.scheme = "sltool"
+        components.host = "launch"
+        components.queryItems = [URLQueryItem(name: "bundle", value: app.bundleIdentifier)]
+        return components.url ?? URL(string: "sltool://launch")!
+    }
+
+    private func infoRow(_ title: String, _ value: String, mono: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title)
+                .font(.system(size: 13))
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: mono ? 11 : 13, design: mono ? .monospaced : .default))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(3)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func copy(_ text: String, hint: String) {
+        UIPasteboard.general.string = text
+        withAnimation { toast = hint }
+    }
+
+    static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+/// 「添加到主屏幕」引导：iOS 不允许 App 自己往桌面放图标，
+/// 但可以用「快捷指令 + 启动链接」做到等价效果，这里把三步讲清楚并复制链接。
+struct AddToHomeScreenSheet: View {
+    let app: ContainerApp
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    private var launchLink: String {
+        var components = URLComponents()
+        components.scheme = "sltool"
+        components.host = "launch"
+        components.queryItems = [URLQueryItem(name: "bundle", value: app.bundleIdentifier)]
+        return components.url?.absoluteString ?? "sltool://launch"
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 12) {
+                        SLAppIcon(data: app.icon, size: 52)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name).font(.system(size: 16, weight: .semibold))
+                            Text("用快捷指令做一个桌面图标").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        step(1, "复制下面的启动链接")
+                        Text(launchLink)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Button {
+                            UIPasteboard.general.string = launchLink
+                            withAnimation { copied = true }
+                        } label: {
+                            Label(copied ? "已复制" : "复制链接", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        step(2, "打开「快捷指令」→ 新建快捷指令 → 添加动作「打开 URL」，粘贴上面的链接")
+                        step(3, "点快捷指令详情 →「添加到主屏幕」，图标和名字自己起")
+                    }
+
+                    Button {
+                        if let url = URL(string: "shortcuts://") {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Label("打开快捷指令", systemImage: "arrow.up.forward.app")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .foregroundStyle(.white)
+                            .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("做好的图标点一下会直接打开 SLtool 并启动 \(app.name)，效果和容器内的启动一致。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(18)
+            }
+            .background(SLTheme.background)
+            .navigationTitle("添加到主屏幕")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func step(_ index: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Text("\(index)")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 18, height: 18)
+                .background(SLTheme.accent, in: Circle())
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

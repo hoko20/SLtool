@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import ZIPFoundation
 
 /// 导入同名应用时的选择（与 LiveContainer 一致：不静默覆盖，先问用户）
@@ -29,12 +30,30 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var sizeBytes: Int64
     var importedAt: Date
 
+    // 以下字段都是后加的，全部可选：老版本存下来的 JSON 里没有这些键，
+    // 合成 Codable 对可选值走 decodeIfPresent，不会因此整条记录解码失败。
+    /// guest 数据容器 UUID（写在 LCAppInfo.plist 的 LCDataUUID）。
+    /// 导入时就生成，所以「打开数据文件夹」在第一次启动前也能用。
+    var dataUUID: String? = nil
+    /// 最近一次在容器里打开的时间（「上次打开」排序用）
+    var lastOpenedAt: Date? = nil
+    /// 累计打开次数
+    var openCount: Int? = nil
+    /// 卡片主色（#RRGGBB，导入时从图标里取一次）
+    var tintHex: String? = nil
+    /// 自定义排序位置（仅 sortOrder == .custom 时使用）
+    var manualIndex: Int? = nil
+
     // id 不能只用 bundleIdentifier：旧版本/恢复备份可能留下同一 bundleID 的两条记录，
     // ForEach 遇到重复 id 会原地复用行 —— 表现就是「删掉一条它还显示」。
     var id: String { "\(folder)#\(Int(importedAt.timeIntervalSince1970))" }
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+
+    var rootDirectoryName: String {
+        bundleIdentifier.components(separatedBy: ".").last ?? bundleIdentifier
     }
 }
 
@@ -48,11 +67,24 @@ final class ContainerManager: ObservableObject {
     @Published private(set) var importing = false
     /// 正在导入的文件名，界面上显示「正在导入 xxx」而不是干等
     @Published private(set) var importingName: String?
+    /// 列表排序方式（与 LiveContainer 的排序菜单一致），选择会持久化
+    @Published var sortOrder: ContainerSortOrder = .default {
+        didSet {
+            guard oldValue != sortOrder else { return }
+            store.write(sortOrder.rawValue, to: sortKey)
+        }
+    }
 
     private let store = Store.shared
     private let storeKey = "container.apps"
+    private let sortKey = "container.sort"
 
     var root: URL { AppPaths.container }
+
+    /// guest 数据容器的根：~/Documents/Data/Application/<LCDataUUID>
+    private var dataRoot: URL {
+        AppPaths.documents.appendingPathComponent("Data/Application", isDirectory: true)
+    }
 
     private init() {
         var loaded = store.read([ContainerApp].self, from: storeKey) ?? []
@@ -61,10 +93,19 @@ final class ContainerManager: ObservableObject {
         var seen = Set<String>()
         loaded = loaded.filter { seen.insert($0.folder).inserted }
         apps = loaded
+        if let raw = store.read(String.self, from: sortKey),
+           let order = ContainerSortOrder(rawValue: raw) {
+            sortOrder = order
+        }
     }
 
     var totalSizeText: String {
         ByteCountFormatter.string(fromByteCount: apps.reduce(0) { $0 + $1.sizeBytes }, countStyle: .file)
+    }
+
+    /// 按当前排序规则排好的列表（界面只用这个，apps 保持导入顺序）
+    var visibleApps: [ContainerApp] {
+        sortOrder.apply(to: apps)
     }
 
     @discardableResult
@@ -85,22 +126,99 @@ final class ContainerManager: ObservableObject {
             try ContainerManager.extract(from: url, root: root, policy: policy)
         }.value
 
+        // 覆盖安装不该把「上次打开 / 打开次数 / 自定义排序位置」清零 ——
+        // 那些是用户视角的属性，不是这一份应用包的属性。
+        var merged = record
+        if let previous = apps.first(where: { $0.bundleIdentifier == record.bundleIdentifier }) {
+            merged.lastOpenedAt = previous.lastOpenedAt
+            merged.openCount = previous.openCount
+            merged.manualIndex = previous.manualIndex
+        }
+
         withAnimation(.snappy(duration: 0.32)) {
             // 覆盖时按目录替换；「再存一份」保留原有那份，两份可以共存
             apps.removeAll { $0.folder == record.folder }
             if policy == .overwrite {
                 apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
             }
-            apps.insert(record, at: 0)
+            apps.insert(merged, at: 0)
         }
         save()
         LogStore.shared.info("容器导入：\(record.name) \(record.version)（\(policy == .overwrite ? "覆盖" : "新建副本")）")
-        return record
+        return merged
     }
 
     /// 容器里是否已经有同一个 bundle id 的应用
     func existingApp(bundleIdentifier: String) -> ContainerApp? {
         apps.first { $0.bundleIdentifier == bundleIdentifier }
+    }
+
+    // MARK: - 列表交互（排序 / 打开记录）
+
+    /// 记一次「在容器里打开」。写在 launchGuest 之前落盘：
+    /// 那一步会重启进程，异步写会丢。
+    func markOpened(_ app: ContainerApp) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        apps[index].lastOpenedAt = Date()
+        apps[index].openCount = (apps[index].openCount ?? 0) + 1
+        save()
+    }
+
+    /// 自定义排序里上移 / 下移一格。第一次移动时先把当前顺序固化成 manualIndex，
+    /// 否则从「名称升序」切到「自定义」会看到列表瞬间乱掉。
+    func move(_ app: ContainerApp, by delta: Int) {
+        var list = visibleApps
+        guard let index = list.firstIndex(where: { $0.id == app.id }) else { return }
+        let target = index + delta
+        guard list.indices.contains(target), index != target else { return }
+        list.swapAt(index, target)
+        for (position, item) in list.enumerated() {
+            if let storage = apps.firstIndex(where: { $0.id == item.id }) {
+                apps[storage].manualIndex = position
+            }
+        }
+        sortOrder = .custom
+        objectWillChange.send()
+        save()
+    }
+
+    // MARK: - guest 数据目录
+
+    /// 应用自身所在目录（<容器>/<folder>）
+    func containerDirectory(for app: ContainerApp) -> URL {
+        root.appendingPathComponent(app.folder, isDirectory: true)
+    }
+
+    /// guest 的数据容器（Documents/Preferences/tmp 都在这里）。
+    /// 取不到 UUID 时现读一次 LCAppInfo.plist —— 老记录可能没写进 JSON。
+    func dataDirectory(for app: ContainerApp) -> URL? {
+        var uuid = app.dataUUID
+        if uuid?.isEmpty ?? true,
+           let bundle = appBundleURL(for: app),
+           let dict = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any],
+           let stored = dict["LCDataUUID"] as? String, !stored.isEmpty {
+            uuid = stored
+        }
+        guard let uuid, !uuid.isEmpty else { return nil }
+        let dir = dataRoot.appendingPathComponent(uuid, isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    /// 清空某个应用的数据容器（相当于「清除应用数据」）。
+    /// 只删这一个目录，删完立刻重建：guest 下次启动时目录必须存在。
+    func clearApplicationData(_ app: ContainerApp) throws {
+        guard let dir = dataDirectory(for: app) else {
+            throw SLToolError.message("这个应用还没有数据容器（还没在容器里启动过）")
+        }
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for item in items {
+            try? fm.removeItem(at: item)
+        }
+        LogStore.shared.info("已清空 \(app.name) 的容器数据（\(items.count) 项）")
     }
 
     /// 只读 IPA 里的 Info.plist，先判断要不要弹出「已存在」的选择框。
@@ -217,15 +335,96 @@ final class ContainerManager: ObservableObject {
         let totalMS = Int(Date().timeIntervalSince(started) * 1000)
         LogStore.shared.info("容器解包完成：\(unzipMS) ms，统计体积 \(totalMS - unzipMS) ms，共 \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))")
 
+        // 数据容器 UUID 在导入时就定下来：这样「打开数据文件夹」在第一次启动前就能用。
+        // prepareGuest 只在缺值时新建，已有值原样复用 —— 覆盖安装不会换 UUID，
+        // 也就不会出现「换了包登录态全丢」。
+        let uuid = ensureDataContainer(appBundle: storedApp)
+        let icon = readIcon(appURL: storedApp, info: info)
+
         return ContainerApp(bundleIdentifier: bundleID,
                             name: name,
                             version: version,
                             buildVersion: build,
                             executable: executable,
                             folder: folder,
-                            icon: readIcon(appURL: storedApp, info: info),
+                            icon: icon,
                             sizeBytes: size,
-                            importedAt: Date())
+                            importedAt: Date(),
+                            dataUUID: uuid,
+                            tintHex: dominantTintHex(fromIcon: icon))
+    }
+
+    /// 确保 LCAppInfo.plist 里有一个固定的 LCDataUUID，并建好对应的数据容器目录。
+    /// 与 LC 的 LCAppInfo 语义一致：UUID 一旦写下就不再变。
+    private nonisolated static func ensureDataContainer(appBundle: URL) -> String? {
+        let fm = FileManager.default
+        let plistURL = appBundle.appendingPathComponent("LCAppInfo.plist")
+        var appInfo = (NSDictionary(contentsOf: plistURL) as? [String: Any]) ?? [:]
+        var uuid = (appInfo["LCDataUUID"] as? String) ?? ""
+        if uuid.isEmpty {
+            uuid = UUID().uuidString
+            appInfo["LCDataUUID"] = uuid
+            appInfo["LCOrignalBundleIdentifier"] =
+                (NSDictionary(contentsOf: appBundle.appendingPathComponent("Info.plist")) as? [String: Any])?["CFBundleIdentifier"]
+            (appInfo as NSDictionary).write(to: plistURL, atomically: true)
+        }
+        let dir = AppPaths.documents
+            .appendingPathComponent("Data/Application", isDirectory: true)
+            .appendingPathComponent(uuid, isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return uuid
+    }
+
+    /// 从图标里取一个「代表性颜色」，给列表卡片做底色（与 LiveContainer 的彩色卡片一致）。
+    ///
+    /// 直接取平均色会让花花绿绿的图标变成一团灰，所以缩到 8×8 后挑饱和度×亮度最高的那一格；
+    /// 纯黑白灰的图标没有可用色相，返回 nil 交给 bundleID 哈希兜底。
+    nonisolated static func dominantTintHex(fromIcon data: Data?) -> String? {
+        guard let data, let image = UIImage(data: data)?.cgImage else { return nil }
+        let side = 8
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &pixels,
+                                  width: side,
+                                  height: side,
+                                  bitsPerComponent: 8,
+                                  bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        var best: (score: CGFloat, r: UInt8, g: UInt8, b: UInt8)?
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let r = CGFloat(pixels[index]) / 255
+            let g = CGFloat(pixels[index + 1]) / 255
+            let b = CGFloat(pixels[index + 2]) / 255
+            var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alpha: CGFloat = 0
+            UIColor(red: r, green: g, blue: b, alpha: 1).getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
+            guard sat > 0.18, bri > 0.15 else { continue }
+            let score = sat * bri
+            if score > (best?.score ?? 0) {
+                best = (score, pixels[index], pixels[index + 1], pixels[index + 2])
+            }
+        }
+        guard let best else { return nil }
+
+        // 归一化到「能当卡片底色」的一段：太灰的提饱和，太暗的提亮，
+        // 否则浅色图标会给出一块近白的卡片，深色图标会给出一块近黑的。
+        var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alpha: CGFloat = 0
+        UIColor(red: CGFloat(best.r) / 255,
+                green: CGFloat(best.g) / 255,
+                blue: CGFloat(best.b) / 255,
+                alpha: 1).getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
+        let normalized = UIColor(hue: hue,
+                                 saturation: min(max(sat, 0.45), 0.78),
+                                 brightness: min(max(bri, 0.62), 0.88),
+                                 alpha: 1)
+        var rr: CGFloat = 0, gg: CGFloat = 0, bb: CGFloat = 0, aa: CGFloat = 0
+        normalized.getRed(&rr, green: &gg, blue: &bb, alpha: &aa)
+        return String(format: "%02X%02X%02X",
+                      Int((rr * 255).rounded()),
+                      Int((gg * 255).rounded()),
+                      Int((bb * 255).rounded()))
     }
 
     /// 原始主程序备份的位置：<容器目录>/.pristine/<可执行文件名>
@@ -400,7 +599,10 @@ final class ContainerManager: ObservableObject {
                             identityMatched: identityMatched,
                             loadMode: SLContainerRuntime.guestLoadMode())
 
-        // 6. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
+        // 6. 记一次「打开」再启动：launchGuest 内部会重启进程，之后再写就来不及了
+        markOpened(app)
+
+        // 7. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
         try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
         LogStore.shared.info("容器启动：\(app.name)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
     }

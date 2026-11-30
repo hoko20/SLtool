@@ -13,6 +13,22 @@ enum SLTheme {
     static var tertiary: Color { Color(uiColor: .tertiaryLabel) }
 }
 
+extension Color {
+    /// "#RRGGBB" / "RRGGBB" → Color。解析失败时回退到 accent，
+    /// 避免旧记录里的脏值把整张卡片画成透明。
+    init(hex: String, fallback: Color = SLTheme.accent) {
+        var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6, let value = UInt32(text, radix: 16) else {
+            self = fallback
+            return
+        }
+        self.init(red: Double((value >> 16) & 0xFF) / 255,
+                  green: Double((value >> 8) & 0xFF) / 255,
+                  blue: Double(value & 0xFF) / 255)
+    }
+}
+
 enum SLIcon {
     /// SF Symbol 名字写错时不会渲染成空白，而是回退到一个基础图形
     static func image(_ name: String, fallback: String = "circle.fill") -> Image {
