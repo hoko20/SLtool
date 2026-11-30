@@ -13,7 +13,9 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var sizeBytes: Int64
     var importedAt: Date
 
-    var id: String { bundleIdentifier }
+    // id 不能只用 bundleIdentifier：旧版本/恢复备份可能留下同一 bundleID 的两条记录，
+    // ForEach 遇到重复 id 会原地复用行 —— 表现就是「删掉一条它还显示」。
+    var id: String { "\(folder)#\(Int(importedAt.timeIntervalSince1970))" }
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
@@ -37,7 +39,12 @@ final class ContainerManager: ObservableObject {
     var root: URL { AppPaths.container }
 
     private init() {
-        apps = store.read([ContainerApp].self, from: storeKey) ?? []
+        var loaded = store.read([ContainerApp].self, from: storeKey) ?? []
+        // 按 folder 去重（保留最新导入的一条）。这是"删除后它还在"的另一个来源：
+        // 重复记录会让列表出现两行完全相同、id 冲突，删一行另一行立刻顶上。
+        var seen = Set<String>()
+        loaded = loaded.filter { seen.insert($0.folder).inserted }
+        apps = loaded
     }
 
     var totalSizeText: String {
@@ -165,20 +172,66 @@ final class ContainerManager: ObservableObject {
     }
 
     func remove(_ app: ContainerApp) {
-        try? FileManager.default.removeItem(at: root.appendingPathComponent(app.folder, isDirectory: true))
-        withAnimation(.snappy(duration: 0.28)) {
-            apps.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
-        }
+        // 老记录的 folder 可能是空串 —— 那时 appendingPathComponent("") 得到的就是 root 本身，
+        // 一删就是把整个容器清空。先兜底推导，再确认目标不是 root。
+        let folder = app.folder.isEmpty
+            ? app.bundleIdentifier.replacingOccurrences(of: "/", with: "_")
+            : app.folder
+        let dir = root.appendingPathComponent(folder, isDirectory: true)
+        let safeToDelete = dir.standardizedFileURL.path != root.standardizedFileURL.path
+
+        // 顺序很关键：先把记录摘掉并落盘，再删目录。
+        // 以前是「先同步删目录、后保存」，容器动辄几百 MB、几万个文件，
+        // 在主线程上删十秒起步 —— 系统 watchdog 直接杀进程，
+        // 用户看到的就是「点了删除、卡一下、重开应用它还在」，而且记录也永远没被删掉。
+        apps.removeAll { $0.folder == app.folder || $0.bundleIdentifier == app.bundleIdentifier }
         save()
-        LogStore.shared.info("容器移除：\(app.name)")
+        LogStore.shared.info("容器移除：\(app.name)（剩余 \(apps.count) 个），开始清理目录")
+
+        guard safeToDelete else { return }
+        Task.detached(priority: .utility) {
+            ContainerManager.deleteDirectory(dir)
+        }
+    }
+
+    /// 后台删除容器目录。失败时先把只读/不可变的子项解开再删一次，
+    /// 仍失败就写日志 —— 至少记录已经没了，界面不会"删不掉还显示"。
+    private nonisolated static func deleteDirectory(_ url: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return }
+
+        do {
+            try fm.removeItem(at: url)
+            return
+        } catch {
+            LogStore.shared.warn("容器目录首次删除失败：\(error.localizedDescription)，尝试解除只读后重试")
+        }
+
+        // 有些 IPA 解包后带 0444 目录，或 LC 运行期写过不可变标记，直接删会 EPERM
+        if let walker = fm.enumerator(at: url, includingPropertiesForKeys: nil) {
+            for case let item as URL in walker {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: item.path)
+            }
+        }
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        do {
+            try fm.removeItem(at: url)
+            LogStore.shared.info("容器目录已清理（二次尝试）")
+        } catch {
+            LogStore.shared.error("容器目录删除失败：\(error.localizedDescription)，路径 \(url.lastPathComponent)")
+        }
     }
 
     /// 清空容器（缓存管理页「容器应用副本」使用）
     func removeAll() {
-        try? FileManager.default.removeItem(at: root)
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = self.root
         apps.removeAll()
         save()
+        // 同样：先清记录再后台删目录，避免主线程被几万个文件拖到被系统杀掉
+        Task.detached(priority: .utility) {
+            ContainerManager.deleteDirectory(root)
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
         LogStore.shared.info("容器副本已全部清理")
     }
 
@@ -251,24 +304,26 @@ final class ContainerManager: ObservableObject {
         guard var message = SLContainerRuntime.guestLaunchError() else { return nil }
         SLContainerRuntime.acknowledgeGuestFailure()
 
-        // 签名身份不是宿主那张时，内核会在 dlopen 阶段直接终止进程。
-        // 两条路都能让身份对齐：① 导入安装器那张证书；② 用自建证书把 SLtool 重签一次。
+        // 只有身份确实不一致时才提示换证书。
+        // 身份已经一致还甩这句话，会把排查方向整个带偏 —— 那时问题在加载路径（dlopen），
+        // 0.6.39 的 dlopen/m1 就是被这条提示误导成"证书又不对了"。
+        guard !SLContainerRuntime.guestIdentityMatched() else { return message }
+
         if let imported = ImportedCertificateStore.load() {
             if !HostIdentity.matches(imported) {
                 message += """
 
 
-                [建议] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张，\
-                内核只认宿主自己那张。到「设置 → 容器签名证书」点「用自建证书重签并重装 SLtool」，\
-                让宿主自己换成自建证书。
+                [身份] 当前导入的证书（团队 \(imported.teamID)）不是签 SLtool 本体的那一张。\
+                内核只认宿主自己那张：设置 → 容器签名证书 → 用自建证书重签并重装 SLtool。
                 """
             }
         } else {
             message += """
 
 
-            [建议] 容器应用需要和宿主保持同一签名身份。到「设置 → 容器签名证书」点\
-            「用自建证书重签并重装 SLtool」，重启后宿主与 guest 自动一致。
+            [身份] guest 与宿主不是同一张证书签的。设置 → 容器签名证书 → \
+            用自建证书重签并重装 SLtool，重启后宿主与 guest 自动一致。
             """
         }
         return message

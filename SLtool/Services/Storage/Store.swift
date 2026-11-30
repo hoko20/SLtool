@@ -20,8 +20,26 @@ final class Store {
     func write<T: Encodable>(_ value: T, to name: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? JSONEncoder.sl.encode(value) else { return }
-        try? data.write(to: url(for: name), options: [.atomic, .completeFileProtection])
+        guard let data = try? JSONEncoder.sl.encode(value) else {
+            LogStore.shared.error("存储编码失败：\(name)")
+            return
+        }
+        let target = url(for: name)
+        // 关键：不能用 .completeFileProtection。
+        // 设备一锁屏，这个保护等级的文件就不可读写 —— 删除时写回去会抛 EPERM，
+        // 于是记录留在旧值上，用户重开应用发现「删掉的又回来了」。
+        // UntilFirstUserAuthentication 既加密，又能在锁屏/后台正常读写。
+        do {
+            try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return
+        } catch {
+            LogStore.shared.warn("存储写入失败（\(name)）：\(error.localizedDescription)，改用普通写入重试")
+        }
+        do {
+            try data.write(to: target, options: [.atomic])
+        } catch {
+            LogStore.shared.error("存储写入彻底失败（\(name)）：\(error.localizedDescription)")
+        }
     }
 
     func remove(_ name: String) {

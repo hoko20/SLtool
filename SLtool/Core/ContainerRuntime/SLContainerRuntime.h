@@ -69,6 +69,10 @@ extern NSString *const SLGuestRestartDidFailNotification;
 /// 结果写到 Documents 下的标记文件 —— defaults 跨 SIGKILL 重启不一定落盘，文件更可靠。
 + (void)setGuestIdentityMatched:(BOOL)matched;
 
+/// 上一次启动时 guest 与宿主是否同一张证书签的。
+/// 界面用它决定要不要提示「换证书」—— 身份一致还提示，只会把排查方向带偏。
++ (BOOL)guestIdentityMatched;
+
 /// 用户已经看到失败报告：连崩溃日记一起清掉，避免下次再弹一遍
 + (void)acknowledgeGuestFailure;
 

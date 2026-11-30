@@ -202,10 +202,23 @@ static NSString *slBuildFailureReport(NSString *journal,
             [report appendString:@"容器应用已经完成签名校验并进入自身的 main，但随后立刻被系统终止（没有信号、没有退出码）。"];
             [report appendString:@"\n这种「进了 main 就没了」几乎只有一个原因：内核在真正的代码页访问时拒绝了这份签名 —— "
                                   "即 guest 用的证书不是签宿主本体的那一张。"];
-            [report appendString:@"\n解决：到「设置 → 容器签名证书」导入安装 SLtool 时用的那个 .p12，让 guest 与宿主同身份。"];
+            [report appendString:@"\n解决：设置 → 容器签名证书 → 用自建证书重签并重装 SLtool，让宿主与 guest 同身份。"];
         } else {
             [report appendFormat:@"容器应用在「%@」阶段被系统强制终止（没有任何返回信息）。", lastStage];
-            [report appendString:@"\n这种没有信号的终止一般来自内核：代码页的签名校验（amfid）拒绝执行，或者进程占用内存超限。"];
+            BOOL inDlopen = [lastStage hasPrefix:@"dlopen"];
+            if (inDlopen) {
+                [report appendString:@"\n「dlopen 阶段直接消失、收不到信号」只有一个机制：内核的 cs_invalid_page()。"
+                                      "它发现正在映射的代码页没有通过签名验证，直接 kill(SIGKILL)，"
+                                      "用户态连信号都拿不到。"];
+                [report appendString:@"\n最常见的触发方式是「跳过了签名登记、却没有接管 mmap」——"
+                                      "即把 fcntl(F_ADDFILESIGS_RETURN) 改成直接成功，"
+                                      "内核于是从没验证过这些页，第一次映射就杀进程。"];
+                [report appendString:@"\n本版已把这条组合从加载策略里删除；若仍停在这里，"
+                                      "说明这份签名本身不被内核接受（页哈希 / 证书链 / 描述文件其中之一）。"];
+            } else {
+                [report appendString:@"\n这种没有信号的终止一般来自内核：代码页的签名校验（amfid）拒绝执行，"
+                                      "或者进程占用内存超限。"];
+            }
         }
     }
 

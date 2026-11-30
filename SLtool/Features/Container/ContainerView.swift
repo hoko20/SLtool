@@ -115,7 +115,10 @@ struct ContainerView: View {
             }
             // 行增删统一交给这里做动画：容器包体积大，解包/删除耗时较长，
             // 没有显式动画时 List 会先移除数据再补画一帧，看起来就是"残影"。
-            .animation(.snappy(duration: 0.3), value: manager.apps.map(\.bundleIdentifier))
+            // 用 folder 而不是 bundleIdentifier 作为动画键：
+            // 同 ID 的两条记录（旧版本遗留）会让 key 不变，行被 SwiftUI 原地复用 →
+            // 删掉一条看着还留在列表里。
+            .animation(.snappy(duration: 0.3), value: manager.apps.map(\.folder))
             .animation(.easeInOut(duration: 0.22), value: error)
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)

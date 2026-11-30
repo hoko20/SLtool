@@ -212,9 +212,16 @@ static NSString *SLLastGuestSignatureDiagnostics(void) {
     if (execPath.length == 0) return @"";
     NSDictionary *s = [SLCodeSignature summaryOfExecutable:execPath];
     if (s.count == 0) return @"";
+
+    // 身份是否一致 + 用的是哪条加载路径：这两个值决定了 dlopen 阶段会不会被杀，
+    // 报告里必须带出来，否则只能猜。
+    NSString *flagPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
+    NSString *flag = [NSString stringWithContentsOfFile:flagPath encoding:NSUTF8StringEncoding error:nil];
+    NSString *identity = [flag boolValue] ? @"1" : @"0";
+    // journal 里最后一条 dlopen/* 阶段就是这次实际走的策略，失败报告已经带了，这里不重复
     return [NSString stringWithFormat:
-            @"\n\n[签名诊断] id=%@ team=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@",
-            s[@"identifier"] ?: @"-", s[@"teamID"] ?: @"-", s[@"pages"] ?: @"-",
+            @"\n\n[签名诊断] id=%@ team=%@ identity=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@",
+            s[@"identifier"] ?: @"-", s[@"teamID"] ?: @"-", identity, s[@"pages"] ?: @"-",
             s[@"signatureBlobLength"] ?: @"-", s[@"signatureSize"] ?: @"-",
             s[@"cmsBytes"] ?: @"-", s[@"datasizeOK"] ?: @"-", s[@"inFile"] ?: @"-"];
 }
@@ -640,12 +647,20 @@ static void SLGuestStartupHook(void) {
 
 
 + (void)setGuestIdentityMatched:(BOOL)matched {
-    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
+    NSString *home = slHostHome.length > 0 ? slHostHome : NSHomeDirectory();
+    NSString *path = [home stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
     [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
                            withIntermediateDirectories:YES
                                             attributes:nil
                                                  error:nil];
     [(matched ? @"1" : @"0") writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
++ (BOOL)guestIdentityMatched {
+    NSString *home = slHostHome.length > 0 ? slHostHome : NSHomeDirectory();
+    NSString *path = [home stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
+    NSString *value = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    return value.boolValue;
 }
 
 + (void)clearGuestLaunchState {
