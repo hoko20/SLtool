@@ -125,13 +125,11 @@ struct MyAppsView: View {
                                     message: "会从设备卸载该应用，并删除本地缓存的 IPA。应用数据不会被保留。",
                                     confirmTitle: "移除应用及记录",
                                     confirmRole: .destructive) {
-                        Task { await model.delete(app: app) }
-                        confirmDelete = nil
-                        showDeleteConfirm = false
+                        dismissDelete(app)
                     } onCancel: {
-                        confirmDelete = nil
-                        showDeleteConfirm = false
+                        cancelDelete()
                     }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 } else if showConflictConfirm, let conflict = model.bundleIDConflict {
                     SLConfirmDialog(title: "标识已被其他账号占用",
                                     message: "原始标识 \(conflict.original) 已被占用，无法用当前标识安装。\n\n改用 \(conflict.suggested) 可避开冲突，应用数据不会与旧版共享。",
@@ -145,6 +143,33 @@ struct MyAppsView: View {
                     }
                 }
             }
+            .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
+            .animation(.easeOut(duration: 0.2), value: showExtensionChoice)
+            .animation(.easeOut(duration: 0.2), value: showConflictConfirm)
+        }
+    }
+
+    // MARK: - 删除动效
+
+    /// 先让确认卡片退场，再真正删数据。
+    /// 两件事放在同一帧会同时触发「遮罩淡出 + 行移除」，SwiftUI 会保留一帧旧快照，
+    /// 视觉上就是删除后的残影。
+    private func dismissDelete(_ app: InstalledApp) {
+        withAnimation(.easeOut(duration: 0.16)) {
+            showDeleteConfirm = false
+        }
+        confirmDelete = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            Task { await model.delete(app: app) }
+        }
+    }
+
+    private func cancelDelete() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            showDeleteConfirm = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            confirmDelete = nil
         }
     }
 
@@ -454,8 +479,18 @@ struct MyAppsView: View {
                         onActivate: { Task { try? await model.activate(app: app) } },
                         onBackup: { exportBackup(app) },
                         onInfo: { infoApp = app },
-                        onDelete: { confirmDelete = app; showDeleteConfirm = true })
+                        onDelete: { presentDelete(app) })
+                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                            removal: .scale(scale: 0.92).combined(with: .opacity)))
             }
+        }
+        .animation(.snappy(duration: 0.3), value: model.installed.map(\.bundleIdentifier))
+    }
+
+    private func presentDelete(_ app: InstalledApp) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            confirmDelete = app
+            showDeleteConfirm = true
         }
     }
 

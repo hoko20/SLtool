@@ -1,0 +1,399 @@
+#import "SLCodeSignature.h"
+#import "LCMachOUtils.h"
+#import <CommonCrypto/CommonDigest.h>
+
+// 常量不依赖系统头，避免与 LCMachOUtils 里的定义冲突
+static const uint32_t SL_LC_CODE_SIGNATURE   = 0x1d;
+static const uint32_t SL_CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0;
+static const uint32_t SL_CSMAGIC_CODEDIRECTORY      = 0xfade0c02;
+static const uint32_t SL_CSSLOT_CODEDIRECTORY       = 0;
+static const uint32_t SL_CSSLOT_ALTERNATE_CODEDIRECTORIES = 0x1000;
+static const uint32_t SL_CS_ADHOC = 0x00000002;
+
+static inline BOOL SLRangeOK(NSUInteger total, NSUInteger off, NSUInteger len) {
+    return off <= total && len <= total - off;
+}
+
+static inline uint32_t SLLittle(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline uint32_t SLBig(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static inline NSString *SLHex(const uint8_t *bytes, NSUInteger len) {
+    NSMutableString *s = [NSMutableString stringWithCapacity:len * 2];
+    for (NSUInteger i = 0; i < len; i++) {
+        [s appendFormat:@"%02x", bytes[i]];
+    }
+    return s;
+}
+
+/// 定位 arm64 切片。fat 二进制里每个切片各自独立签名，
+/// CodeDirectory 里记录的是「相对切片起点」的偏移与长度。
+static BOOL SLFindArm64Slice(NSData *data, NSUInteger *sliceOff, NSUInteger *sliceLen,
+                             NSString **problem) {
+    const uint8_t *b = data.bytes;
+    NSUInteger total = data.length;
+    if (total < 32) {
+        *problem = @"可执行文件过小，不是有效的 Mach-O";
+        return NO;
+    }
+
+    BOOL isFat = (b[0] == 0xCA && b[1] == 0xFE && b[2] == 0xBA && (b[3] == 0xBE || b[3] == 0xBF));
+    if (isFat) {
+        BOOL is64 = (b[3] == 0xBF);
+        NSUInteger entrySize = is64 ? 32 : 20;
+        uint32_t count = SLBig(b + 4);
+        if (!SLRangeOK(total, 8, (NSUInteger)count * entrySize)) {
+            *problem = @"fat 头信息损坏";
+            return NO;
+        }
+        for (uint32_t i = 0; i < count; i++) {
+            const uint8_t *e = b + 8 + (NSUInteger)i * entrySize;
+            uint32_t cputype = SLBig(e);
+            uint64_t off = is64 ? (((uint64_t)SLBig(e + 8) << 32) | SLBig(e + 12)) : SLBig(e + 8);
+            uint64_t size = is64 ? (((uint64_t)SLBig(e + 16) << 32) | SLBig(e + 20)) : SLBig(e + 12);
+            if (cputype != 0x0100000C) continue; // CPU_TYPE_ARM64
+            if (!SLRangeOK(total, (NSUInteger)off, (NSUInteger)size)) {
+                *problem = @"fat 切片范围超出文件";
+                return NO;
+            }
+            *sliceOff = (NSUInteger)off;
+            *sliceLen = (NSUInteger)size;
+            return YES;
+        }
+        *problem = @"fat 二进制里没有 arm64 切片";
+        return NO;
+    }
+
+    if (b[0] == 0xCF && b[1] == 0xFA && b[2] == 0xED && b[3] == 0xFE) { // MH_MAGIC_64 (LE)
+        *sliceOff = 0;
+        *sliceLen = total;
+        return YES;
+    }
+    *problem = @"不是 arm64 Mach-O（或字节序不支持）";
+    return NO;
+}
+
+/// 解析出来的 CodeDirectory 关键字段
+typedef struct {
+    NSUInteger cdAbs;        // CodeDirectory blob 在文件里的绝对偏移
+    uint32_t   cdLength;
+    uint32_t   version;
+    uint32_t   flags;
+    uint32_t   hashOffset;
+    uint32_t   identOffset;
+    uint32_t   nSpecialSlots;
+    uint32_t   nCodeSlots;
+    uint32_t   codeLimit;
+    uint8_t    hashSize;
+    uint8_t    hashType;
+    uint8_t    pageShift;
+    uint32_t   teamOffset;
+} SLCodeDirectoryInfo;
+
+@interface SLCodeSignature ()
++ (BOOL)sl_findSlice:(NSData *)data
+              offset:(NSUInteger *)off
+              length:(NSUInteger *)len
+             problem:(NSString **)problem;
++ (BOOL)sl_locateCodeSignature:(NSData *)data
+                         slice:(NSUInteger)sliceOff
+                       sigStart:(NSUInteger *)sigStart
+                        sigSize:(NSUInteger *)sigSize
+                       problem:(NSString **)problem;
++ (BOOL)sl_readCodeDirectory:(NSData *)data
+                    sigStart:(NSUInteger)sigStart
+                     sigSize:(NSUInteger)sigSize
+                        info:(SLCodeDirectoryInfo *)info
+                     problem:(NSString **)problem;
++ (nullable NSString *)sl_stringAt:(NSUInteger)abs
+                         maxLength:(NSUInteger)maxLength
+                              data:(NSData *)data;
+@end
+
+@implementation SLCodeSignature
+
++ (BOOL)sl_locateCodeSignature:(NSData *)data
+                         slice:(NSUInteger)sliceOff
+                       sigStart:(NSUInteger *)sigStart
+                        sigSize:(NSUInteger *)sigSize
+                       problem:(NSString **)problem {
+    const uint8_t *b = data.bytes;
+    NSUInteger total = data.length;
+    NSUInteger ncmds = SLLittle(b + sliceOff + 16);
+    NSUInteger cur = sliceOff + 32;
+    BOOL found = NO;
+
+    for (NSUInteger i = 0; i < ncmds; i++) {
+        if (!SLRangeOK(total, cur, 8)) break;
+        uint32_t cmd = SLLittle(b + cur);
+        uint32_t cmdsize = SLLittle(b + cur + 4);
+        if (cmdsize < 8 || !SLRangeOK(total, cur, cmdsize)) break;
+        if (cmd == SL_LC_CODE_SIGNATURE) {
+            uint32_t dataoff = SLLittle(b + cur + 8);
+            uint32_t datasize = SLLittle(b + cur + 12);
+            if (dataoff == 0 || datasize == 0) {
+                *problem = @"签名指令存在但长度是 0（签名已被清空）";
+                return NO;
+            }
+            if (!SLRangeOK(total, sliceOff + dataoff, datasize)) {
+                *problem = [NSString stringWithFormat:
+                            @"签名区域超出文件结尾（偏移 %u + 长度 %u > 文件 %lu），签名被截断",
+                            dataoff, datasize, (unsigned long)(total - sliceOff)];
+                return NO;
+            }
+            *sigStart = sliceOff + dataoff;
+            *sigSize = datasize;
+            found = YES;
+            break;
+        }
+        cur += cmdsize;
+    }
+
+    if (!found) {
+        *problem = @"没有找到代码签名（LC_CODE_SIGNATURE 缺失，dylibify 后未重签）";
+        return NO;
+    }
+    return YES;
+}
+
++ (BOOL)sl_readCodeDirectory:(NSData *)data
+                    sigStart:(NSUInteger)sigStart
+                     sigSize:(NSUInteger)sigSize
+                        info:(SLCodeDirectoryInfo *)info
+                     problem:(NSString **)problem {
+    const uint8_t *b = data.bytes;
+    if (!SLRangeOK(sigSize, 0, 12)) {
+        *problem = @"签名区域太小，连超级块头都不完整";
+        return NO;
+    }
+    if (SLBig(b + sigStart) != SL_CSMAGIC_EMBEDDED_SIGNATURE) {
+        *problem = [NSString stringWithFormat:@"签名超级块魔数不正确（0x%08x）", SLBig(b + sigStart)];
+        return NO;
+    }
+    uint32_t count = SLBig(b + sigStart + 8);
+    if (!SLRangeOK(sigSize, 12, (NSUInteger)count * 8)) {
+        *problem = @"签名超级块索引越界";
+        return NO;
+    }
+
+    uint32_t bestType = 0xFFFFFFFF;
+    uint32_t bestOff = 0;
+    BOOL hasPrimary = NO;
+
+    for (uint32_t i = 0; i < count; i++) {
+        if (SLBig(b + sigStart + 12 + i * 8) == SL_CSSLOT_CODEDIRECTORY) hasPrimary = YES;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t type = SLBig(b + sigStart + 12 + i * 8);
+        uint32_t off = SLBig(b + sigStart + 16 + i * 8);
+        uint32_t wanted = hasPrimary ? SL_CSSLOT_CODEDIRECTORY : SL_CSSLOT_ALTERNATE_CODEDIRECTORIES;
+        if (type == wanted && SLRangeOK(data.length, sigStart + off, 44)) {
+            bestType = type;
+            bestOff = off;
+            break;
+        }
+    }
+    if (bestType == 0xFFFFFFFF) {
+        *problem = @"签名里没有 CodeDirectory 块";
+        return NO;
+    }
+
+    NSUInteger cd = sigStart + bestOff;
+    if (!SLRangeOK(data.length, cd, 44)) {
+        *problem = @"CodeDirectory 头部越界";
+        return NO;
+    }
+    if (SLBig(b + cd) != SL_CSMAGIC_CODEDIRECTORY) {
+        *problem = [NSString stringWithFormat:@"CodeDirectory 魔数不正确（0x%08x）", SLBig(b + cd)];
+        return NO;
+    }
+
+    info->cdAbs        = cd;
+    info->cdLength     = SLBig(b + cd + 4);
+    info->version      = SLBig(b + cd + 8);
+    info->flags        = SLBig(b + cd + 12);
+    info->hashOffset   = SLBig(b + cd + 16);
+    info->identOffset  = SLBig(b + cd + 20);
+    info->nSpecialSlots= SLBig(b + cd + 24);
+    info->nCodeSlots   = SLBig(b + cd + 28);
+    info->codeLimit    = SLBig(b + cd + 32);
+    info->hashSize     = b[cd + 36];
+    info->hashType     = b[cd + 37];
+    info->pageShift    = b[cd + 39];
+    info->teamOffset   = (info->version >= 0x20200 && SLRangeOK(data.length, cd, 52)) ? SLBig(b + cd + 48) : 0;
+
+    if (info->cdLength == 0 || !SLRangeOK(data.length, cd, info->cdLength)) {
+        *problem = @"CodeDirectory 长度不合法";
+        return NO;
+    }
+    if (info->hashSize != CC_SHA1_DIGEST_LENGTH && info->hashSize != CC_SHA256_DIGEST_LENGTH) {
+        *problem = [NSString stringWithFormat:@"不支持的摘要长度 %u", info->hashSize];
+        return NO;
+    }
+    NSUInteger codeHashesEnd = (NSUInteger)info->hashOffset + (NSUInteger)info->nCodeSlots * info->hashSize;
+    if (codeHashesEnd > info->cdLength) {
+        *problem = [NSString stringWithFormat:
+                    @"CodeDirectory 里 %u 个页哈希超出块长度（需要 %lu / 只有 %u）",
+                    info->nCodeSlots, (unsigned long)codeHashesEnd, info->cdLength];
+        return NO;
+    }
+    return YES;
+}
+
++ (nullable NSString *)problemOfExecutable:(NSString *)execPath
+                                expectedID:(nullable NSString *)expectedID
+                                    teamID:(nullable NSString *)expectedTeamID {
+    NSData *data = [NSData dataWithContentsOfFile:execPath options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length == 0) return @"读不到可执行文件";
+
+    NSString *problem = nil;
+    NSUInteger sliceOff = 0, sliceLen = 0;
+    if (![self sl_findSlice:data offset:&sliceOff length:&sliceLen problem:&problem]) return problem;
+
+    NSUInteger sigStart = 0, sigSize = 0;
+    if (![self sl_locateCodeSignature:data slice:sliceOff sigStart:&sigStart sigSize:&sigSize problem:&problem])
+        return problem;
+
+    SLCodeDirectoryInfo info = {0};
+    if (![self sl_readCodeDirectory:data sigStart:sigStart sigSize:sigSize info:&info problem:&problem])
+        return problem;
+
+    const uint8_t *b = data.bytes;
+
+    if (info.codeLimit > sliceLen) {
+        return [NSString stringWithFormat:@"签名覆盖范围(%u)超过文件长度(%lu)，签名已损坏",
+                info.codeLimit, (unsigned long)sliceLen];
+    }
+
+    NSUInteger pageSize = info.pageShift == 0 ? (NSUInteger)info.codeLimit : ((NSUInteger)1 << info.pageShift);
+    if (pageSize == 0) pageSize = (NSUInteger)info.codeLimit;
+    if (pageSize == 0) return @"签名页大小为 0";
+
+    NSUInteger expectedSlots = ((NSUInteger)info.codeLimit + pageSize - 1) / pageSize;
+    if ((NSUInteger)info.nCodeSlots < expectedSlots) {
+        return [NSString stringWithFormat:@"页哈希数量不足（签名声明 %u 页，覆盖范围需要 %lu 页）",
+                info.nCodeSlots, (unsigned long)expectedSlots];
+    }
+    NSUInteger slots = MIN((NSUInteger)info.nCodeSlots, expectedSlots);
+
+    NSUInteger mismatches = 0;
+    NSUInteger firstMismatch = NSNotFound;
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+
+    for (NSUInteger i = 0; i < slots; i++) {
+        NSUInteger start = i * pageSize;
+        if (start >= info.codeLimit) break;
+        NSUInteger len = MIN(pageSize, (NSUInteger)info.codeLimit - start);
+
+        const uint8_t *page = b + sliceOff + start;
+        if (info.hashType == 1) {
+            CC_SHA1(page, (CC_LONG)len, digest);
+        } else {
+            CC_SHA256(page, (CC_LONG)len, digest);
+        }
+
+        const uint8_t *stored = b + info.cdAbs + info.hashOffset + i * info.hashSize;
+        if (memcmp(stored, digest, info.hashSize) != 0) {
+            mismatches++;
+            if (firstMismatch == NSNotFound) firstMismatch = i;
+        }
+    }
+
+    if (mismatches > 0) {
+        return [NSString stringWithFormat:@"签名哈希不匹配：第 %lu 页起共有 %lu/%u 页不符（签名与文件内容不一致）",
+                (unsigned long)firstMismatch, (unsigned long)mismatches, info.nCodeSlots];
+    }
+
+    NSString *ident = [self sl_stringAt:info.cdAbs + info.identOffset maxLength:info.cdLength - info.identOffset data:data];
+    if (expectedID.length > 0 && ident.length > 0 && ![ident isEqualToString:expectedID]) {
+        return [NSString stringWithFormat:@"签名标识是 %@，应为 %@", ident, expectedID];
+    }
+
+    NSString *team = info.teamOffset > 0 && info.teamOffset < info.cdLength
+        ? [self sl_stringAt:info.cdAbs + info.teamOffset maxLength:info.cdLength - info.teamOffset data:data]
+        : nil;
+    if (expectedTeamID.length > 0 && team.length > 0 && ![team isEqualToString:expectedTeamID]) {
+        return [NSString stringWithFormat:@"签名团队是 %@，应为 %@", team, expectedTeamID];
+    }
+
+    if ((info.flags & SL_CS_ADHOC) != 0) {
+        return @"签名是 ad-hoc（无证书），无法在设备上加载";
+    }
+
+    return nil;
+}
+
++ (BOOL)sl_findSlice:(NSData *)data
+              offset:(NSUInteger *)off
+              length:(NSUInteger *)len
+             problem:(NSString **)problem {
+    return SLFindArm64Slice(data, off, len, problem);
+}
+
++ (nullable NSString *)sl_stringAt:(NSUInteger)abs
+                         maxLength:(NSUInteger)maxLength
+                              data:(NSData *)data {
+    if (!SLRangeOK(data.length, abs, 1) || maxLength == 0) return nil;
+    const uint8_t *p = (const uint8_t *)data.bytes + abs;
+    NSUInteger limit = MIN(maxLength, data.length - abs);
+    NSUInteger n = 0;
+    while (n < limit && p[n] != 0) n++;
+    return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
+}
+
++ (BOOL)kernelTrustsExecutable:(NSString *)execPath {
+    return checkCodeSignature(execPath.fileSystemRepresentation);
+}
+
++ (NSDictionary<NSString *, id> *)summaryOfExecutable:(NSString *)execPath {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    out[@"path"] = execPath;
+
+    NSData *data = [NSData dataWithContentsOfFile:execPath options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length == 0) { out[@"error"] = @"无法读取"; return out; }
+
+    NSString *problem = nil;
+    NSUInteger sliceOff = 0, sliceLen = 0;
+    if (![self sl_findSlice:data offset:&sliceOff length:&sliceLen problem:&problem]) {
+        out[@"error"] = problem ?: @"未知错误";
+        return out;
+    }
+    out[@"slice"] = @{ @"offset": @(sliceOff), @"length": @(sliceLen) };
+
+    NSUInteger sigStart = 0, sigSize = 0;
+    if (![self sl_locateCodeSignature:data slice:sliceOff sigStart:&sigStart sigSize:&sigSize problem:&problem]) {
+        out[@"error"] = problem ?: @"未知错误";
+        return out;
+    }
+
+    SLCodeDirectoryInfo info = {0};
+    if (![self sl_readCodeDirectory:data sigStart:sigStart sigSize:sigSize info:&info problem:&problem]) {
+        out[@"error"] = problem ?: @"未知错误";
+        return out;
+    }
+
+    uint8_t cdhash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes + info.cdAbs, info.cdLength, cdhash);
+
+    out[@"cdhash"] = SLHex(cdhash, 20);
+    out[@"flags"] = [NSString stringWithFormat:@"0x%08x", info.flags];
+    out[@"adhoc"] = @((info.flags & SL_CS_ADHOC) != 0);
+    out[@"pages"] = @(info.nCodeSlots);
+    out[@"codeLimit"] = @(info.codeLimit);
+    out[@"signatureOffset"] = @(sigStart);
+    out[@"signatureSize"] = @(sigSize);
+
+    NSString *ident = [self sl_stringAt:info.cdAbs + info.identOffset maxLength:info.cdLength - info.identOffset data:data];
+    if (ident) out[@"identifier"] = ident;
+    if (info.teamOffset > 0 && info.teamOffset < info.cdLength) {
+        NSString *team = [self sl_stringAt:info.cdAbs + info.teamOffset maxLength:info.cdLength - info.teamOffset data:data];
+        if (team) out[@"teamID"] = team;
+    }
+    return out;
+}
+
+@end

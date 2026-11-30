@@ -67,6 +67,8 @@ struct SLConfirmDialog: View {
 
     var body: some View {
         ZStack {
+            // 注意：这里不能用 .regularMaterial。SwiftUI 的材质在 overlay 里消失时
+            // 会留下一次模糊快照，视觉上就是"残影"。用实色卡片 + 遮罩淡出更干净。
             Color.black.opacity(0.32)
                 .ignoresSafeArea()
                 .onTapGesture(perform: onCancel)
@@ -105,7 +107,7 @@ struct SLConfirmDialog: View {
             }
             .padding(20)
             .frame(maxWidth: 320)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(Color.primary.opacity(0.08), lineWidth: 1)

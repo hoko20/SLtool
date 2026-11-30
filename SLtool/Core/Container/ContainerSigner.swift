@@ -5,8 +5,7 @@ import SideSign
 ///
 /// LiveContainer 的完整流程是：导入 → dylibify（filetype→MH_DYLIB）→ **用证书重签** → 运行时 dlopen。
 /// dylibify 改写了 Mach-O 头部，原先的代码签名立刻失效；dyld 在 dlopen 时会校验签名，
-/// 签名不合法就直接失败。所以只 patch 不重签，guest 一定起不来
-/// （表现就是闪一下、退出码 1、没有具体错误）。
+/// 签名不合法就直接失败。所以只 patch 不重签，guest 一定起不来。
 ///
 /// 重签用的是**宿主自己的**证书与描述文件——这也是 LiveContainer 的做法
 /// （`signWithAppPath:bundleId:NSBundle.mainBundle.bundleIdentifier`）。
@@ -15,35 +14,127 @@ enum ContainerSigner {
     /// 重签状态写在 LCAppInfo.plist 里，证书换了或首次运行才会重签。
     private static let markerKey = "SLSignMarker"
 
-    /// 确保 guest 已用当前证书签名；已签过则直接返回。
-    /// - Parameter fallbackProfile: 包内 embedded.mobileprovision 读不到时的兜底（安装记录里保存的那份）
+    /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
+    ///
+    /// 校验用 `SLCodeSignature`（用户态逐页比对 CodeDirectory 哈希），
+    /// 而不是内核的 F_CHECK_LV：后者会把「身份是否被当前进程信任」也算进去，
+    /// 在宿主里对 guest 求值会误报，导致明明签名正确却启动不了。
+    ///
+    /// - Parameters:
+    ///   - fallbackProfile: 包内 embedded.mobileprovision 读不到时的兜底（安装记录里保存的那份）
+    ///   - pristineExecutable: 导入时备份的原始主程序。签名仍不合法时用它重建，避免"删了重导"。
+    ///   - reprepare: 恢复原始主程序后需要重新做一次 dylibify，由调用方提供（它掌握 bundleID）
     static func ensureSigned(bundleURL: URL,
+                             bundleID: String,
                              account: AccountState,
-                             fallbackProfile: Data? = nil) async throws {
+                             fallbackProfile: Data? = nil,
+                             pristineExecutable: URL? = nil,
+                             reprepare: (() throws -> Void)? = nil) async throws {
         guard let record = CertificateService.shared.stored(), !record.isExpired else {
             throw SLToolError.message("没有可用的签名证书，请先在「账号」里登录并准备证书")
         }
         guard record.teamID == account.team.identifier else {
             throw SLToolError.message("本机证书属于团队 \(record.teamID)，与当前团队 \(account.team.identifier) 不一致，请先刷新证书")
         }
+        guard let execURL = executableURL(of: bundleURL) else {
+            throw SLToolError.message("容器应用缺少主程序，无法签名")
+        }
+
+        let verify: () -> String? = {
+            SLCodeSignature.problem(ofExecutable: execURL.path,
+                                    expectedID: bundleID,
+                                    teamID: record.teamID)
+        }
 
         let marker = "\(record.teamID)-\(record.serial)"
-        if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker,
-           SLContainerRuntime.isGuestSignatureValid(bundleURL.path) {
+        if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
 
         guard let profile = hostProfile(fallback: fallbackProfile) else {
             throw SLToolError.message("读取不到本机描述文件（embedded.mobileprovision），无法为容器应用签名")
         }
+
         let keyStore = try CertificateService.shared.keyStore(from: record)
         let signer = AppBundleSigner(team: account.team, keyStore: keyStore)
 
+        // 第一次：直接用当前包重签
         LogStore.shared.info("容器重签：\(bundleURL.lastPathComponent)")
         try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
 
+        if let problem = verify() {
+            LogStore.shared.error("容器重签校验未通过（首轮）：\(problem)")
+
+            // 第一次不通过说明这份包已经被改坏了（历史上错误的 patch / 截断的签名）。
+            // 用导入时留存的原始主程序重建：恢复 → 重新 dylibify → 再签一次。
+            if let pristine = pristineExecutable,
+               FileManager.default.fileExists(atPath: pristine.path) {
+                LogStore.shared.info("容器签名重建：使用原始主程序 \(pristine.lastPathComponent)")
+                try restore(pristine: pristine, to: execURL)
+                resetPatchState(bundleURL: bundleURL)
+                try reprepare?()
+                try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
+
+                if let second = verify() {
+                    throw SLToolError.message("容器应用签名校验失败：\(second)。请删除后重新导入该 IPA。")
+                }
+            } else {
+                throw SLToolError.message("容器应用签名校验失败：\(problem)。请删除后重新导入该 IPA。")
+            }
+        }
+
         setAppInfoValue(marker, bundleURL: bundleURL, key: markerKey)
         try? FileManager.default.removeItem(at: bundleURL.appendingPathComponent("LCAppInfo.plist.slbak"))
+
+        // 诊断日志：内核视角的结论单独记录，不作为阻断条件
+        let summary = SLCodeSignature.summary(ofExecutable: execURL.path)
+        let ident = (summary["identifier"] as? String) ?? "-"
+        let team = (summary["teamID"] as? String) ?? "-"
+        let cdhash = (summary["cdhash"] as? String) ?? "-"
+        let pages = summary["pages"] as? Int ?? 0
+        let kernelOK = SLCodeSignature.kernelTrustsExecutable(execURL.path)
+        LogStore.shared.info("容器签名完成 id=\(ident) team=\(team) cdhash=\(cdhash) pages=\(pages) kernel=\(kernelOK ? "ok" : "rejected")")
+    }
+
+    /// 清掉重签标记，强制下次重新签名（导入/替换 IPA 后调用）
+    static func invalidate(bundleURL: URL) {
+        var plist = readAppInfo(bundleURL: bundleURL)
+        plist.removeValue(forKey: markerKey)
+        plist["LCPatchRevision"] = 0
+        writeAppInfo(plist, bundleURL: bundleURL)
+    }
+
+    // MARK: - 内部
+
+    static func executableURL(of bundleURL: URL) -> URL? {
+        let plistURL = bundleURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let name = plist["CFBundleExecutable"] as? String,
+              !name.isEmpty else {
+            return nil
+        }
+        let url = bundleURL.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 恢复原始主程序：拷贝到临时文件再原子替换，避免写到一半失败把包也弄坏
+    private static func restore(pristine: URL, to execURL: URL) throws {
+        let fm = FileManager.default
+        let tmp = execURL.deletingLastPathComponent()
+            .appendingPathComponent(".slexec-\(UUID().uuidString)")
+        try? fm.removeItem(at: tmp)
+        try fm.copyItem(at: pristine, to: tmp)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
+        _ = try fm.replaceItemAt(execURL, withItemAt: tmp)
+    }
+
+    /// 主程序被恢复成原始版本后，需要重新 dylibify：把 patch 版本号清零
+    private static func resetPatchState(bundleURL: URL) {
+        var plist = readAppInfo(bundleURL: bundleURL)
+        plist["LCPatchRevision"] = 0
+        plist.removeValue(forKey: markerKey)
+        writeAppInfo(plist, bundleURL: bundleURL)
     }
 
     /// 宿主自己的描述文件：优先读包内 embedded.mobileprovision，
@@ -71,6 +162,12 @@ enum ContainerSigner {
         return plist
     }
 
+    private static func writeAppInfo(_ plist: [String: Any], bundleURL: URL) {
+        let url = bundleURL.appendingPathComponent("LCAppInfo.plist")
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else { return }
+        try? data.write(to: url)
+    }
+
     private static func appInfoValue(bundleURL: URL, key: String) -> String? {
         readAppInfo(bundleURL: bundleURL)[key] as? String
     }
@@ -78,8 +175,6 @@ enum ContainerSigner {
     private static func setAppInfoValue(_ value: String, bundleURL: URL, key: String) {
         var plist = readAppInfo(bundleURL: bundleURL)
         plist[key] = value
-        let url = bundleURL.appendingPathComponent("LCAppInfo.plist")
-        guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else { return }
-        try? data.write(to: url)
+        writeAppInfo(plist, bundleURL: bundleURL)
     }
 }

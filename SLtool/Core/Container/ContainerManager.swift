@@ -28,6 +28,8 @@ final class ContainerManager: ObservableObject {
 
     @Published private(set) var apps: [ContainerApp] = []
     @Published private(set) var importing = false
+    /// 正在导入的文件名，界面上显示「正在导入 xxx」而不是干等
+    @Published private(set) var importingName: String?
 
     private let store = Store.shared
     private let storeKey = "container.apps"
@@ -44,8 +46,14 @@ final class ContainerManager: ObservableObject {
 
     @discardableResult
     func importApp(from url: URL) async throws -> ContainerApp {
-        importing = true
-        defer { importing = false }
+        importingName = url.deletingPathExtension().lastPathComponent
+        withAnimation(.easeOut(duration: 0.2)) { importing = true }
+        defer {
+            withAnimation(.easeOut(duration: 0.22)) {
+                importing = false
+                importingName = nil
+            }
+        }
 
         let root = self.root
 
@@ -54,8 +62,10 @@ final class ContainerManager: ObservableObject {
             try ContainerManager.extract(from: url, root: root)
         }.value
 
-        apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
-        apps.insert(record, at: 0)
+        withAnimation(.snappy(duration: 0.32)) {
+            apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
+            apps.insert(record, at: 0)
+        }
         save()
         LogStore.shared.info("容器导入：\(record.name) \(record.version)")
         return record
@@ -105,6 +115,10 @@ final class ContainerManager: ObservableObject {
         let storedApp = destination.appendingPathComponent(appURL.lastPathComponent)
         try FileManager.default.moveItem(at: appURL, to: storedApp)
 
+        // 留一份未改动的主程序：dylibify 与重签都可能留下损坏的 Mach-O，
+        // 有了它就能在签名校验失败时原地重建，不必让用户删了重导。
+        savePristineExecutable(appBundle: storedApp, home: destination, executable: executable)
+
         let size = AppPaths.sizeOfDirectory(destination)
         let totalMS = Int(Date().timeIntervalSince(started) * 1000)
         LogStore.shared.info("容器解包完成：\(unzipMS) ms，统计体积 \(totalMS - unzipMS) ms，共 \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))")
@@ -120,9 +134,41 @@ final class ContainerManager: ObservableObject {
                             importedAt: Date())
     }
 
+    /// 原始主程序备份的位置：<容器目录>/.pristine/<可执行文件名>
+    /// 故意放在 .app 外层，避免被 CodeResources 封进签名包
+    private nonisolated static func savePristineExecutable(appBundle: URL, home: URL, executable: String) {
+        guard !executable.isEmpty else { return }
+        let source = appBundle.appendingPathComponent(executable)
+        guard FileManager.default.fileExists(atPath: source.path) else { return }
+
+        let dir = home.appendingPathComponent(".pristine", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(executable)
+        try? FileManager.default.removeItem(at: target)
+        do {
+            try FileManager.default.copyItem(at: source, to: target)
+        } catch {
+            LogStore.shared.error("容器原始主程序备份失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 导入时留存的主程序备份；缺失时返回 nil（旧数据或备份失败）
+    func pristineExecutable(for app: ContainerApp) -> URL? {
+        let name = app.executable.isEmpty
+            ? (appBundleURL(for: app)?.lastPathComponent ?? "")
+            : app.executable
+        guard !name.isEmpty else { return nil }
+        let url = root.appendingPathComponent(app.folder, isDirectory: true)
+            .appendingPathComponent(".pristine", isDirectory: true)
+            .appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     func remove(_ app: ContainerApp) {
         try? FileManager.default.removeItem(at: root.appendingPathComponent(app.folder, isDirectory: true))
-        apps.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
+        withAnimation(.snappy(duration: 0.28)) {
+            apps.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
+        }
         save()
         LogStore.shared.info("容器移除：\(app.name)")
     }
@@ -156,6 +202,9 @@ final class ContainerManager: ObservableObject {
         guard let account = AppModel.shared.account else {
             throw SLToolError.notSignedIn
         }
+        guard let execURL = ContainerSigner.executableURL(of: bundle) else {
+            throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
+        }
 
         // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
         try SLContainerRuntime.setCertificatePassword(record.password)
@@ -166,14 +215,24 @@ final class ContainerManager: ObservableObject {
         // 3. 重签：patch 改坏了原签名，必须用宿主同一张证书重新签
         let hostProfile = AppModel.shared.installed.first(where: { $0.isCurrentApp })?.profileData
         try await ContainerSigner.ensureSigned(bundleURL: bundle,
+                                               bundleID: app.bundleIdentifier,
                                                account: account,
-                                               fallbackProfile: hostProfile)
+                                               fallbackProfile: hostProfile,
+                                               pristineExecutable: pristineExecutable(for: app),
+                                               reprepare: {
+            _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
+        })
 
-        guard SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
-            throw SLToolError.message("容器应用重签后签名仍无效，请删除后重新导入该 IPA")
+        // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
+        //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
+        //    就是这么来的），所以这里只在结构校验失败时阻断。
+        if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
+                                                 expectedID: app.bundleIdentifier,
+                                                 teamID: record.teamID) {
+            throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
         }
 
-        // 4. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
+        // 5. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
         try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
         LogStore.shared.info("容器启动：\(app.name)")
     }

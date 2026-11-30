@@ -764,8 +764,13 @@ final class AppModel: ObservableObject {
         }
         try? FileManager.default.removeItem(at: AppPaths.ipaCache.appendingPathComponent(app.ipaFile))
         try? FileManager.default.removeItem(at: AppPaths.staging.appendingPathComponent(app.bundleIdentifier))
-        installed.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
+        // 必须包在 withAnimation 里：否则列表先丢数据再补一帧布局，
+        // 被删掉的卡片会以旧内容再画一次，看起来就是残影。
+        withAnimation(.snappy(duration: 0.28)) {
+            installed.removeAll { $0.bundleIdentifier == app.bundleIdentifier }
+        }
         persist()
+        refreshCacheSize()
         banner = "\(app.name) 已移除"
     }
 
@@ -875,7 +880,9 @@ final class AppModel: ObservableObject {
             return
         }
         if let index = installed.firstIndex(where: { $0.id == app.id }) {
-            installed[index].isDeactivated = true
+            withAnimation(.snappy(duration: 0.26)) {
+                installed[index].isDeactivated = true
+            }
         }
         persist()
         banner = "\(app.name) 已停用，名额已释放；数据不会保留"
@@ -936,14 +943,16 @@ final class AppModel: ObservableObject {
     }
 
     private func upsert(_ record: InstalledApp) {
-        if let index = installed.firstIndex(where: { $0.bundleIdentifier == record.bundleIdentifier }) {
-            installed[index] = record
-        } else {
-            installed.append(record)
-        }
-        installed.sort { lhs, rhs in
-            if lhs.isCurrentApp != rhs.isCurrentApp { return lhs.isCurrentApp }
-            return lhs.installedAt > rhs.installedAt
+        withAnimation(.snappy(duration: 0.3)) {
+            if let index = installed.firstIndex(where: { $0.bundleIdentifier == record.bundleIdentifier }) {
+                installed[index] = record
+            } else {
+                installed.append(record)
+            }
+            installed.sort { lhs, rhs in
+                if lhs.isCurrentApp != rhs.isCurrentApp { return lhs.isCurrentApp }
+                return lhs.installedAt > rhs.installedAt
+            }
         }
         persist()
         refreshCacheSize()

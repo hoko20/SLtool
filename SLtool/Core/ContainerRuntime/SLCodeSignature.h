@@ -1,0 +1,34 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// 用户态代码签名校验器。
+///
+/// 为什么不直接用内核的 F_CHECK_LV：那条路径把结果压缩成一个 BOOL，
+/// 失败时完全不知道是「没有签名」「哈希不匹配」还是「签名身份不被当前进程信任」，
+/// 在使用中表现为一句"签名仍无效"，无从定位。
+///
+/// 这里自己做 codesign 的核心校验：
+///   1. 解析 LC_CODE_SIGNATURE → SuperBlob → CodeDirectory
+///   2. 按 CodeDirectory 的 pageSize 逐页重算 SHA-1/SHA-256，与 code slot 比对
+///   3. 校验 identifier / teamID 与预期一致
+/// 可以精确说出第几页不符、共几页不符，以及真实的 cdhash。
+@interface SLCodeSignature : NSObject
+
+/// 校验主可执行文件的签名是否自洽且属于预期身份。
+/// - Returns: nil 表示通过；否则是可直接展示给用户的问题描述。
++ (nullable NSString *)problemOfExecutable:(NSString *)execPath
+                                expectedID:(nullable NSString *)expectedID
+                                    teamID:(nullable NSString *)expectedTeamID;
+
+/// 内核（与 dyld 相同的 F_ADDFILESIGS_RETURN + F_CHECK_LV）是否接受该可执行文件。
+/// 仅用于诊断日志：它会把「身份是否被当前进程信任」也算进去，
+/// 不适合作为启动前的阻断条件。
++ (BOOL)kernelTrustsExecutable:(NSString *)execPath;
+
+/// 签名摘要（identifier / teamID / cdhash / 页数 / 是否 ad-hoc），用于日志与界面展示。
++ (NSDictionary<NSString *, id> *)summaryOfExecutable:(NSString *)execPath;
+
+@end
+
+NS_ASSUME_NONNULL_END
