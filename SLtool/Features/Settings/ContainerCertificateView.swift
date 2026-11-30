@@ -20,6 +20,10 @@ struct ContainerCertificateView: View {
     @State private var pendingMismatch: ImportedCertificate?
     @State private var error: String?
     @State private var toast: String?
+    /// 本机可用的安装器（SideStore / AltStore），决定要不要显示「一键导入」
+    @State private var installer: StoreCertificateImport.Installer?
+    /// 已经把用户送去安装器，等他点「导出」后回传
+    @State private var waitingInstaller: StoreCertificateImport.Installer?
 
     var body: some View {
         ScrollView {
@@ -50,7 +54,23 @@ struct ContainerCertificateView: View {
         .onAppear {
             imported = ImportedCertificateStore.load()
             hostTeam = HostIdentity.teamID
+            installer = StoreCertificateImport.preferredInstaller
             refreshActiveIdentity()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: StoreCertificateImport.didImportNotification)) { _ in
+            // 安装器把证书交回来了（RootView 已经解析并落盘），这里只刷新界面
+            waitingInstaller = nil
+            imported = ImportedCertificateStore.load()
+            hostTeam = HostIdentity.teamID
+            error = nil
+            refreshActiveIdentity()
+            withAnimation { toast = "证书已导入" }
+        }
+        .task(id: waitingInstaller) {
+            // 用户可能在安装器里点了取消：20 秒后收回「等待中」提示，允许重试
+            guard waitingInstaller != nil else { return }
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if waitingInstaller != nil { waitingInstaller = nil }
         }
     }
 
@@ -80,7 +100,7 @@ struct ContainerCertificateView: View {
 
                 Text(activeMatched
                      ? "容器应用与宿主处于同一签名身份，内核不会再在 dlopen 阶段终止进程。"
-                     : "内核比的是签名里那张证书本身，团队 ID 相同也不算一致。没对齐时点「运行」会被系统直接终止——导入安装 SLtool 时用的那张 .p12 即可。")
+                     : "内核比的是签名里那张证书本身，团队 ID 相同也不算一致。没对齐时点「运行」会被系统直接终止——点下面的「从 \(installer?.name ?? "SideStore") 导入当前证书」，把安装 SLtool 时用的那张取过来即可。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -132,50 +152,69 @@ struct ContainerCertificateView: View {
                         infoRow("序列号", String(imported.serial.prefix(16)))
                         infoRow("有效期至", imported.expiryText)
                     }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            showPicker = true
-                        } label: {
-                            Text("更换证书")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(SLTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                .foregroundStyle(SLTheme.accent)
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            confirmRemove = true
-                        } label: {
-                            Text("移除")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                .foregroundStyle(SLTheme.danger)
-                        }
-                        .buttonStyle(.plain)
-                    }
                 } else {
-                    Text("还没有导入。点下面的按钮选择 .p12 文件。")
+                    Text("还没有导入。安装器里就有这张证书，直接取过来即可。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
+                // 首选路径：让安装器把当前证书交回来（和 LiveContainer 的
+                // 「Import Certificate from SideStore」完全同一套机制）
+                if let installer = installer {
                     Button {
-                        showPicker = true
+                        waitingInstaller = StoreCertificateImport.request(from: installer) ? installer : nil
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "square.and.arrow.down")
+                            Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("导入 .p12 证书")
+                            Text(imported == nil
+                                 ? "从 \(installer.name) 导入当前证书"
+                                 : "从 \(installer.name) 重新导入")
                                 .font(.system(size: 13, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
                         .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+
+                    if let waitingInstaller {
+                        Text("已切到 \(waitingInstaller.name)。在它的弹窗里点「导出」，证书会自动带回 SLtool。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(SLTheme.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("这台设备上没有检测到 SideStore / AltStore，只能手动选择 .p12 文件。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    showPicker = true
+                } label: {
+                    Text(imported == nil ? "改为选择 .p12 文件" : "选择 .p12 文件替换")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+
+                if let imported {
+                    Button {
+                        confirmRemove = true
+                    } label: {
+                        Text("移除证书")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .foregroundStyle(SLTheme.danger)
                     }
                     .buttonStyle(.plain)
                 }
@@ -195,9 +234,10 @@ struct ContainerCertificateView: View {
             VStack(alignment: .leading, spacing: 10) {
                 SLSectionTitle(text: "证书从哪来")
 
-                bullet("1", "用 SideStore / 安装器装 SLtool 时用的那张证书（SideStore 设置里可以导出 .p12）。")
-                bullet("2", "容器应用会和 SLtool 本体共用同一身份，这也是 LiveContainer 要求「导入证书」的原因。")
-                bullet("3", "只能用于本机：证书里的私钥不会上传到任何地方，只保存在应用的本地存储里。")
+                bullet("1", "装 SLtool 的那个安装器（SideStore / AltStore）里，一直存着当时签名用的证书。点「从 \(installer?.name ?? "SideStore") 导入当前证书」，它会弹一个导出确认，点「导出」就自动传回来 —— 不用找文件、不用输密码。")
+                bullet("2", "这和 LiveContainer 设置页里的「Import Certificate from SideStore」是同一套机制：它也是让自己的安装器把证书交回来，再用这张证书给容器应用重签。")
+                bullet("3", "内核只认「签宿主的那一张」：团队 ID 相同、换了一把 key 一样会被拒。导错证书时本页会直接标成「身份未对齐」。")
+                bullet("4", "证书和私钥只保存在本机，不会上传到任何地方。")
             }
         }
     }
@@ -297,7 +337,7 @@ struct ContainerCertificateView: View {
             }
         } else if let pendingMismatch {
             SLConfirmDialog(title: "这张证书不是签 SLtool 的那张",
-                            message: "它属于团队 \(pendingMismatch.teamID)，但没有出现在 SLtool 本体的签名里。\n\n内核只认「签宿主的那一张」，用它会继续在启动时被系统终止。只有从 SideStore 导出当前在用的证书再导入才有效。",
+                            message: "它属于团队 \(pendingMismatch.teamID)，但没有出现在 SLtool 本体的签名里。\n\n内核只认「签宿主的那一张」，用它会继续在启动时被系统终止。如果安装器里换过证书，先用安装器刷新一次 SLtool（重新签名），再回来导入。",
                             confirmTitle: "仍然使用",
                             confirmRole: .destructive) {
                 apply(pendingMismatch)
