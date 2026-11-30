@@ -35,6 +35,8 @@ final class AppModel: ObservableObject {
     @Published var appIDs: [AppID] = []
     @Published var appIDLimit: Int = 10
     @Published var certificateExpiry: Date?
+    /// 容器运行所需证书是否就绪。登录本身不建证书，需要在登录后补齐。
+    @Published var certificateReady = false
     @Published var loadingQuota = false
 
     private var cancellables = Set<AnyCancellable>()
@@ -178,6 +180,26 @@ final class AppModel: ObservableObject {
             store.write(restored.state, to: "account")
             LogStore.shared.info("已从授权文件恢复登录：\(restored.appleID)")
         }
+
+        // 证书可能已缓存但 JITLess 密码未同步（例如升级/重装后），冷启动时补齐一次
+        syncContainerCertificateIfAvailable()
+    }
+
+    /// 已有证书缓存时，把 p12 密码同步给容器运行时（JITLess 必需）。
+    /// 只读本地、不联网，供冷启动与登录后调用。
+    func syncContainerCertificateIfAvailable() {
+        guard let current = account,
+              let record = CertificateService.shared.stored(),
+              record.teamID == current.team.identifier,
+              !record.isExpired else {
+            certificateReady = false
+            return
+        }
+        certificateExpiry = record.expiry
+        try? SLContainerRuntime.setCertificatePassword(record.password)
+        certificateReady = true
+        // 清掉上次失败残留的 "JITLess mode is required" 错误
+        SLContainerRuntime.clearGuestLaunchState()
     }
 
     /// 像 SideStore 一样，把自己也显示在「我的应用」里
@@ -304,6 +326,31 @@ final class AppModel: ObservableObject {
         sessionCheck = .valid
         syncArchive()
         LogStore.shared.info("当前团队：\(team.name)")
+
+        // 登录只完成认证，不会自动建证书。容器运行依赖 JITLess 证书密码，
+        // 后台补齐一次，避免用户看到「容器要证书」却不知道还要手动刷新。
+        // 失败不影响登录结果，容器页会提示重试。
+        Task { [weak self] in
+            guard let self else { return }
+            await self.ensureCertificateForContainer()
+        }
+    }
+
+    /// 为容器补齐签名证书：已有缓存则复用，否则向 Apple 申请。
+    /// 与「安装/刷新」共用同一份缓存，不会重复占用证书名额。
+    func ensureCertificateForContainer() async {
+        guard let current = account else { return }
+        do {
+            let record = try await CertificateService.shared.ensure(team: current.team,
+                                                                    session: current.session)
+            certificateExpiry = record.expiry
+            try? SLContainerRuntime.setCertificatePassword(record.password)
+            SLContainerRuntime.clearGuestLaunchState()
+            certificateReady = true
+            LogStore.shared.info("容器证书已就绪，可直接运行 APP")
+        } catch {
+            LogStore.shared.warn("容器证书准备失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: - 账号授权文件
@@ -395,6 +442,8 @@ final class AppModel: ObservableObject {
 
     func signOut() {
         account = nil
+        certificateReady = false
+        certificateExpiry = nil
         store.remove("account")
         CertificateService.shared.clearCache()
         AnisetteService.shared.clearCache()

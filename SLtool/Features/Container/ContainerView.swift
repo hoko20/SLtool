@@ -2,17 +2,16 @@ import SwiftUI
 
 struct ContainerView: View {
     @ObservedObject private var manager = ContainerManager.shared
+    @ObservedObject private var model = AppModel.shared
 
     @State private var showPicker = false
     @State private var error: String?
     @State private var confirmDelete: ContainerApp?
     @State private var launching: String?
+    @State private var preparingCertificate = false
 
-    private var runtimeReady: Bool {
-        // 本地有证书即可运行：点「运行」时会把密码写进 standard defaults 供 JITLess 使用。
-        // 不检查密码是否已写过，否则首次有证书时按钮会一直灰着。
-        CertificateService.shared.stored() != nil
-    }
+    private var signedIn: Bool { model.signedIn }
+    private var runtimeReady: Bool { signedIn && model.certificateReady }
 
     var body: some View {
         NavigationStack {
@@ -45,11 +44,28 @@ struct ContainerView: View {
                             .foregroundStyle(.secondary)
                     }
                 } footer: {
-                    if runtimeReady {
-                        Text("点「运行」会以 SLtool 的证书在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
-                    } else {
-                        Text("还没有可用的签名证书，容器无法以 JITLess 模式运行。请先在「账号」里登录并刷新证书。")
+                    if !signedIn {
+                        Text("容器以 JITLess 模式运行，需要先登录 Apple ID。登录后会自动准备签名证书；已导入的应用会保留。")
                             .foregroundStyle(SLTheme.warning)
+                    } else if !runtimeReady {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("正在准备容器签名证书，或证书尚未创建。证书就绪后即可运行，无需重复导入应用。")
+                                .foregroundStyle(SLTheme.warning)
+                            Button {
+                                Task { await prepareCertificate() }
+                            } label: {
+                                if preparingCertificate {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("准备签名证书", systemImage: "key.fill")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(preparingCertificate)
+                        }
+                    } else {
+                        Text("点「运行」会以 SLtool 的证书在容器内启动应用，应用退出后自动回到这里。首次运行需要几秒准备时间。")
                     }
                 }
 
@@ -149,16 +165,29 @@ struct ContainerView: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
-            .tint(SLTheme.accent)
+            .tint(runtimeReady ? SLTheme.accent : .gray)
             .disabled(!runtimeReady || launching != nil)
             .onAppear {
                 // 从 guest 回到宿主时展示上一次的启动错误
                 if let message = manager.consumeLaunchError() {
                     error = message
                 }
+                // 证书可能在后台补齐，回到本页时同步一次密码，避免误判为未就绪
+                model.syncContainerCertificateIfAvailable()
             }
         }
         .padding(.vertical, 3)
+    }
+
+    private func prepareCertificate() async {
+        preparingCertificate = true
+        defer { preparingCertificate = false }
+        await model.ensureCertificateForContainer()
+        if model.certificateReady {
+            error = nil
+        } else {
+            error = "证书准备失败，请检查网络与 Apple ID 登录状态后重试。"
+        }
     }
 
     private func launch(_ app: ContainerApp) async {
