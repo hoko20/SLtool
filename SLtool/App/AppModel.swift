@@ -834,15 +834,19 @@ final class AppModel: ObservableObject {
 
     /// 单项大小（字节）
     func cacheSize(of item: CacheItem) -> Int64 {
+        func fileSize(_ url: URL) -> Int64 {
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return 0 }
+            return Int64(size)
+        }
         switch item {
         case .ipa: return AppPaths.sizeOfDirectory(AppPaths.ipaCache)
         case .staging: return AppPaths.sizeOfDirectory(AppPaths.staging)
         case .work: return AppPaths.sizeOfDirectory(AppPaths.work)
-        case .logs: return AppPaths.support.appendingPathComponent("log.json").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
-        case .anisette: return Store.shared.url(for: "anisette").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
-        case .anisetteServers: return Store.shared.url(for: "anisette.servers").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
-        case .certificate: return Store.shared.url(for: "certificate").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
-        case .pairing: return Store.shared.url(for: "pairing").resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) } ?? 0
+        case .logs: return fileSize(AppPaths.support.appendingPathComponent("log.json"))
+        case .anisette: return fileSize(Store.shared.url(for: "anisette"))
+        case .anisetteServers: return fileSize(Store.shared.url(for: "anisette.servers"))
+        case .certificate: return fileSize(Store.shared.url(for: "certificate"))
+        case .pairing: return fileSize(Store.shared.url(for: "pairing"))
         }
     }
 
