@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "运行器镜像（macos-15 容量大，macos-26 常排队）"
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
 
 concurrency:
   group: build-${{ github.ref }}
@@ -11,7 +19,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # macos-26（Tahoe）镜像的托管机容量很小，经常排队十几分钟甚至更久；
+    # macos-15 同样预装 Xcode 26.x + iOS 26.x SDK，对 deploymentTarget 26.0 的构建完全等价，
+    # 排队基本是秒级分配。需要 Tahoe 特性时手动跑 workflow 并选 macos-26 即可。
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     permissions:
       contents: write
@@ -22,12 +33,23 @@ jobs:
 
       - name: Select Xcode
         run: |
+          set -e
           ls -d /Applications/Xcode*.app || true
-          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          # 优先 26.x；万一镜像里只有更高/更低版本，就退到"最高的那个"，
+          # 避免因为写死 26* 匹配不到而直接失败。
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          fi
           echo "using $XCODE"
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
-          xcodebuild -showsdks | grep -i iphoneos
+          xcodebuild -showsdks | grep -i "iphoneos" || true
+          # 部署目标是 iOS 26，缺 SDK 就早失败，别等到 xcodebuild 里报一堆无关错误
+          xcodebuild -showsdks | grep -qi "iphoneos26" || {
+            echo "::error::当前 Xcode 没有 iOS 26 SDK，无法构建 deploymentTarget 26.0"
+            exit 1
+          }
 
       - name: Bump version
         run: |
