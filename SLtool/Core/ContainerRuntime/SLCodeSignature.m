@@ -362,7 +362,7 @@ typedef struct {
     return checkCodeSignature(execPath.fileSystemRepresentation);
 }
 
-+ (BOOL)normalizeSignatureBlobSizeOfExecutable:(NSString *)execPath {
++ (BOOL)fixSignatureBlobLength:(NSString *)execPath {
     NSData *data = [NSData dataWithContentsOfFile:execPath];
     if (data.length == 0) return NO;
 

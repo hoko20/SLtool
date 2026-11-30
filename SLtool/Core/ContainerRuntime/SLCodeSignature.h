@@ -46,7 +46,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// F_ADDFILESIGS_RETURN，两边不一致就返回 EPERM，dlerror 显示
 /// "code signature invalid (errno=1)"。
 /// 签名区在 codeLimit 之外，不受 CodeDirectory 页哈希覆盖，补头部长度不会破坏签名。
-+ (BOOL)normalizeSignatureBlobSizeOfExecutable:(NSString *)execPath;
++ (BOOL)fixSignatureBlobLength:(NSString *)execPath;
 
 /// 该可执行文件的 CMS 签名链里是否包含这张证书（按 DER 字节比对）。
 ///
