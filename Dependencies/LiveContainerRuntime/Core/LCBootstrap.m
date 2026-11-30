@@ -23,6 +23,8 @@
 // guest 崩在 dyld 里时进程直接被信号杀掉，宿主拿不到任何返回值，
 // 只能靠这些「最后走到哪一步」的记录来判断死因。用 extern 声明避免依赖头文件搜索路径。
 extern void slGuestJournalMarkStage(const char *stage);
+/// guest 真的活下来了，抹掉「正在接管」的意图记号（实现在 SLContainerRuntime.m）
+extern void slClearGuestIntentMarker(void);
 /// 这次该用哪条加载策略（0/1/2），由连续失败次数决定，见 SLGuestJournal.m
 extern int slGuestJournalLoadMode(void);
 
@@ -644,9 +646,13 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // fcntl(F_ADDFILESIGS_RETURN) 是内核登记 vnode 签名的唯一入口，我们把它改成直接返 0
     // 之后，这些代码页在进程里就是"从未验证过"的状态；等到 mmap/首次执行时内核走
     // cs_invalid_page() 直接 kill(SIGKILL) —— 用户态收不到任何信号，正是 dlopen/m1 的现场。
-    // 身份一致：先 m0（纯 dyld），失败换 m1（LC 的 JITLess 原样），到此为止 ——
-    // 第三条 m2 是"绕过内核"，身份一致时用它只会换来一次无信号的 SIGKILL。
-    // 身份不一致：先 m2 碰运气（完整绕过是唯一有机会的组合），失败再回到 m0/m1 收集真实错误。
+    // 身份一致：先走 **m1 —— LiveContainer 在 iOS 26 上的原样路径**（断点钩子接管
+    //   dyld 的 mmap，签名结论照收内核的）。这才是原版真正在 26 上跑通的组合：
+    //   26 的沙盒即便文件在 Documents 里，也可能拦掉 __TEXT 的 PROT_EXEC mmap，
+    //   没有断点钩子就是一次 dlopen 失败（m0）；有钩子才有机会映射成功。
+    //   失败一次再退到 m0 收真实错误，然后停在 m0，不再反复试。
+    // 身份不一致：m2（完整绕过）碰运气 → m0 / m1 收错误。
+    static const int slMatchedOrder[2]    = {1, 0};
     static const int slMismatchOrder[3]   = {2, 0, 1};
     // iOS 26+ 不允许再「绕过内核登记」：LiveContainer 原版在 26 上直接不装这套 bypass，
     // 装了只会把一次「能读到的 dlopen 错误」变成一次「无信号 SIGKILL」。
@@ -655,7 +661,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     int slLoadMode;
     if (slIdentityMatched) {
-        slLoadMode = slLoadModeIndex <= 0 ? 0 : (slLoadModeIndex == 1 ? 1 : 0);
+        slLoadMode = slMatchedOrder[slLoadModeIndex % 2];
     } else {
         slLoadMode = slMismatchOrder[slLoadModeIndex % 3];
     }
@@ -836,6 +842,9 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         slGuestJournalMarkStage("alive");
+        // 跑到这里说明内核真的允许执行 guest 的代码页了，这次接管算成功。
+        // 抹掉意图，否则下次冷启动会把这份残留当成"上次死在接管中"。
+        slClearGuestIntentMarker();
     });
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
     int ret;

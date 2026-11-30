@@ -30,6 +30,8 @@ struct ContainerView: View {
     @State private var settingsApp: ContainerApp?
     @State private var dataBrowserApp: ContainerApp?
     @State private var homeScreenApp: ContainerApp?
+    /// 底部说明卡是否展开（默认收起成一行，只显示数量与占用）
+    @AppStorage("container.footerExpanded") private var footerExpanded = false
 
     struct DuplicateImport: Identifiable {
         let id = UUID()
@@ -372,24 +374,65 @@ struct ContainerView: View {
         .buttonStyle(.plain)
     }
 
+    /// 底部这张卡默认收起成一行。「已导入几个 / 占多大」是有用的，但签名与续签说明
+    /// 只在需要的时候才展开看 —— 之前它常驻在列表下面，把 APP 页挤得很长。
+    ///
+    /// 例外：出现必须处理的告警（身份不一致、没登录、证书没就绪）时强制展开，
+    /// 这种信息不能被折叠藏起来，否则用户只会看到按钮灰着却找不到原因。
+    private var footerNeedsAttention: Bool {
+        if !model.signedIn || !runtimeReady { return true }
+        if let diagnosis = identityDiagnosis, !diagnosis.matched { return true }
+        return false
+    }
+
+    private var footerIsExpanded: Bool {
+        footerNeedsAttention || footerExpanded
+    }
+
     private var footerCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("已导入 \(manager.apps.count) 个")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
-                Spacer()
-                Text(manager.totalSizeText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .contentTransition(.numericText())
+        VStack(alignment: .leading, spacing: footerIsExpanded ? 10 : 0) {
+            Button {
+                guard !footerNeedsAttention else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    footerExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("已导入 \(manager.apps.count) 个")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+
+                    Spacer(minLength: 8)
+
+                    Text(manager.totalSizeText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .contentTransition(.numericText())
+
+                    if footerNeedsAttention {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(SLTheme.warning)
+                    } else {
+                        Image(systemName: footerIsExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            footer
+            .buttonStyle(.plain)
+            .allowsHitTesting(!footerNeedsAttention)
+
+            if footerIsExpanded {
+                footer
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .animation(.easeInOut(duration: 0.22), value: footerIsExpanded)
     }
 
     @ViewBuilder

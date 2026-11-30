@@ -573,6 +573,13 @@ void *exception_handler(void *unused) {
 
 void *jitless_hook_dlopen(const char *path, int mode) {
     searchDyldFunctions();
+    // 字节特征扫描在很多系统版本上会失手（dyld 一改就找不到 mmap）。
+    // 找不到时__bvr[0] 会是 0，断点挂在地址 0 上：钩子永远不触发，
+    // 顺便还可能引来莫名其妙的 EXC_BREAKPOINT。宁可直说，也不要装一个假钩子。
+    if (!sl_orig_dyld_mmap) {
+        NSLog(@"[DyldLVBypass] 找不到 dyld 的 mmap（特征扫描失败），本次不做 JITLess 映射改道");
+        return orig_dlopen(path, mode);
+    }
     if (!excPort) {
         ensureBreakpointExceptionHandler();
     }

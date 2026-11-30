@@ -110,21 +110,50 @@ static void SLRestoreHostEnvironment(void) {
 
 #pragma mark - 启动意图（跨 SIGKILL 持久化）
 
+/// 意图文件里的阶段。只有宿主「已经请求系统重启自己」时才写 restart-requested；
+/// 下一个进程如果看到它，就说明这次打开等价于那次重启 —— 不管是被 SpringBoard
+/// 拉起来的，还是用户自己点了桌面图标。
+static NSString *const SLIntentPhaseRequested = @"restart-requested";
+/// 进程已经开始接管 guest（constructor 里把意图改成这个阶段）。
+/// 如果下一个进程仍然看到它，说明上一个进程在「接管中」被系统直接掐死了。
+static NSString *const SLIntentPhaseEntering  = @"entering";
+
+/// 意图有效期。宿主请求重启后如果系统没把进程拉起来，用户手动点图标重开，
+/// 这次打开就顶替那次重启。给足 5 分钟，超时才算残留。
+static const NSTimeInterval SLIntentLifetime = 300;
+
+/// 写文件并硬落盘。`writeToFile:atomically:YES` 只是 rename，页缓存仍然可能
+/// 在 SIGKILL 之前丢掉；意图一旦丢了，下一个进程就不知道该进 guest，
+/// 用户看到的就是「点运行 → App 直接退出 → 再打开什么都不发生」。
+static void SLWriteDataDurable(NSString *path, NSData *data) {
+    if (data.length == 0) return;
+    if (![data writeToFile:path atomically:YES]) return;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd >= 0) {
+        fsync(fd);
+        close(fd);
+    }
+}
+
 /// defaults 在 SIGKILL 前不一定落盘（这也是证书密码要额外写文件的原因），
 /// 所以"这次是用户主动点的运行"除了 defaults 之外再落一份文件。
-static void SLWriteGuestIntent(NSString *bundleID, NSString *uuid) {
+static void SLWriteGuestIntent(NSString *bundleID, NSString *uuid, NSString *phase) {
     NSDictionary *intent = @{ @"bundleID": bundleID ?: @"",
                               @"uuid": uuid ?: @"",
+                              @"phase": phase ?: SLIntentPhaseRequested,
                               @"at": @([[NSDate date] timeIntervalSince1970]) };
-    [intent writeToFile:SLGuestIntentPath() atomically:YES];
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:intent
+                                                             format:NSPropertyListXMLFormat_v1_0
+                                                            options:0
+                                                              error:nil];
+    SLWriteDataDurable(SLGuestIntentPath(), data);
 }
 
 static NSDictionary *_Nullable SLReadGuestIntent(void) {
     NSDictionary *intent = [NSDictionary dictionaryWithContentsOfFile:SLGuestIntentPath()];
     if (!intent) return nil;
     NSTimeInterval at = [intent[@"at"] doubleValue];
-    // 超过 90 秒的意图视为残留：系统兜底重拉进程时不该被它带进 guest
-    if (fabs([[NSDate date] timeIntervalSince1970] - at) > 90) return nil;
+    if (fabs([[NSDate date] timeIntervalSince1970] - at) > SLIntentLifetime) return nil;
     return intent;
 }
 
@@ -132,13 +161,40 @@ static void SLClearGuestIntent(void) {
     [[NSFileManager defaultManager] removeItemAtPath:SLGuestIntentPath() error:nil];
 }
 
+/// LCBootstrap.m 在 guest 真的活过 2 秒（alive 心跳）时调用，抹掉意图。
+/// 意图留在盘上就等于「这次接管没有成功」，下次启动会被当成一次失败来报。
+void slClearGuestIntentMarker(void) {
+    SLClearGuestIntent();
+}
+
 #pragma mark - 重启进入 guest
 
 typedef void (^SLOpenAppCompletion)(BOOL success, NSError *error);
 
-/// 调 SpringBoard 打开指定 bundle id。
-/// 返回 NO 表示私有接口不可用（此时调用方要回退），YES 只代表请求已发出。
-static BOOL SLOpenApplication(NSString *bundleID, SLOpenAppCompletion completion) {
+/// 自杀只做一次。多个路径（completion / 超时兜底）都会走到这里。
+static void SLKillSelfOnce(void) {
+    static volatile int killed = 0;
+    if (__sync_lock_test_and_set(&killed, 1)) return;
+    // 意图和 defaults 必须已经落盘，否则新进程不知道要进 guest
+    [NSUserDefaults.standardUserDefaults synchronize];
+    kill(getpid(), SIGKILL);
+}
+
+/// 请求系统重新打开 SLtool 本体（= 拉起一个干净的进程，再在 constructor 里接管）。
+///
+/// 这一步是整个容器能不能跑起来的分水岭，之前的实现有两个致命偏差：
+///
+///   1. **传了 nil configuration**。LiveContainer 传的是 `_LSOpenConfiguration` 实例。
+///      传 nil 时 SpringBoard 很容易把这次 open 解释成「激活已在运行的这个实例」，
+///      请求当场退休；等我们随后自己 kill 掉进程，已经没有任何排队中的请求会来拉起它。
+///      用户看到的就是「点运行 → App 直接退出 → 桌面上什么也没发生」。
+///   2. **延迟 120ms 才自杀**。这 120ms 恰好让上面那次「激活」走完、请求退休。
+///      LiveContainer 是在 completionHandler 里同步 raise(SIGKILL)，请求还在飞的时候
+///      进程就没了，SpringBoard 只能新建一个实例来处理它 —— 这才是「自动重开」的来源。
+///
+/// 所以这里照抄 LiveContainer：`_LSOpenConfiguration` + 连发两次 + completion 里立刻自杀。
+/// 连发两次也是有意的：第一次基本都会被当「激活现有实例」消费掉，第二次才是活下来的那条。
+static BOOL SLRequestSelfRelaunch(NSString *bundleID, SLOpenAppCompletion completion) {
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (!workspaceClass || bundleID.length == 0) return NO;
 
@@ -148,17 +204,30 @@ static BOOL SLOpenApplication(NSString *bundleID, SLOpenAppCompletion completion
     id workspace = ((id (*)(id, SEL))workspaceIMP)((id)workspaceClass, workspaceSelector);
     if (!workspace) return NO;
 
+    id configuration = nil;
+    Class configClass = NSClassFromString(@"_LSOpenConfiguration");
+    if (configClass) {
+        @try {
+            configuration = [[configClass alloc] init];
+        } @catch (__unused NSException *ignored) {
+            configuration = nil;
+        }
+    }
+
     SEL selector = NSSelectorFromString(@"openApplicationWithBundleIdentifier:configuration:completionHandler:");
     if ([workspace respondsToSelector:selector]) {
         IMP imp = [workspace methodForSelector:selector];
         if (imp) {
-            ((void (*)(id, SEL, NSString *, id, SLOpenAppCompletion))imp)(workspace, selector,
-                                                                        bundleID, nil, completion);
+            for (int i = 0; i < 2; i++) {
+                ((void (*)(id, SEL, NSString *, id, SLOpenAppCompletion))imp)(workspace, selector,
+                                                                            bundleID, configuration,
+                                                                            completion);
+            }
             return YES;
         }
     }
 
-    // 老系统只有同步版本：返回 YES 就等价于 success
+    // 老系统只有同步版本：返回 YES 就等价于请求已受理
     SEL legacy = NSSelectorFromString(@"openApplicationWithBundleID:");
     if ([workspace respondsToSelector:legacy]) {
         IMP imp = [workspace methodForSelector:legacy];
@@ -174,8 +243,9 @@ static BOOL SLOpenApplication(NSString *bundleID, SLOpenAppCompletion completion
 static void SLReportRestartFailure(NSError *error) {
     NSString *reason = error.localizedDescription.length > 0 ? error.localizedDescription : @"系统未接受打开请求";
     NSString *message = [NSString stringWithFormat:
-                         @"无法重启进入容器：系统拒绝打开 SLtool 本体（%@）。"
-                         @"\n请回到桌面手动重新打开 SLtool，再点一次「运行」。", reason];
+                         @"容器应用已就绪，但系统没有接受「重启 SLtool」的请求（%@）。"
+                         @"\n\n启动意图已经保存：现在从桌面重新打开 SLtool，会直接进入这个容器应用，"
+                         @"不会丢数据；回到这里才算放弃。", reason];
     NSLog(@"[SL] 重启进入 guest 失败：%@", reason);
 
     // mainBundle / defaults 域都只能在主线程上改，回调线程不确定，统一丢回主线程
@@ -190,7 +260,9 @@ static void SLReportRestartFailure(NSError *error) {
             [lcUserDefaults setObject:message forKey:@"error"];
             [lcUserDefaults synchronize];
         }
-        SLClearGuestIntent();
+        // 注意：这里**故意不清意图文件**。
+        // 重启请求失败时，用户手动点桌面图标重开 SLtool 就是那次重启 ——
+        // 意图还在，下一个进程的 constructor 会直接接管进 guest。
         SLRestoreHostEnvironment();
         [[NSNotificationCenter defaultCenter] postNotificationName:SLGuestRestartDidFailNotification
                                                             object:nil];
@@ -242,10 +314,53 @@ static void SLGuestStartupHook(void) {
     // 它会顺手装上信号/异常处理器，让"闪退"变成下次能看到的死因报告。
     slGuestJournalBegin(slHostHome.length > 0 ? slHostHome : NSHomeDirectory());
 
+    // 上一次「已经在接管 guest、却没活下来」：意图文件还停在 entering。
+    // 这是整条链上唯一一个 journal 看不到的死角（进程在 constructor 里、还没写任何阶段
+    // 就被内核掐掉），以前它表现为「点了运行，App 退出，再打开什么都没有，也没有错误卡片」。
+    {
+        NSDictionary *pending = SLReadGuestIntent();
+        if ([pending[@"phase"] isEqualToString:SLIntentPhaseEntering] &&
+            [bootDefaults stringForKey:@"selected"].length == 0) {
+            // journal 有结论就让 journal 说，别用这条盖掉更精确的死因
+            if (!slGuestJournalPreviousRunFailed()) {
+                NSString *message = @"上次接管容器应用时，进程被系统直接终止，没有留下任何日志。"
+                                     "\n\n这种「连一行日志都没有」的终止只有两种来源："
+                                     "\n· guest 主程序与宿主不是同一张证书签名（内核 cs_invalid_page 直接 SIGKILL）；"
+                                     "\n· 容器目录里的可执行文件不满足沙盒的 mmap 条件。"
+                                     "\n\n可以先再点一次「运行」；仍然失败就用错误详情里的诊断文件反馈。";
+                [bootDefaults setObject:message forKey:@"error"];
+                [bootDefaults setBool:YES forKey:SLGuestLaunchFailedKey];
+                [bootDefaults synchronize];
+                NSLog(@"[SL] 上次 entering 阶段被终止，已生成失败提示");
+            }
+            SLClearGuestIntent();
+        }
+    }
+
     NSString *selected = [bootDefaults stringForKey:@"selected"];
     if (selected.length == 0) {
-        SLClearGuestIntent();
-        return;
+        // 宿主点过「运行」、已经把启动意图写进文件并请求系统重启自己，
+        // 但进程被拉起来时 defaults 里的 selected 没了（这种情况很常见：
+        //   · 我们请求的重启没生效，用户自己点了桌面图标；
+        //   · SpringBoard 拉起的是「恢复上次状态」的实例，defaults 还没落盘）。
+        // 只要意图还在有效期内，这次打开就顶替那次重启 —— 直接进 guest。
+        // 没有这一段，用户看到的就是「点运行 App 直接退出，再打开什么都不发生」，
+        // 而且日记里只有一行 BEGIN，连错误卡片都不会弹。
+        NSDictionary *intent = SLReadGuestIntent();
+        NSString *intentBundle = intent[@"bundleID"];
+        if ([intent[@"phase"] isEqualToString:SLIntentPhaseRequested] && intentBundle.length > 0) {
+            selected = intentBundle;
+            [bootDefaults setObject:intentBundle forKey:@"selected"];
+            if ([intent[@"uuid"] length] > 0) {
+                [bootDefaults setObject:intent[@"uuid"] forKey:@"selectedContainer"];
+            }
+            [bootDefaults setBool:YES forKey:@"slGuestIntent"];
+            [bootDefaults synchronize];
+            NSLog(@"[SL] 接手上次未完成的启动意图：%@", intentBundle);
+        } else {
+            SLClearGuestIntent();
+            return;
+        }
     }
 
     // userIntent 标记只有「用户在 APP 页点了运行」那一刻才写。
@@ -270,8 +385,11 @@ static void SLGuestStartupHook(void) {
         return;
     }
 
-    // 意图只用一次：进 guest 之后无论成败都不该再用它自动重进
-    SLClearGuestIntent();
+    // 意图只用一次：进 guest 之后无论成败都不该再用它自动重进。
+    // 但不能删 —— 改成 entering 留个"我正在接管"的记号：
+    // 万一进程在这里被内核掐死，下次启动才认得出「上次其实尝试过、而且死在接管中」。
+    // guest 跑起来 2 秒后（alive 心跳）LCBootstrap 会把它删掉。
+    SLWriteGuestIntent(selected, [bootDefaults stringForKey:@"selectedContainer"], SLIntentPhaseEntering);
 
     // invokeAppMain 会把 HOME / TMPDIR / CFFIXED_USER_HOME 全部改成 guest 的数据容器，
     // 并把 NSBundle.mainBundle 换成 guest 的。guest 正常跑起来这些改动不用管（进程就是它），
@@ -289,6 +407,8 @@ static void SLGuestStartupHook(void) {
     int result = LiveContainerMain(argc, argv);
     // 能走到这里说明 LiveContainerMain 返回了（guest 没接管进程）：软失败，不算崩溃循环
     slGuestJournalFinish(result);
+    // 软失败有确切错误文本，别让 entering 记号在下一次启动时被误读成"死在接管中"
+    SLClearGuestIntent();
 
     if (savedHome)      setenv("HOME", savedHome, 1);
     if (savedTmp)       setenv("TMPDIR", savedTmp, 1);
@@ -334,6 +454,10 @@ static void SLGuestStartupHook(void) {
 
     free((void *)savedHome); free((void *)savedTmp); free((void *)savedCFFixed);
     free((void *)savedLCHome); free((void *)savedLPTmp);
+
+    // 失败后不在这个进程里另起重启：此时 mainBundle / HOME / defaults 域都已恢复成宿主，
+    // LiveContainer 原版也是「写错误 → return → 宿主界面接着跑」。万一这堆 guest hook
+    // 让宿主界面再崩一次，错误也已经落在 defaults 里了 —— 下次打开照样能看到那张卡片。
 }
 
 @implementation SLContainerRuntime
@@ -560,9 +684,15 @@ static void SLGuestStartupHook(void) {
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"slGuestIntent"];
     [NSUserDefaults.standardUserDefaults setObject:bundleID forKey:@"selected"];
     [NSUserDefaults.standardUserDefaults setObject:uuid forKey:@"selectedContainer"];
-    // 紧接着就会 SIGKILL 重启，异步落盘可能丢；显式 synchronize + 落一份文件
+    // 紧接着就会 SIGKILL，异步落盘可能丢；显式 synchronize + 落一份带 phase 的意图文件。
+    // 意图文件是「重启没生效」时的唯一救命稻草：用户手动点图标重开，
+    // 新进程靠它照样能进 guest。
     [NSUserDefaults.standardUserDefaults synchronize];
-    SLWriteGuestIntent(bundleID, uuid);
+    SLWriteGuestIntent(bundleID, uuid, SLIntentPhaseRequested);
+    // 顺手清掉上一次留下的失败标记：这次是一次全新的尝试，
+    // 不清的话新进程一上来就弹上一次的错误卡片。
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SLGuestLaunchFailedKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
 
     // 让 LiveContainerMain 里的 lcMainBundle 拿到宿主 bundle。
     // 注意用抓好的宿主身份，不要用 NSBundle.mainBundle —— 那个可能已经被上一次失败的
@@ -577,43 +707,32 @@ static void SLGuestStartupHook(void) {
     // 重启进入 guest。
     //
     // 这里刻意不用 LCSharedUtils 的 launchToGuestAppWithClassicMode：
-    // 它在 completionHandler 里无条件 raise(SIGKILL)，哪怕 SpringBoard 返回失败也照杀，
-    // 用户看到的就是"点运行直接闪退"；而且它读的是 NSUserDefaults.lcMainBundle，
-    // 一旦 mainBundle 被污染成 guest，就会去打开桌面上同 bundle id 的那个 App。
-    //
-    // 改成：只有系统真的接受了打开请求才自杀；失败就把原因写回界面，进程留在宿主态。
-    __block BOOL settled = NO;
+    // 它读的是 NSUserDefaults.lcMainBundle，一旦 mainBundle 被污染成 guest，
+    // 就会去打开桌面上同 bundle id 的那个 App。请求方式本身则照抄它 ——
+    // 见 SLRequestSelfRelaunch 里的说明（_LSOpenConfiguration + 连发两次 + 立刻自杀）。
     SLOpenAppCompletion handler = ^(BOOL success, NSError *err) {
-        if (settled) return;
-        settled = YES;
-        if (success) {
-            // 给 SpringBoard 一点时间把 open 请求入队，再自杀。
-            // 请求已在队列里，进程消失后系统会按它把 app 重新拉起来 —— 那时 constructor
-            // 看到 selected 就会接管进 guest。
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)),
-                           dispatch_get_main_queue(), ^{
-                kill(getpid(), SIGKILL);
-            });
-        } else {
-            SLReportRestartFailure(err);
+        if (!success) {
+            NSLog(@"[SL] 系统未接受重启请求：%@", err);
         }
+        // 与 LiveContainer 一致：请求一发出就自杀，**不能等**。
+        // 关键在时序 —— 只要多等一会儿（之前是 120ms），SpringBoard 就把这次 open
+        // 当成「激活已在运行的实例」处理完并退休；进程随后再死，就没有任何排队中的
+        // 请求会来拉起它，用户看到的就是「点运行 → App 直接退出 → 什么也没发生」。
+        SLKillSelfOnce();
     };
 
-    BOOL requestSent = SLOpenApplication(hostBundleID, handler);
-    if (!requestSent) {
+    if (!SLRequestSelfRelaunch(hostBundleID, handler)) {
         SLReportRestartFailure(nil);
         if (error) *error = SLError(10, @"系统不允许重启进程进入容器，请手动重开 SLtool 后重试");
         return NO;
     }
 
-    // 有些系统版本上 completionHandler 会一直不回来：不能就这么把进程晾在宿主态，
-    // 3 秒还没有结果就当作失败，把原因告诉用户。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (!settled) {
-            settled = YES;
-            SLReportRestartFailure(nil);
-        }
+    // 极少数系统上 completionHandler 一直不回来。这时也必须自杀：
+    // 请求大概率已经在 SpringBoard 队列里，活着等反而一定进不去。
+    // 万一重启确实没生效，意图文件还在，用户点一下图标就进来了。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        SLKillSelfOnce();
     });
     return YES;
 }
