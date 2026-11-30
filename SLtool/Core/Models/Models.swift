@@ -138,19 +138,9 @@ struct Settings: Codable {
         enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false
         ddiMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .ddiMirrorPrefix) ?? ""
         selfUpdateURL = try c.decodeIfPresent(String.self, forKey: .selfUpdateURL) ?? ""
-        // 兼容旧键：此前叫 bundleIDPrefix（前缀式），现改为 selfBundleIDTeam（团队后缀）
-        if let team = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) {
-            selfBundleIDTeam = team
-        } else {
-            // CodingKeys 自动合成不含旧键，用 AnyCodingKey 桥接读取旧存档
-            struct LegacyKey: CodingKey {
-                var stringValue: String
-                var intValue: Int? { nil }
-                init(stringValue: String) { self.stringValue = stringValue }
-                init?(intValue: Int) { return nil }
-            }
-            selfBundleIDTeam = (try? c.decodeIfPresent(String.self, forKey: LegacyKey(stringValue: "bundleIDPrefix"))) ?? ""
-        }
+        // 旧字段 bundleIDPrefix 是「前缀式」语义，与新字段不同，不做迁移；
+        // 老用户升级后这里为空，会自动使用当前团队 ID（推荐行为）。
+        selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
