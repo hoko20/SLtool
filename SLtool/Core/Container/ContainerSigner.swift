@@ -73,7 +73,7 @@ enum ContainerSigner {
         }
 
         // 宿主有 CMS 链时，以「谁的证书出现在宿主签名里」为唯一依据
-        if HostIdentity.hasCertificateChain, let hostPath = Bundle.main.executablePath {
+        if HostIdentity.hasCertificateChain, let hostPath = HostIdentity.executablePath {
             for candidate in candidates
             where SLCodeSignature.executable(hostPath, embedsCertificate: candidate.certificateDER) {
                 LogStore.shared.info("容器签名身份：\(candidate.source)（与宿主一致） team=\(candidate.teamID)")
@@ -83,6 +83,16 @@ enum ContainerSigner {
         }
 
         return candidates[0]
+    }
+
+    /// 给界面用的身份判定：当前选中的证书是不是签宿主本体的那一张。
+    /// - Returns: `nil` 表示宿主侧没有 CMS 证书链（被工具重签成 ad-hoc），无从比对。
+    static func hostIdentityMatch(account: AccountState?) -> (matched: Bool, source: String)? {
+        guard HostIdentity.hasCertificateChain,
+              let hostPath = HostIdentity.executablePath,
+              let identity = try? signingIdentity(account: account) else { return nil }
+        let matched = SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
+        return (matched, identity.source)
     }
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
@@ -247,10 +257,14 @@ enum ContainerSigner {
     /// 宿主自己的描述文件：优先读包内 embedded.mobileprovision，
     /// 读不到时退回安装记录里保存的 profile 数据（两者都是当前生效的那份）。
     private static func hostProfile(fallback: Data?) -> ProvisioningProfile? {
-        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-           let data = try? Data(contentsOf: url),
-           let profile = try? ProvisioningProfile(data: data) {
-            return profile
+        // 宿主描述文件必须按宿主 .app 路径读：guest 化之后 Bundle.main 指向容器里的 App，
+        // 在它的目录里找 embedded.mobileprovision 只会读到 guest 的那份（或读不到）。
+        if let dir = HostIdentity.bundlePath {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("embedded.mobileprovision")
+            if let data = try? Data(contentsOf: url),
+               let profile = try? ProvisioningProfile(data: data) {
+                return profile
+            }
         }
         if let fallback, let profile = try? ProvisioningProfile(data: fallback) {
             return profile

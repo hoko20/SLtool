@@ -9,6 +9,9 @@ void swizzle(Class class, SEL originalAction, SEL swizzledAction);
 bool performHookDyldApi(const char* functionName, uint32_t adrpOffset, void** origFunction, void* hookFunction);
 
 void NUDGuestHooksInit(void);
+/// 反向操作：guest 启动失败、进程回到宿主 UI 时把 preferences 域换回宿主自己。
+/// 不做这一步，宿主之后读写的"标准 defaults"全都落在 guest 容器里（表现为容器列表变空）。
+void NUDGuestHooksRestore(NSString *hostAppId);
 void SecItemGuestHooksInit(void);
 void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVersion);
 void NSFMGuestHooksInit(void);

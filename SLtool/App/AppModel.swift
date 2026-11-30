@@ -260,7 +260,9 @@ final class AppModel: ObservableObject {
     // MARK: - 自身信息
 
     private static func embeddedProfileData() -> Data? {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else { return nil }
+        // 用宿主 .app 路径读，避免 guest 化之后 Bundle.main 指向容器里的 App
+        guard let dir = HostIdentity.bundlePath else { return nil }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("embedded.mobileprovision")
         return try? Data(contentsOf: url)
     }
 

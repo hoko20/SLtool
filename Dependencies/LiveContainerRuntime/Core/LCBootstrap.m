@@ -768,6 +768,13 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Go!
     slGuestJournalMarkStage("entered-main");
+    // 心跳：2 秒后进程还活着说明 guest 真的被内核允许执行了。
+    // 下一次启动只有看到这条才认为"上次是正常运行过"，否则判定为"进了 main 就死"。
+    // 用后台队列而不是主队列：某些 app 的 main 会长时间占住主线程。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        slGuestJournalMarkStage("alive");
+    });
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
     int ret;
     if(!is32bit) {
@@ -883,9 +890,14 @@ int LiveContainerMain(int argc, char *argv[]) {
         selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
     }
     NSString* runningLC = [LCSharedUtils getContainerUsingLCSchemeWithFolderName:selectedContainer];
+    // SLtool 是单实例容器：同一份容器数据不可能被"另一个 LiveContainer 实例"占用。
+    // 原版这段的用途是多开时把运行请求转给持有该容器的那个实例（openURL 到自己的 scheme）。
+    // 在 SLtool 里它只会让进程再走一遍 openURL → 重启发，用户看到的就是
+    // "再点一次运行就闪退 / 打开了桌面上同 bundle id 的那个 App"。
+    static const BOOL slAllowInstanceHop = NO;
     // if another instance is running, we just switch to that one, these should be called after uiapplication initialized
     // however if the running lc is liveprocess and current lc is livecontainer1 we just continue
-    if(selectedApp && runningLC) {
+    if(selectedApp && runningLC && slAllowInstanceHop) {
         [lcUserDefaults removeObjectForKey:@"selected"];
         [lcUserDefaults removeObjectForKey:@"selectedContainer"];
         

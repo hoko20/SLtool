@@ -13,6 +13,7 @@ struct ContainerView: View {
     @State private var showDeleteConfirm = false
     @State private var toast: String?
     @State private var showErrorDetail = false
+    @State private var showCertificate = false
 
     /// 导入的证书就是宿主本体的签名身份，有它就不必再登录 Apple ID
     /// 只要有一张可用的签名证书就能跑，不一定非要登录
@@ -141,6 +142,16 @@ struct ContainerView: View {
             .sheet(isPresented: $showErrorDetail) {
                 errorDetailSheet
             }
+            .sheet(isPresented: $showCertificate) {
+                NavigationStack {
+                    ContainerCertificateView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") { showCertificate = false }
+                            }
+                        }
+                }
+            }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
                 // guest 失败重拉后 RootView 会把本页切到前台，必须保证错误一定被消费展示。
@@ -148,6 +159,14 @@ struct ContainerView: View {
                     error = message
                 }
                 model.syncContainerCertificateIfAvailable()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name(SLGuestRestartDidFailNotification))) { _ in
+                // 「重启进入容器」是异步的：系统拒绝打开 SLtool 时不会杀进程，
+                // 而是回到这里。必须把错误补上，否则用户只会看到按钮转一圈又恢复。
+                launching = nil
+                if let message = manager.consumeLaunchError() {
+                    withAnimation { error = message }
+                }
             }
             .overlay {
                 if showDeleteConfirm, let app = confirmDelete {
@@ -170,7 +189,26 @@ struct ContainerView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let certificate = availableCertificate {
+        if let diagnosis = ContainerSigner.hostIdentityMatch(account: model.account), !diagnosis.matched {
+            // 这一条是「点运行就闪退 / 跳回 APP 页」最根本的原因：
+            // guest 不是用签宿主本体的那张证书签的，内核会在它真正跑起来时把它掐掉。
+            // 与其让用户一遍遍点运行，不如把原因和出口直接摆在列表下面。
+            VStack(alignment: .leading, spacing: 8) {
+                Label("签名身份与宿主不一致", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SLTheme.warning)
+                Text("当前用的是\(diagnosis.source)。容器应用会被系统当成外来程序，进入 main 之后立刻被终止。请导入安装 SLtool 时用的那个 .p12。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Button {
+                    showCertificate = true
+                } label: {
+                    Label("导入容器签名证书", systemImage: "key.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        } else if let certificate = availableCertificate {
             Text("容器应用使用 \(certificate) 签名。改动签名身份后下次运行会自动重签。")
         } else if !signedIn {
             Text("容器以 JITLess 模式运行，需要先登录 Apple ID。登录后会自动准备签名证书；已导入的应用会保留。")
@@ -392,6 +430,9 @@ struct ContainerView: View {
             // 首次运行需要 dylibify + 用证书重签，可能要几秒
             try await manager.launch(app)
             error = nil
+            // 正常路径下进程紧接着会被重启进 guest，这句只是过渡提示。
+            // 系统拒绝重启时会通过通知把真实错误补上来。
+            toast = "正在进入 \(app.name)…"
         } catch {
             withAnimation { self.error = error.localizedDescription }
         }

@@ -2,6 +2,17 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 宿主（SLtool 本体）的主程序路径与 .app 路径，在进程启动的第一时间抓取。
+///
+/// 不能用 `Bundle.main` 代替：进过一次 guest 之后，NSBundle.mainBundle 已经被换成
+/// 容器里的那个 App，再拿它去判断"宿主签名是什么"就会得出完全相反的结论。
++ (nullable NSString *)hostExecutablePath;
++ (nullable NSString *)hostBundlePath;
+
+/// 重启进入 guest 失败（系统拒绝打开 SLtool 本体）时发出。
+/// 这类失败是异步回来的，发起启动的界面已经收起 loading，需要靠通知把错误补上。
+extern NSString *const SLGuestRestartDidFailNotification;
+
 /// 容器运行时的对外入口。
 /// 底层使用 LiveContainer 的 LCBootstrap（Dependencies/LiveContainerRuntime），
 /// guest 应用与本机数据都放在 App Group 容器里。

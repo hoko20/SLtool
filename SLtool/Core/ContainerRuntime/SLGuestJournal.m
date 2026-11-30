@@ -163,18 +163,30 @@ static NSString *slBuildFailureReport(NSString *journal,
                                       NSString *lastStage,
                                       BOOL crashed,
                                       NSInteger sig,
-                                      BOOL ended) {
+                                      BOOL ended,
+                                      BOOL reachedMain) {
     NSMutableString *report = [NSMutableString string];
 
     if (crashed) {
         [report appendFormat:@"容器应用在「%@」阶段崩溃：%@。", lastStage, slDescribeSignal(sig)];
         if ([lastStage isEqualToString:@"entered-main"]) {
+            [report appendString:@"\n说明 dyld 已经把主程序交出去了（签名校验这一关过了），"
+                                  "是进入应用自己的 main 之后立刻崩的。"];
+        }
+        if ([lastStage isEqualToString:@"entered-main"]) {
             [report appendString:@"\n说明签名与加载这一关已经过了，是应用自己的启动流程崩了"
                                   "（多见于该应用依赖 JIT、越狱环境或私有接口）。"];
         }
     } else if (!ended) {
-        [report appendFormat:@"容器应用在「%@」阶段被系统强制终止（没有任何返回信息）。", lastStage];
-        [report appendString:@"\n这种没有信号的终止一般来自内核：代码页的签名校验（amfid）拒绝执行，或者进程占用内存超限。"];
+        if (reachedMain) {
+            [report appendString:@"容器应用已经完成签名校验并进入自身的 main，但随后立刻被系统终止（没有信号、没有退出码）。"];
+            [report appendString:@"\n这种「进了 main 就没了」几乎只有一个原因：内核在真正的代码页访问时拒绝了这份签名 —— "
+                                  "即 guest 用的证书不是签宿主本体的那一张。"];
+            [report appendString:@"\n解决：到「设置 → 容器签名证书」导入安装 SLtool 时用的那个 .p12，让 guest 与宿主同身份。"];
+        } else {
+            [report appendFormat:@"容器应用在「%@」阶段被系统强制终止（没有任何返回信息）。", lastStage];
+            [report appendString:@"\n这种没有信号的终止一般来自内核：代码页的签名校验（amfid）拒绝执行，或者进程占用内存超限。"];
+        }
     }
 
     // 附上崩溃时的调用栈地址（相对加载地址，配合日志可以定位）
@@ -253,18 +265,21 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
         // 不是一次真实运行，不能算作失败
         if (!hasStage && !crashed && !ended) previous = @"";
 
-        BOOL ranIntoGuest = [lastStage isEqualToString:@"entered-main"];
+        // 心跳标记（alive）是在 guest 的 main 里跑起来 2 秒后写的：
+        //   entered-main + alive  → 真的跑起来了，之后被杀属于正常退出/系统回收
+        //   entered-main 但没 alive → 进去即死（内核拒绝执行代码页），必须当作启动失败
+        BOOL stayedAlive = [lastStage hasPrefix:@"alive"];
+        BOOL reachedMain = [lastStage isEqualToString:@"entered-main"] || stayedAlive;
         NSInteger failures = slReadFailures();
         if (previous.length > 0) {
-            // 上一次真的进到 guest 的 main 了，说明启动是成功的（之后被杀是正常退出/被系统回收）
-            failures = (ended || ranIntoGuest) ? 0 : failures + 1;
+            failures = (ended || stayedAlive) ? 0 : failures + 1;
             slWriteFailures(failures);
         }
 
         gBlocked = failures >= SLMaxConsecutiveFailures;
         gPrevReport = nil;
-        if (previous.length > 0 && !ended && !ranIntoGuest) {
-            gPrevReport = slBuildFailureReport(previous, lastStage, crashed, sig, ended);
+        if (previous.length > 0 && !ended && !stayedAlive) {
+            gPrevReport = slBuildFailureReport(previous, lastStage, crashed, sig, ended, reachedMain);
             if (gBlocked) {
                 gPrevReport = [[NSString stringWithFormat:
                                 @"连续 %ld 次启动失败，已暂停自动重试（避免一直闪退）。\n\n%@",
@@ -338,8 +353,9 @@ void slGuestJournalAbort(void) {
         close(gJournalFD);
         gJournalFD = -1;
     }
-    slWriteFailures(0);
-    // 注意：这里不清 gPrevReport —— 本次宿主界面还要把它显示出来
+    // 不清失败计数：abort 是"这次没进 guest"，本身不加也不减。
+    // 清零会让"连续失败保护"每次都失效，用户又能无限点出闪退。
+    // 注意：这里也不清 gPrevReport —— 本次宿主界面还要把它显示出来
 }
 
 void slGuestJournalClear(void) {

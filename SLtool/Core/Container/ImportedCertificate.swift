@@ -117,9 +117,20 @@ enum ImportedCertificateStore {
 
 /// 宿主自身的签名身份：用来判断导入的证书是不是「签我这张」。
 enum HostIdentity {
+    /// 宿主主程序路径。绝不能用 `Bundle.main`：进过 guest 之后它指向容器里的 App，
+    /// 拿它去读签名会得出"宿主是 GeoCamera"这种完全错误的结论。
+    static var executablePath: String? {
+        SLContainerRuntime.hostExecutablePath() ?? Bundle.main.executablePath
+    }
+
+    /// 宿主 .app 目录（embedded.mobileprovision 就在这里）
+    static var bundlePath: String? {
+        SLContainerRuntime.hostBundlePath() ?? Bundle.main.bundlePath
+    }
+
     /// 本机 SLtool 主程序的 CodeDirectory 里记录的团队 ID
     static var teamID: String? {
-        guard let path = Bundle.main.executablePath else { return embeddedProfileTeamID }
+        guard let path = executablePath else { return embeddedProfileTeamID }
         let summary = SLCodeSignature.summary(ofExecutable: path)
         if let team = summary["teamID"] as? String, !team.isEmpty {
             return team
@@ -129,8 +140,9 @@ enum HostIdentity {
 
     /// 包内 embedded.mobileprovision 的团队 ID（兜底）
     static var embeddedProfileTeamID: String? {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-              let data = try? Data(contentsOf: url),
+        guard let dir = bundlePath else { return nil }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("embedded.mobileprovision")
+        guard let data = try? Data(contentsOf: url),
               let profile = try? ProvisioningProfile(data: data) else {
             return nil
         }
@@ -140,7 +152,7 @@ enum HostIdentity {
     /// 宿主自己的签名里有没有 CMS 证书链。
     /// 没有（ad-hoc / 被工具重签掉）就没法做字节比对，只能退回团队 ID 判断。
     static var hasCertificateChain: Bool {
-        guard let path = Bundle.main.executablePath else { return false }
+        guard let path = executablePath else { return false }
         let summary = SLCodeSignature.summary(ofExecutable: path)
         guard let bytes = summary["cmsBytes"] as? UInt32 else { return false }
         return bytes > 0
@@ -154,7 +166,7 @@ enum HostIdentity {
     static func matches(_ imported: ImportedCertificate) -> Bool {
         guard !imported.isExpired else { return false }
         if hasCertificateChain {
-            guard let path = Bundle.main.executablePath,
+            guard let path = executablePath,
                   let der = imported.certificateDER else { return false }
             return SLCodeSignature.executable(path, embedsCertificate: der)
         }

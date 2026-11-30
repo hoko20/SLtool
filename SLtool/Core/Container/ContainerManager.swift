@@ -202,7 +202,7 @@ final class ContainerManager: ObservableObject {
         // 宿主没有 CMS 证书链（被工具重签成 ad-hoc）时无从比对，只能按"不一致"处理
         let identityMatched: Bool = {
             guard HostIdentity.hasCertificateChain,
-                  let hostPath = Bundle.main.executablePath else { return false }
+                  let hostPath = HostIdentity.executablePath else { return false }
             return SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
         }()
 

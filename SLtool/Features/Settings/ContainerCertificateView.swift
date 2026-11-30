@@ -110,7 +110,7 @@ struct ContainerCertificateView: View {
             return
         }
         activeSource = "\(identity.source) · \(String(identity.serial.prefix(8)))"
-        if HostIdentity.hasCertificateChain, let hostPath = Bundle.main.executablePath {
+        if HostIdentity.hasCertificateChain, let hostPath = HostIdentity.executablePath {
             activeMatched = SLCodeSignature.executable(hostPath,
                                                        embedsCertificate: identity.certificateDER)
         } else {

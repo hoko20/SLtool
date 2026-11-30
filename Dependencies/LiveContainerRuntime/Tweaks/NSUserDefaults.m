@@ -26,6 +26,9 @@ void swizzle2(Class class, SEL originalAction, Class class2, SEL swizzledAction)
 
 NSURL* appContainerURL = 0;
 NSString* appContainerPath = 0;
+/// __CFPrefsCurrentAppIdentifierCache 的地址。启动 guest 时被改成 guest 的 bundle id，
+/// guest 失败返回宿主时必须改回去，否则宿主的所有 standard defaults 都落在 guest 域里。
+static CFStringRef* gPrefsAppIdentifierCache = NULL;
 
 void NUDGuestHooksInit(void) {
     appContainerPath = [NSString stringWithUTF8String:getenv("HOME")];
@@ -62,6 +65,7 @@ void NUDGuestHooksInit(void) {
         saveCachedSymbol(@"__CFPrefsCurrentAppIdentifierCache", coreFoundationHeader, offset);
     }
     [NSUserDefaults.lcUserDefaults _setIdentifier:(__bridge NSString*)CFStringCreateCopy(nil, *_CFPrefsCurrentAppIdentifierCache)];
+    gPrefsAppIdentifierCache = _CFPrefsCurrentAppIdentifierCache;
     *_CFPrefsCurrentAppIdentifierCache = (__bridge CFStringRef)NSUserDefaults.lcGuestAppId;
 #else
     // FIXME: for now we skip overwriting _CFPrefsCurrentAppIdentifierCache on simulator, since there is no way to find private symbol
@@ -105,6 +109,32 @@ NSArray* appleIdentifierPrefixes = @[
     @"group.com.apple.",
     @"systemgroup.com.apple."
 ];
+
+/// guest 启动失败时会从 invokeAppMain 一路返回到宿主 SwiftUI。
+/// 下面这些被 NUDGuestHooksInit 改过的全局必须原样还原，否则宿主会以为
+/// 自己就是 guest：mainBundle 指向 guest 的 .app、defaults 域指向 guest 容器。
+/// 之前"再点一次运行打开了系统里同 bundle id 的 App""容器列表变成 0 个"
+/// 都是这个污染导致的。
+void NUDGuestHooksRestore(NSString *hostAppId) {
+    appContainerPath = nil;
+    appContainerURL = nil;
+
+#if !TARGET_OS_SIMULATOR
+    if (gPrefsAppIdentifierCache && hostAppId.length > 0) {
+        *gPrefsAppIdentifierCache = (__bridge CFStringRef)[hostAppId copy];
+    }
+#endif
+
+    if (hostAppId.length == 0) return;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wundeclared-selector"
+    [NSUserDefaults.lcUserDefaults _setIdentifier:hostAppId];
+    NSUserDefaults *hostDefaults = [[NSUserDefaults alloc] initWithSuiteName:hostAppId];
+    [hostDefaults _setIdentifier:hostAppId];
+    NSUserDefaults.standardUserDefaults = hostDefaults;
+#pragma clang diagnostic pop
+}
 
 bool isAppleIdentifier(NSString* identifier) {
     for(NSString* cur in appleIdentifierPrefixes) {
