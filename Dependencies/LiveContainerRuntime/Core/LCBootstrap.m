@@ -23,6 +23,10 @@
 // guest 崩在 dyld 里时进程直接被信号杀掉，宿主拿不到任何返回值，
 // 只能靠这些「最后走到哪一步」的记录来判断死因。用 extern 声明避免依赖头文件搜索路径。
 extern void slGuestJournalMarkStage(const char *stage);
+/// guest 抛未捕获异常时把原因写进 journal。LC 原来只把 reason 写进 lcUserDefaults，
+/// 但 SIGABRT 后信号处理器 _exit(70)，LiveContainerMain 永不返回，宿主读不到那份 error。
+/// 这是「只看到 SIGABRT、看不到真正异常原因」的根因，必须在这里转发。
+extern void slGuestJournalWriteException(NSException *exception);
 /// guest 真的活下来了，抹掉「正在接管」的意图记号（实现在 SLContainerRuntime.m）
 extern void slClearGuestIntentMarker(void);
 /// 这次该用哪条加载策略（0/1/2），由连续失败次数决定，见 SLGuestJournal.m
@@ -859,6 +863,9 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 }
 
 static void exceptionHandler(NSException *exception) {
+    // 先把原因落盘到 journal：SIGABRT 之后信号处理器直接 _exit(70)，
+    // LiveContainerMain 不会返回，下面写进 lcUserDefaults 的 error 宿主永远读不到。
+    slGuestJournalWriteException(exception);
     NSString *error = [NSString stringWithFormat:@"%@\nCall stack: %@", exception.reason, exception.callStackSymbols];
     if(isLiveProcess) {
         NSExtensionContext *context = [NSClassFromString(@"LiveProcessHandler") extensionContext];

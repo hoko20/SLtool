@@ -102,12 +102,30 @@ static void slInstallSignalHandlers(void) {
     }
 }
 
-/// guest 抛 ObjC 异常时（很多 App 启动失败是 NSException），把原因和符号化栈落盘
+/// guest 抛 ObjC 异常时（很多 App 启动失败是 NSException），把原因和符号化栈落盘。
+/// 注意：LCBootstrap.m:633 会把 NSSetUncaughtExceptionHandler rebind 成 no-op，
+/// 所以 SLtool 自己装的这个 handler 实际上收不到 guest 的异常；真正生效的是
+/// LC 的 exceptionHandler，它必须主动调用 slGuestJournalWriteException 才能把
+/// 原因写进来。这个 handler 保留给「LC 尚未接管、还没 rebind」的早期异常。
 static void slExceptionHandler(NSException *exception) {
+    slGuestJournalWriteException(exception);
+}
+
+void slGuestJournalWriteException(NSException *exception) {
+    if (!exception) return;
     @try {
-        NSString *text = [NSString stringWithFormat:@"X exception stage=%s name=%@ reason=%@\n%@\n",
-                          gStage, exception.name ?: @"-", exception.reason ?: @"-",
-                          [exception.callStackSymbols componentsJoinedByString:@"\n"]];
+        // 符号化栈可能很长，取前 12 帧足够定位；reason 里可能有换行，压成一行
+        NSArray *symbols = exception.callStackSymbols;
+        NSUInteger count = symbols.count < 12 ? symbols.count : 12;
+        NSMutableArray *frames = [NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger i = 0; i < count; i++) {
+            [frames addObject:symbols[i]];
+        }
+        NSString *stack = [frames componentsJoinedByString:@" | "];
+        NSString *reason = [[exception.reason ?: @"-" componentsSeparatedByCharactersInSet:
+                             [NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
+        NSString *text = [NSString stringWithFormat:@"X exception stage=%s name=%@ reason=%@\nX stack %@\n",
+                          gStage, exception.name ?: @"-", reason, stack];
         slJournalAppend(text.UTF8String);
         if (gJournalFD >= 0) fsync(gJournalFD);
     } @catch (__unused NSException *ignored) {
@@ -190,12 +208,10 @@ static NSString *slBuildFailureReport(NSString *journal,
     if (crashed) {
         [report appendFormat:@"容器应用在「%@」阶段崩溃：%@。", lastStage, slDescribeSignal(sig)];
         if ([lastStage isEqualToString:@"entered-main"]) {
-            [report appendString:@"\n说明 dyld 已经把主程序交出去了（签名校验这一关过了），"
-                                  "是进入应用自己的 main 之后立刻崩的。"];
-        }
-        if ([lastStage isEqualToString:@"entered-main"]) {
-            [report appendString:@"\n说明签名与加载这一关已经过了，是应用自己的启动流程崩了"
-                                  "（多见于该应用依赖 JIT、越狱环境或私有接口）。"];
+            [report appendString:@"\n说明 dyld 已经把主程序交出去了（签名与加载这一关全部通过），"
+                                  "是应用进入自己的 main 之后崩的。这不是 SLtool 的签名问题。"];
+            [report appendString:@"\n如果下面有「异常详情」，那就是应用抛出的真实原因"
+                                  "（常见于该 App 依赖越狱环境、私有接口或做了容器检测）。"];
         }
     } else if (!ended) {
         if (reachedMain) {
@@ -234,9 +250,16 @@ static NSString *slBuildFailureReport(NSString *journal,
         [report appendFormat:@"\n调用栈：%@", [frames componentsJoinedByString:@" "]];
     }
     for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"X exception"]) {
-            [report appendFormat:@"\n%@", [line substringFromIndex:2]];
-            break;
+        if ([line hasPrefix:@"X exception "]) {
+            [report appendFormat:@"\n异常详情：%@", [line substringFromIndex:12]];
+        } else if ([line hasPrefix:@"X stack "]) {
+            NSString *stack = [line substringFromIndex:8];
+            NSArray *frames = [stack componentsSeparatedByString:@" | "];
+            NSMutableString *pretty = [NSMutableString string];
+            for (NSString *frame in frames) {
+                [pretty appendFormat:@"\n  %@", frame];
+            }
+            [report appendFormat:@"\n异常调用栈（符号化）：%@", pretty];
         }
     }
     return report;

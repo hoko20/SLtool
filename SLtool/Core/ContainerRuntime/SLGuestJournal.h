@@ -28,6 +28,12 @@ void slGuestJournalResetLoadMode(void);
 /// 标记当前阶段（在 LCBootstrap 里逐段调用）
 void slGuestJournalMarkStage(const char *stage);
 
+/// guest 抛未捕获异常时调用（由 LCBootstrap 的 exceptionHandler 转发）。
+/// 必须写 journal 文件：LC 原来只把 reason 写进 guest 域的 defaults，
+/// SIGABRT 后信号处理器直接 _exit(70)，LiveContainerMain 不会返回，
+/// 宿主那段读 defaults 的代码永远执行不到，用户只看得到一行 "SIGABRT"。
+void slGuestJournalWriteException(NSException *exception);
+
 /// guest 正常返回时调用（LiveContainerMain 返回了），认为是软失败，不计入崩溃循环
 void slGuestJournalFinish(int resultCode);
 

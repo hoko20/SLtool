@@ -696,6 +696,16 @@ final class ContainerManager: ObservableObject {
         lines.append("guest.sig id=\(ident) team=\(team) cdhash=\(cdhash)")
         lines.append("guest.sig pages=\(pages) blob=\(blob) declared=\(declared) cms=\(cms) datasizeOK=\(datasizeOK ? 1 : 0) inFile=\(inFile ? 1 : 0)")
         lines.append("guest.sig cdVersion=\(cdVersion) execSegFlags=\(execSegFlags) mainBinary=\(hasMainBinary ? 1 : 0)")
+        // entered-main 之后立刻崩，多数是 UI 启动配置问题（principal class / storyboard /
+        // scene manifest / 最低系统版本）。把这些一次带出来，避免下一轮又只看到一行 SIGABRT。
+        let infoURL = execURL.deletingLastPathComponent().appendingPathComponent("Info.plist")
+        if let info = NSDictionary(contentsOfFile: infoURL.path) {
+            let principal = info["NSPrincipalClass"] as? String ?? "-"
+            let storyboard = info["UIMainStoryboardFile"] as? String ?? "-"
+            let scene = info["UIApplicationSceneManifest"] != nil ? "1" : "0"
+            let minOS = info["MinimumOSVersion"] as? String ?? "-"
+            lines.append("guest.plist principal=\(principal) storyboard=\(storyboard) scene=\(scene) minOS=\(minOS)")
+        }
         // 决定 JITLess 能不能挂断点钩子的是 get-task-allow，不是团队 ID。
         // 宿主的这份 entitlements 只能从它自己的签名里读，装的时候被谁签的、带没带
         // 这个键，全在这一行里 —— 没有它，dlopen 常常是「无信号被掐死」。
