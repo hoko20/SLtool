@@ -86,6 +86,54 @@ targets:
       - package: AnisetteKit
         product: AnisetteKit
 
+  # 多任务用的辅助可执行进程（LiveProcess.appex）。
+  #
+  # 目前**不嵌入**主包：没有出现在 SLtool 的 dependencies 里，scheme 也不构建它，
+  # 所以打包出来的 IPA 结构与 0.6.78 完全一致，签名链路一行不受影响。
+  # 启用步骤（后续单独一轮）：把本 target 加进 SLtool.dependencies，
+  # 再在签名链路里补「先签 PlugIns 内层、再签父 app」和动态 App Group。
+  LiveProcessExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Dependencies/LiveContainerRuntime/LiveProcess
+        excludes:
+          - "Info.plist"
+          - "LiveProcess.entitlements"
+      - path: Dependencies/LiveContainerRuntime/Core
+        excludes:
+          - "main.c"
+      - path: Dependencies/LiveContainerRuntime/Tweaks
+        excludes:
+          - "DocumentPicker.m"
+      - path: Dependencies/LiveContainerRuntime/Hooks
+      # SideStoreLiveProcessHandler.m 只引用 XPCServer.h 里的协议，实现体自带
+      - path: Dependencies/LiveContainerRuntime/Support
+        includes:
+          - "XPCServer.m"
+          - "XPCServer.h"
+      # LCBootstrap 里的 slGuestJournal* 符号由它提供
+      - path: SLtool/Core/ContainerRuntime
+        includes:
+          - "SLGuestJournal.m"
+          - "SLGuestJournal.h"
+    settings:
+      base:
+        PRODUCT_NAME: LiveProcess
+        PRODUCT_BUNDLE_IDENTIFIER: com.hoko20.SLtool.LiveProcess
+        INFOPLIST_FILE: Dependencies/LiveContainerRuntime/LiveProcess/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Dependencies/LiveContainerRuntime/LiveProcess/LiveProcess.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        # 要用 PluginKit / RunningBoard 私有 API
+        APPLICATION_EXTENSION_API_ONLY: NO
+        OTHER_LDFLAGS: "-ObjC"
+        MARKETING_VERSION: "0.6.6"
+        CURRENT_PROJECT_VERSION: "45"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+
 schemes:
   SLtool:
     build:
