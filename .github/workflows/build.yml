@@ -82,11 +82,15 @@ jobs:
       # 只清 artifacts（zip 解压产物），repositories 缓存保留，不会重新 clone。
       - name: Clean stale SPM artifacts
         run: |
-          CACHE="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          # 只清 artifacts 不够：workspace-state 还记着旧条目，重新下载时仍判定
+          # 目录已存在。整棵树删掉，让 SwiftPM 自己重建（repositories 会重新 clone，
+          # 多花一两分钟，换来稳定）。
+          CACHE="$HOME/Library/Caches/org.swift.swiftpm"
           if [ -d "$CACHE" ]; then
             echo "清理 $CACHE"
             rm -rf "$CACHE"
           fi
+          rm -rf build/SourcePackages
 
       - name: Generate project
         run: xcodegen generate
