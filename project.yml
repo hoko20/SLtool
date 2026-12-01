@@ -16,6 +16,8 @@ settings:
 packages:
   SideSign:
     path: Dependencies/SideSign
+  ZSign:
+    path: Dependencies/ZSign
   Minimuxer:
     path: Dependencies/minimuxer
   ZIPFoundation:
@@ -76,6 +78,9 @@ targets:
     dependencies:
       - package: SideSign
         product: SideSign
+      # guest 用 LC 原版的 zsign 签名（SideSign/CodeSignKit 只用于签宿主自身）
+      - package: ZSign
+        product: ZSign
       - package: Minimuxer
         product: Minimuxer
       - package: ZIPFoundation

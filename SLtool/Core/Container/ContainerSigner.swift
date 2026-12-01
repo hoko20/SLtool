@@ -1,6 +1,35 @@
 import Foundation
 import SideSign
 
+/// LiveContainer 的 zsign 签名器封装。
+///
+/// 关键：guest 必须用 zsign 签，不能用 SideSign/CodeSignKit。LC 主仓库里
+/// `LCUtils signAppBundleWithZSign:` 走的就是 `ZSigner signWithAppPath:bundleId:cert:pass:`，
+/// 两套签名器写出的 CodeDirectory / SuperBlob 结构不同，内核在 dlopen 阶段只认 zsign 那份。
+/// 具体差异：zsign 看到 entitlements 里有 get-task-allow 就会写
+/// `CS_EXECSEG_MAIN_BINARY|CS_EXECSEG_ALLOW_UNSIGNED`，CodeSignKit 对 dylibify 后的
+/// MH_DYLIB 写 0 —— 内核 F_ADDFILESIGS_RETURN 判 EPERM，dlerror 显示 code signature invalid。
+private enum ZSignBridge {
+    static func sign(bundleURL: URL,
+                     bundleID: String,
+                     p12: Data,
+                     password: String) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            SLLiveContainerSigner.signApp(atPath: bundleURL.path,
+                                          bundleID: bundleID,
+                                          p12: p12,
+                                          password: password) { success, error in
+                if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: SLToolError.message(
+                        error ?? "zsign 签名失败（无详细错误）"))
+                }
+            }
+        }
+    }
+}
+
 /// 给容器里的 guest 重新签名。
 ///
 /// LiveContainer 的完整流程是：导入 → dylibify（filetype→MH_DYLIB）→ **用证书重签** → 运行时 dlopen。
@@ -170,37 +199,44 @@ enum ContainerSigner {
             SLContainerRuntime.resetGuestLoadMode()
         }
 
+        // LiveContainer 的 zsign 把传入的 bundleId 写成 CodeDirectory identifier，
+        // 且 entitlements（application-identifier / get-task-allow）取自 guest bundle 里
+        // 的 embedded.mobileprovision。两处都必须用宿主自己的：
+        //   · bundleId = NSBundle.mainBundle.bundleIdentifier（LC 原样）
+        //   · profile  = 宿主 embedded.mobileprovision（不是 guest IPA 自带的）
+        let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
         let verify: () -> String? = {
             SLCodeSignature.problem(ofExecutable: execURL.path,
-                                    expectedID: bundleID,
+                                    expectedID: hostBundleID,
                                     teamID: identity.teamID)
         }
 
-        // v2 标记：这一版起容器主程序必须带 CS_EXECSEG_MAIN_BINARY。
-        // 旧标记（v1）的包虽然页哈希自洽，但内核在 F_ADDFILESIGS_RETURN 阶段
-        // 会因 execSegFlags=0 返回 EPERM —— dlerror 的 "code signature invalid errno=1"。
-        // 标记不匹配就强制走一遍重签，新 CodeSignKit fork 会写入正确的 execSegFlags。
-        let marker = "\(markerFormat)-v2-\(identity.teamID)-\(identity.serial)"
+        // v5 标记：这一版起改用 LiveContainer 原版 zsign 签名，旧 CodeSignKit 签名必须全部重做。
+        let marker = "\(markerFormat)-zsign1-\(identity.teamID)-\(identity.serial)"
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
-        LogStore.shared.info("容器签名标记未命中（需 v2/MAIN_BINARY），执行重签")
+        LogStore.shared.info("容器签名标记未命中（需 zsign1），执行 zsign 重签")
 
         guard let profile = hostProfile(fallback: fallbackProfile) else {
             throw SLToolError.message("读取不到本机描述文件（embedded.mobileprovision），无法为容器应用签名")
         }
 
-        let signer = AppBundleSigner(team: identity.team, keyStore: identity.keyStore)
+        // LC 的做法：宿主 profile 覆盖进 guest bundle，zsign 直接从它读 entitlements。
+        let guestProfileURL = bundleURL.appendingPathComponent("embedded.mobileprovision")
+        try profile.data.write(to: guestProfileURL)
+
+        // zsign 要的是完整 .p12（含私钥），不是裸证书 DER。
+        let keyStore = identity.keyStore
+        let p12 = try keyStore.exportP12(password: identity.password)
+        let password = (keyStore.password?.isEmpty == false) ? keyStore.password! : identity.password
 
         // 第一次：直接用当前包重签
-        LogStore.shared.info("容器重签（\(identity.source) team=\(identity.teamID)）：\(bundleURL.lastPathComponent)")
-        try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
-        // CodeSignKit 的两遍签名会让 LC_CODE_SIGNATURE.datasize 比真实 SuperBlob 长几字节。
-        // dyld 把 datasize 原样交给内核 F_ADDFILESIGS_RETURN，长度不一致就是 EPERM /
-        // "code signature invalid (errno=1)"。必须在换 inode 之前补齐。
-        if !SLCodeSignature.fixBlobLength(execURL.path) {
-            LogStore.shared.warn("签名块长度修正未执行（签名结构异常或无需修正）")
-        }
+        LogStore.shared.info("容器 zsign 重签（\(identity.source) team=\(identity.teamID)）：\(bundleURL.lastPathComponent)")
+        try await ZSignBridge.sign(bundleURL: bundleURL,
+                                   bundleID: hostBundleID,
+                                   p12: p12,
+                                   password: password)
         try replaceWithFreshInode(execURL)
 
         if let problem = verify() {
@@ -214,10 +250,10 @@ enum ContainerSigner {
                 try restore(pristine: pristine, to: execURL)
                 resetPatchState(bundleURL: bundleURL)
                 try reprepare?()
-                try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
-                if !SLCodeSignature.fixBlobLength(execURL.path) {
-                    LogStore.shared.warn("重建后签名块长度修正未执行")
-                }
+                try await ZSignBridge.sign(bundleURL: bundleURL,
+                                           bundleID: hostBundleID,
+                                           p12: p12,
+                                           password: password)
                 try replaceWithFreshInode(execURL)
 
                 if let second = verify() {
