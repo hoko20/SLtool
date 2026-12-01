@@ -14,13 +14,13 @@ let package = Package(
     targets: [
         // 和 CodeSignKit 上游用的同一份 OpenSSL XCFramework（3.6.2000）。
         .binaryTarget(
-            name: "OpenSSL",
+            name: "ZSignOpenSSL",
             url: "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip#CodeSignKit",
             checksum: "37846a8bd302cb2443eff47f1045ab844d0cd40bf82cc6159cfad9aa5c3eff9e"
         ),
         .target(
             name: "ZSign",
-            dependencies: ["OpenSSL"],
+            dependencies: ["ZSignOpenSSL"],
             path: "Sources",
             exclude: ["include", "zsigner.h"],
             publicHeadersPath: "include",
@@ -31,7 +31,6 @@ let package = Package(
             cxxSettings: [
                 .headerSearchPath("."),
                 .headerSearchPath("common"),
-                .unsafeFlags(["-std=c++17"]),
             ]
         )
     ]
