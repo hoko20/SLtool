@@ -32,7 +32,8 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git",    exact: "4.3.1"),
 
-        .package(url: "https://github.com/mahee96/CodeSignKit.git",   branch: "main"),
+        // SLtool 本地 fork：为 dylibify 后的容器主程序写 CS_EXECSEG_MAIN_BINARY
+        .package(name: "CodeSignKit", path: "../CodeSignKit"),
         .package(url: "https://github.com/mahee96/GSACryptoKit.git",  branch: "main"),
         .package(url: "https://github.com/SideStore/libdeflate",      branch: "master"),
         .package(url: "https://github.com/mahee96/AnisetteKit.git",   branch: "main"),

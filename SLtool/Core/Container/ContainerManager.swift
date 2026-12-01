@@ -685,8 +685,12 @@ final class ContainerManager: ObservableObject {
         let cms = summary["cmsBytes"] as? UInt32 ?? 0
         let datasizeOK = (summary["datasizeOK"] as? Bool) ?? false
         let inFile = (summary["inFile"] as? Bool) ?? false
+        let cdVersion = (summary["cdVersion"] as? String) ?? "-"
+        let execSegFlags = (summary["execSegFlags"] as? String) ?? "-"
+        let hasMainBinary = (summary["hasMainBinary"] as? Bool) ?? false
         lines.append("guest.sig id=\(ident) team=\(team) cdhash=\(cdhash)")
         lines.append("guest.sig pages=\(pages) blob=\(blob) declared=\(declared) cms=\(cms) datasizeOK=\(datasizeOK ? 1 : 0) inFile=\(inFile ? 1 : 0)")
+        lines.append("guest.sig cdVersion=\(cdVersion) execSegFlags=\(execSegFlags) mainBinary=\(hasMainBinary ? 1 : 0)")
         // 决定 JITLess 能不能挂断点钩子的是 get-task-allow，不是团队 ID。
         // 宿主的这份 entitlements 只能从它自己的签名里读，装的时候被谁签的、带没带
         // 这个键，全在这一行里 —— 没有它，dlopen 常常是「无信号被掐死」。

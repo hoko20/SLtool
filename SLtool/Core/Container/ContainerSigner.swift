@@ -176,10 +176,15 @@ enum ContainerSigner {
                                     teamID: identity.teamID)
         }
 
-        let marker = "\(markerFormat)-\(identity.teamID)-\(identity.serial)"
+        // v2 标记：这一版起容器主程序必须带 CS_EXECSEG_MAIN_BINARY。
+        // 旧标记（v1）的包虽然页哈希自洽，但内核在 F_ADDFILESIGS_RETURN 阶段
+        // 会因 execSegFlags=0 返回 EPERM —— dlerror 的 "code signature invalid errno=1"。
+        // 标记不匹配就强制走一遍重签，新 CodeSignKit fork 会写入正确的 execSegFlags。
+        let marker = "\(markerFormat)-v2-\(identity.teamID)-\(identity.serial)"
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
+        LogStore.shared.info("容器签名标记未命中（需 v2/MAIN_BINARY），执行重签")
 
         guard let profile = hostProfile(fallback: fallbackProfile) else {
             throw SLToolError.message("读取不到本机描述文件（embedded.mobileprovision），无法为容器应用签名")

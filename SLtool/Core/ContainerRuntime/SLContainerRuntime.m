@@ -349,10 +349,12 @@ static NSString *SLLastGuestSignatureDiagnostics(void) {
     NSString *identity = [flag boolValue] ? @"1" : @"0";
     // journal 里最后一条 dlopen/* 阶段就是这次实际走的策略，失败报告已经带了，这里不重复
     return [NSString stringWithFormat:
-            @"\n\n[签名诊断] id=%@ team=%@ identity=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@",
+            @"\n\n[签名诊断] id=%@ team=%@ identity=%@ pages=%@ blob=%@ declared=%@ cms=%@ datasizeOK=%@ inFile=%@"
+            @" cdVersion=%@ execSegFlags=%@ mainBinary=%@",
             s[@"identifier"] ?: @"-", s[@"teamID"] ?: @"-", identity, s[@"pages"] ?: @"-",
             s[@"signatureBlobLength"] ?: @"-", s[@"signatureSize"] ?: @"-",
-            s[@"cmsBytes"] ?: @"-", s[@"datasizeOK"] ?: @"-", s[@"inFile"] ?: @"-"];
+            s[@"cmsBytes"] ?: @"-", s[@"datasizeOK"] ?: @"-", s[@"inFile"] ?: @"-",
+            s[@"cdVersion"] ?: @"-", s[@"execSegFlags"] ?: @"-", s[@"hasMainBinary"] ?: @"-"];
 }
 
 /// 进程加载期接管：只有在 defaults 里留下 selected 标记（说明是「运行容器应用」触发的重启）

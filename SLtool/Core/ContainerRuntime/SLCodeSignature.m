@@ -92,6 +92,9 @@ typedef struct {
     uint8_t    hashType;
     uint8_t    pageShift;
     uint32_t   teamOffset;
+    uint64_t   execSegBase;   // CD v0x20400+ offset 64
+    uint64_t   execSegLimit;  // offset 72
+    uint64_t   execSegFlags;  // offset 80；内核要求主程序带 CS_EXECSEG_MAIN_BINARY(0x1)
 } SLCodeDirectoryInfo;
 
 @interface SLCodeSignature ()
@@ -225,6 +228,18 @@ typedef struct {
     info->hashType     = b[cd + 37];
     info->pageShift    = b[cd + 39];
     info->teamOffset   = (info->version >= 0x20200 && SLRangeOK(data.length, cd, 52)) ? SLBig(b + cd + 48) : 0;
+    // CD v0x20400 起才有 execSeg*（各 8 字节，大端）。CodeSignKit 对 dylibify 后的
+    // MH_DYLIB 会写 execSegFlags=0，而 guest 是当主程序执行的 —— 内核在
+    // F_ADDFILESIGS_RETURN 时会因为缺 CS_EXECSEG_MAIN_BINARY 返回 EPERM。
+    info->execSegBase  = 0;
+    info->execSegLimit = 0;
+    info->execSegFlags = 0;
+    if (info->version >= 0x20400 && SLRangeOK(data.length, cd, 88)) {
+        const uint8_t *e = b + cd + 64;
+        info->execSegBase  = ((uint64_t)SLBig(e)      << 32) | SLBig(e + 4);
+        info->execSegLimit = ((uint64_t)SLBig(e + 8)  << 32) | SLBig(e + 12);
+        info->execSegFlags = ((uint64_t)SLBig(e + 16) << 32) | SLBig(e + 20);
+    }
 
     if (info->cdLength == 0 || !SLRangeOK(data.length, cd, info->cdLength)) {
         *problem = @"CodeDirectory 长度不合法";
@@ -475,6 +490,11 @@ typedef struct {
     out[@"adhoc"] = @((info.flags & SL_CS_ADHOC) != 0);
     out[@"pages"] = @(info.nCodeSlots);
     out[@"codeLimit"] = @(info.codeLimit);
+    out[@"cdVersion"] = [NSString stringWithFormat:@"0x%05x", info.version];
+    out[@"execSegBase"] = @(info.execSegBase);
+    out[@"execSegLimit"] = @(info.execSegLimit);
+    out[@"execSegFlags"] = [NSString stringWithFormat:@"0x%llx", (unsigned long long)info.execSegFlags];
+    out[@"hasMainBinary"] = @((info.execSegFlags & 0x1) != 0);
     out[@"signatureOffset"] = @(sigStart);
     out[@"signatureSize"] = @(sigSize);
 
