@@ -6,6 +6,7 @@
 #import <sys/types.h>
 
 #import "LivePlugInSupport/LivePlugInServer.h"
+#import "LCSharedUtils.h"
 
 /// PluginKit 私有接口：只声明，不链接。
 /// 类和方法都在运行时由 dlopen 之后的 objc_msgSend 解析，所以主包不链接
@@ -31,7 +32,6 @@ typedef void (^SLLiveProcessReadyBlock)(NSError * _Nullable error,
 
 static NSString *const SLLiveProcessExtensionName = @"LiveProcess.appex";
 static NSString *const SLLiveProcessBundleID = @"com.hoko20.SLtool.LiveProcess";
-static NSString *const SLLiveProcessAppGroup = @"group.com.hoko20.SLtool";
 
 static NSError *SLLiveProcessError(NSString *message) {
     return [NSError errorWithDomain:@"SLLiveProcess"
@@ -178,9 +178,15 @@ static NSError *SLLiveProcessError(NSString *message) {
     NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:
                              [bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
 
+    // 从自己的 entitlements 读**签名后真实生效**的 group。
+    // 写死 group.com.hoko20.SLtool 在换了团队/账号后会直接失配，
+    // 而免费账号的真实值一定是 group.<TeamID>.xxx。
     NSString *appGroupPath = @"";
-    NSURL *groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:SLLiveProcessAppGroup];
-    if (groupURL) appGroupPath = groupURL.path;
+    NSString *group = [LCSharedUtils appGroupID];
+    if (group.length > 0) {
+        NSURL *groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:group];
+        if (groupURL) appGroupPath = groupURL.path;
+    }
 
     return @{
         @"bundlePath": bundleURL.path,

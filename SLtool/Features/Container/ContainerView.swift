@@ -32,6 +32,9 @@ struct ContainerView: View {
     /// APP 页快捷入口：模块管理（全局）与某个 App 的模块选择
     @State private var showModules = false
     @State private var modulesForApp: ContainerApp?
+    /// 多任务进程句柄。必须由界面持有：launcher 一旦释放，
+    /// 就没人负责 terminate，进程会变成孤儿。
+    @State private var multiTaskLaunchers: [LiveProcessLauncher] = []
     /// 底部说明卡是否展开（默认收起成一行，只显示数量与占用）
     @AppStorage("container.footerExpanded") private var footerExpanded = false
 
@@ -356,6 +359,15 @@ struct ContainerView: View {
             Task { await launch(app) }
         }
         .contextMenu {
+            // 只有包里真的带了 LiveProcess.appex 才显示，避免给出一个必然失败的入口
+            if LiveProcessLauncher.isAvailable() {
+                Button {
+                    openInNewWindow(app)
+                } label: {
+                    Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
+                }
+            }
+
             Button {
                 modulesForApp = app
             } label: {
@@ -735,6 +747,31 @@ struct ContainerView: View {
     }
 
     // MARK: - 动作
+
+    /// 在独立进程里再开一个 guest（多任务）。
+    /// 单进程模型下同一个 guest 只能跑一份，这里是另起 LiveProcess 进程，
+    /// 二者数据互通（同一个 Data 容器），互不影响 UI。
+    private func openInNewWindow(_ app: ContainerApp) {
+        guard let bundle = manager.appBundleURL(for: app) else {
+            presentError("找不到 \(app.name) 的应用包")
+            return
+        }
+        guard let data = manager.dataDirectory(for: app) else {
+            presentError("找不到 \(app.name) 的数据容器")
+            return
+        }
+        let launcher = LiveProcessLauncher()
+        multiTaskLaunchers.append(launcher)
+        launcher.launchGuestAtBundlePath(bundle.path,
+                                        containerPath: data.path) { pid, error in
+            if let error {
+                presentError("多任务启动失败：\(error.localizedDescription)")
+                multiTaskLaunchers.removeAll { $0 === launcher }
+            } else {
+                LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
+            }
+        }
+    }
 
     private func presentDelete(_ app: ContainerApp) {
         // swipe 按钮点下时列表还在收尾，立即切换 presentation 会被系统合并进同一帧，

@@ -25,6 +25,34 @@ final class ProvisioningService {
         return try await portal.addAppID(withName: name, bundleIdentifier: bundleID, team: team, session: session)
     }
 
+    /// 确保团队里存在 App Group 并关联到 appID，返回 group 标识。
+    ///
+    /// 为什么必须做：多任务依赖 LiveProcess.appex，而 appex 与主 app 之间只有
+    /// App Group 这一条共享通道（XPC 服务名、配置投递、guest 容器路径都走它）。
+    /// entitlements 里的 group 必须**先关联到 App ID**，生成的 profile 才会带上
+    /// `com.apple.security.application-groups`；否则 zsign 拿不到这条权限，
+    /// appex 里 `containerURLForSecurityApplicationGroupIdentifier` 返回 nil，
+    /// 直接报 "Missing app group" 起不来。
+    ///
+    /// 免费账号的 group 标识必须以 `group.<TeamID>.` 开头，Portal 才会接受。
+    @discardableResult
+    func ensureAppGroup(appID: AppID, team: Team, session: Session) async throws -> String {
+        let groupID = "group.\(team.identifier).com.hoko20.SLtool"
+        let groups = (try? await portal.fetchAppGroups(for: team, session: session)) ?? []
+        let group: AppGroup
+        if let existing = groups.first(where: { $0.identifier == groupID }) {
+            group = existing
+        } else {
+            LogStore.shared.info("创建 App Group \(groupID)")
+            group = try await portal.addAppGroup(name: "SLtool",
+                                                 groupIdentifier: groupID,
+                                                 team: team,
+                                                 session: session)
+        }
+        _ = try? await portal.assignAppGroups([group], to: appID, team: team, session: session)
+        return groupID
+    }
+
     /// 当 Bundle ID 已被别的团队占用（Apple 9401）时，自动加后缀重试
     func ensureAppIDWithFallback(bundleID: String,
                                  name: String,

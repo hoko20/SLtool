@@ -138,18 +138,40 @@ jobs:
           APP_PATH="build/Build/Products/Release-iphoneos/SLtool.app"
           test -d "$APP_PATH"
 
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
+          MINOS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PATH/Info.plist")
+
           rm -rf Payload
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
 
+          # 多任务：把 LiveProcess 可执行文件组装成 PlugIns/LiveProcess.appex。
+          # tool 产物是裸可执行文件，系统要的是带 Info.plist 的 bundle 目录。
+          # appex 的标识必须是「主 id + .LiveProcess」，否则系统装包时前缀校验不过。
+          LIVEPROCESS_BIN="build/Build/Products/Release-iphoneos/LiveProcess"
+          if [ -f "$LIVEPROCESS_BIN" ]; then
+            APPEX_DIR="Payload/SLtool.app/PlugIns/LiveProcess.appex"
+            mkdir -p "$APPEX_DIR"
+            cp "$LIVEPROCESS_BIN" "$APPEX_DIR/LiveProcess"
+            chmod +x "$APPEX_DIR/LiveProcess"
+            cp Dependencies/LiveContainerRuntime/LiveProcess/Info.plist "$APPEX_DIR/Info.plist"
+            APPEX_ID="${BUNDLE}.LiveProcess"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${APPEX_ID}" "$APPEX_DIR/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable LiveProcess" "$APPEX_DIR/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleName LiveProcess" "$APPEX_DIR/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD}" "$APPEX_DIR/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APPEX_DIR/Info.plist"
+            echo "已组装 LiveProcess.appex（id=${APPEX_ID}）"
+            ls -la "$APPEX_DIR"
+          else
+            echo "未找到 LiveProcess 可执行文件，跳过 appex 组装"
+          fi
+
           codesign --force --deep --sign - --timestamp=none \
             --entitlements SLtool/Resources/SLtool.entitlements \
             Payload/SLtool.app || true
-
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/SLtool.app/Info.plist)
-          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Payload/SLtool.app/Info.plist)
-          BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/SLtool.app/Info.plist)
-          MINOS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" Payload/SLtool.app/Info.plist)
 
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "BUILD=$BUILD" >> "$GITHUB_ENV"

@@ -445,6 +445,21 @@ final class InstallPipeline: ObservableObject {
                                                                                  session: account.session)
                     if appIDIdentifier.isEmpty { appIDIdentifier = appID.identifier }
 
+                    // App Group 必须在生成 profile 之前关联好，否则 profile 里不会
+                    // 带 application-groups，LiveProcess.appex 就拿不到共享容器。
+                    // 失败不阻断主流程：老账号可能没有创建 App Group 的权限，
+                    // 这时只是多任务不可用，容器本身照常跑。
+                    if isSelfSign {
+                        do {
+                            let group = try await ProvisioningService.shared.ensureAppGroup(appID: appID,
+                                                                                           team: account.team,
+                                                                                           session: account.session)
+                            LogStore.shared.info("App Group 就绪：\(group)")
+                        } catch {
+                            LogStore.shared.warn("App Group 关联失败（多任务将不可用）：\(error.localizedDescription)")
+                        }
+                    }
+
                     let profile = try await ProvisioningService.shared.ensureProfile(appID: appID,
                                                                                     bundleID: target.bundleIdentifier,
                                                                                     certificateSerial: certificate.serial,
@@ -458,6 +473,14 @@ final class InstallPipeline: ObservableObject {
 
             // 4.3 把签名证书信息写进包内（对应 embedSigningCert）
             try Self.embedSigningCert(into: appURL, certificate: certificate)
+
+            // 4.4 把 PlugIns 里每个扩展的 bundle id 对齐到当前主 id。
+            // 系统校验要求 appex 的 CFBundleIdentifier 以父 app 的 id 为前缀；
+            // 主 id 一旦带上团队后缀（如 com.x.App.PJP25LQZNX），CI 里静态写死的
+            // com.x.App.LiveProcess 就不再是子前缀，安装会直接被拒。
+            if isSelfSign {
+                Self.alignEmbeddedExtensionIdentifiers(in: appURL)
+            }
 
             // 5. 签名
             advance(.sign, "签名 \(bundle.name)…")
@@ -622,6 +645,35 @@ final class InstallPipeline: ObservableObject {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: appURL.appendingPathComponent("SLtoolSigningCert.json"), options: .atomic)
+    }
+
+    /// 让 PlugIns 下每个 `.appex` 的 CFBundleIdentifier 与主 app 保持
+    /// `<主id>.<扩展目录名>` 的前缀关系。
+    ///
+    /// 这是系统安装时的硬校验：子 bundle 的标识必须是父标识加后缀。
+    /// CI 出的包是 `com.hoko20.SLtool.LiveProcess`，一旦主 id 被改成
+    /// `com.hoko20.SLtool.<TeamID>`，前缀就对不上，装包会报
+    /// `application-identifier entitlement does not match` 之类。
+    private static func alignEmbeddedExtensionIdentifiers(in appURL: URL) {
+        let fm = FileManager.default
+        guard let hostID = Bundle(url: appURL)?.bundleIdentifier, !hostID.isEmpty else { return }
+        let plugins = appURL.appendingPathComponent("PlugIns", isDirectory: true)
+        guard let entries = try? fm.contentsOfDirectory(at: plugins,
+                                                        includingPropertiesForKeys: nil,
+                                                        options: [.skipsHiddenFiles]) else { return }
+        for appex in entries where appex.pathExtension.lowercased() == "appex" {
+            let plistURL = appex.appendingPathComponent("Info.plist")
+            guard let data = try? Data(contentsOf: plistURL),
+                  var info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { continue }
+            let suffix = appex.deletingPathExtension().lastPathComponent
+            let expected = "\(hostID).\(suffix)"
+            guard (info["CFBundleIdentifier"] as? String) != expected else { continue }
+            info["CFBundleIdentifier"] = expected
+            if let out = try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0) {
+                try? out.write(to: plistURL, options: .atomic)
+                LogStore.shared.info("扩展标识对齐：\(suffix) → \(expected)")
+            }
+        }
     }
 
     /// 删掉 PlugIns 下的 appex，避免每个扩展都占一个 App ID
