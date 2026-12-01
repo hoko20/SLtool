@@ -98,6 +98,100 @@ enum AppTweakStore {
         try? FileManager.default.removeItem(at: directory(for: app))
     }
 
+    private static let disabledSuffix = ".disabled"
+
+    /// 某个文件夹下（递归）所有模块的相对路径标识
+    static func modules(in folder: String) -> [String] {
+        let dir = globalRoot.appendingPathComponent(folder, isDirectory: true)
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return [] }
+        var result: [String] = []
+        for name in names {
+            if name == "ByApp" || name.hasSuffix(disabledSuffix) { continue }
+            let url = dir.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue && !name.hasSuffix(".framework") {
+                result += modules(in: "\(folder)/\(name)")
+            } else if name.hasSuffix(".dylib") || name.hasSuffix(".framework") {
+                result.append("\(folder)/\(name)")
+            }
+        }
+        return result
+    }
+
+    /// 文件夹是否已对该 App 全部生效（文件夹内模块全部勾选）
+    static func isFolderEnabled(_ folder: String, for app: ContainerApp) -> Bool {
+        let mods = modules(in: folder)
+        guard !mods.isEmpty else { return false }
+        let enabled = enabledModuleNames(for: app)
+        return mods.allSatisfy { enabled.contains($0) }
+    }
+
+    /// 一键勾选/取消整个文件夹对该 App 生效。
+    /// 文件夹里可能有多个模块，逐条建链接后只写一次 LCTweakFolder。
+    @discardableResult
+    static func setFolder(_ folder: String, enabled: Bool, for app: ContainerApp) -> Bool {
+        let mods = modules(in: folder)
+        guard !mods.isEmpty else { return false }
+        let fm = FileManager.default
+        let appDir = directory(for: app)
+        if enabled { try? fm.createDirectory(at: appDir, withIntermediateDirectories: true) }
+        for module in mods {
+            let link = appDir.appendingPathComponent(linkName(for: module))
+            if enabled {
+                let source = globalRoot.appendingPathComponent(module)
+                guard fm.fileExists(atPath: source.path) else { continue }
+                if fm.fileExists(atPath: link.path) { try? fm.removeItem(at: link) }
+                try? fm.createSymbolicLink(at: link, withDestinationURL: source)
+            } else {
+                guard fm.fileExists(atPath: link.path)
+                        || (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil else { continue }
+                try? fm.removeItem(at: link)
+            }
+        }
+        writeTweakFolder(to: app)
+        return true
+    }
+
+    /// 重命名模块并迁移所有 App 的符号链接。
+    /// old/new 都是不含 .disabled 后缀的相对路径；真实文件可能带该后缀（全局禁用）。
+    @discardableResult
+    static func rename(from old: String, to new: String) -> Bool {
+        guard old != new else { return true }
+        let fm = FileManager.default
+        let oldBase = globalRoot.appendingPathComponent(old)
+        let oldDisabled = globalRoot.appendingPathComponent(old + disabledSuffix)
+        let oldURL = fm.fileExists(atPath: oldBase.path) ? oldBase : oldDisabled
+        guard fm.fileExists(atPath: oldURL.path) else { return false }
+
+        let hadDisabled = oldURL.lastPathComponent.hasSuffix(disabledSuffix)
+        let newName = new.lastPathComponent + (hadDisabled ? disabledSuffix : "")
+        let prefix = new.contains("/") ? String(new.dropLast(new.lastPathComponent.count + 1)) : ""
+        let newURL = prefix.isEmpty
+            ? globalRoot.appendingPathComponent(newName)
+            : globalRoot.appendingPathComponent(prefix).appendingPathComponent(newName)
+        guard !fm.fileExists(atPath: newURL.path) else { return false }
+        try? fm.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            try fm.moveItem(at: oldURL, to: newURL)
+        } catch {
+            return false
+        }
+
+        // 链接名用不含 .disabled 的标识（与 linkName(for:) 一致）
+        let oldLink = linkName(for: old)
+        let newLink = linkName(for: new)
+        guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
+        for appDir in appDirs {
+            let link = appDir.appendingPathComponent(oldLink)
+            guard (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil else { continue }
+            try? fm.removeItem(at: link)
+            try? fm.createSymbolicLink(at: link, withDestinationURL: newURL)
+        }
+        return true
+    }
+
     /// 删除全局模块时，把各 App 指向它的悬空链接也清掉
     static func pruneBrokenLinks() {
         let fm = FileManager.default

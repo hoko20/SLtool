@@ -32,6 +32,9 @@ struct SLModulesView: View {
     @State private var signing = false
     @State private var error: String?
     @State private var toast: String?
+    /// 重命名弹窗：记录正在改的条目和新名字
+    @State private var renameItem: ModuleItem?
+    @State private var renameText = ""
 
     private static let root: URL = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
@@ -83,6 +86,27 @@ struct SLModulesView: View {
     var body: some View {
         NavigationStack {
             List {
+                // App 作用域下：文件夹整体勾选，一个 App 要一批模块时不用逐个点
+                if isAppScope && !folders.isEmpty {
+                    Section("整文件夹生效") {
+                        ForEach(folders, id: \.self) { folder in
+                            HStack(spacing: 10) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(SLTheme.accent)
+                                    .frame(width: 22)
+                                Text(folder)
+                                    .font(.system(size: 13, weight: .medium))
+                                Spacer(minLength: 8)
+                                Toggle("", isOn: folderToggleBinding(folder))
+                                    .labelsHidden()
+                                    .tint(SLTheme.accent)
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+
                 Section {
                     if items.isEmpty {
                         SLEmptyState(icon: "building.columns",
@@ -122,12 +146,23 @@ struct SLModulesView: View {
                                     .tint(SLTheme.accent)
                             }
                             .opacity(toggleOn(for: item) ? 1 : 0.45)
+                            .contextMenu {
+                                Button {
+                                    renameItem = item
+                                    renameText = item.displayName
+                                } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                            }
+                            // 同样不能用 role: .destructive 的 swipe：会让 SwiftUI
+                            // 先自行删行再执行闭包，与数据源不同步。
                             .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
+                                Button {
                                     remove(item)
                                 } label: {
                                     Label("移除", systemImage: "trash")
                                 }
+                                .tint(.red)
                             }
                             .listRowBackground(Color.clear)
                         }
@@ -227,7 +262,19 @@ struct SLModulesView: View {
                 Button("创建") { createFolder() }
                 Button("取消", role: .cancel) { newFolderName = "" }
             } message: {
-                Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后可用「文件」App 把模块移进去。")
+                Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后可用「导入到文件夹」把模块放进去。")
+            }
+            .alert("重命名模块", isPresented: Binding(get: { renameItem != nil },
+                                                   set: { if !$0 { renameItem = nil; renameText = "" } })) {
+                TextField("名称", text: $renameText)
+                Button("重命名") {
+                    if let item = renameItem { rename(item, to: renameText) }
+                    renameItem = nil
+                    renameText = ""
+                }
+                Button("取消", role: .cancel) { renameItem = nil; renameText = "" }
+            } message: {
+                Text("只改显示名，扩展名（.dylib / .framework）会自动保留；已勾选这个模块的 App 会自动跟着更新。")
             }
             .task { reload() }
         }
@@ -252,6 +299,19 @@ struct SLModulesView: View {
                 } else {
                     setGlobalEnabled(item, enabled: newValue)
                 }
+                reload()
+            }
+        )
+    }
+
+    /// 文件夹整体勾选：一次把文件夹里所有模块对这个 App 生效/失效
+    private func folderToggleBinding(_ folder: String) -> Binding<Bool> {
+        Binding(
+            get: { app.map { AppTweakStore.isFolderEnabled(folder, for: $0) } ?? false },
+            set: { newValue in
+                guard let app else { return }
+                let ok = AppTweakStore.setFolder(folder, enabled: newValue, for: app)
+                if !ok { error = "操作失败：文件夹「\(folder)」里没有可勾选的模块" }
                 reload()
             }
         )
@@ -344,6 +404,31 @@ struct SLModulesView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+        reload()
+    }
+
+    /// 重命名模块：AppTweakStore 会同步把所有 App 指向它的符号链接迁到新路径。
+    /// displayName 在全局禁用时已去掉 .disabled 后缀，所以传 relativePath（同样不含后缀）。
+    private func rename(_ item: ModuleItem, to rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        guard name != "ByApp", !name.contains("/") else {
+            error = "名称不能是 ByApp，也不能包含 /"
+            return
+        }
+        // 扩展名必须保留，否则 TweakLoader 扫不到这个模块
+        let requiredExt = item.isFramework ? ".framework" : ".dylib"
+        let finalName = name.hasSuffix(requiredExt) ? name : name + requiredExt
+        // 保留原文件夹前缀：文件夹里的模块重命名后仍留在原文件夹
+        let prefix = item.relativePath.contains("/")
+            ? String(item.relativePath.dropLast(item.displayName.count + 1)) : ""
+        let newRelative = prefix.isEmpty ? finalName : "\(prefix)/\(finalName)"
+        if AppTweakStore.rename(from: item.relativePath, to: newRelative) {
+            error = nil
+            withAnimation { toast = "已重命名为 \(name)" }
+        } else {
+            error = "重命名失败：同名模块已存在或文件不可写"
         }
         reload()
     }

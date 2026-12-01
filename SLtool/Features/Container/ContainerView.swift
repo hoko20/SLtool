@@ -104,11 +104,18 @@ struct ContainerView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                             .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
+                                // 绝不能用 Button(role: .destructive)：
+                                // SwiftUI 会把 destructive 的 swipe 动作当成"行已被删除"，
+                                // 先自行把行从 List 移除再执行闭包。这里只是弹确认框、
+                                // 数据源还没动，于是出现「没确认列表就空了 / 取消后行不回来」，
+                                // 再次导入时数据源与 List 行数 mismatch 直接 NSInternalInconsistencyException 崩溃。
+                                // 用普通 Button + tint(.red) 保留红色语义，不触发系统自动删除。
+                                Button {
                                     presentDelete(app)
                                 } label: {
                                     Label("卸载", systemImage: "trash")
                                 }
+                                .tint(.red)
                             }
                             .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                                     removal: .scale(scale: 0.94).combined(with: .opacity)))

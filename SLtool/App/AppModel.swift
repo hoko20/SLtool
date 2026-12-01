@@ -125,6 +125,18 @@ final class AppModel: ObservableObject {
     /// 用标题匹配 app.name 永远不相等，必须按任务类型判断。
     func isTaskActive(for app: InstalledApp) -> Bool {
         guard let task = activeTask, task.running else { return false }
+        return isTaskOwner(task, app)
+    }
+
+    /// 这个应用是否是当前任务的主角（不要求 running）。
+    /// 任务卡会一直留到完成后约 1.2 秒才消失，期间普通卡片也先藏着，
+    /// 避免「刷新的 SLtool」和「列表里的 SLtool」两张卡同时出现。
+    func hasTask(for app: InstalledApp) -> Bool {
+        guard let task = activeTask else { return false }
+        return isTaskOwner(task, app)
+    }
+
+    private func isTaskOwner(_ task: InstallTask, _ app: InstalledApp) -> Bool {
         switch task.kind {
         case .selfRefresh:
             return app.isCurrentApp

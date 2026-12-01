@@ -535,6 +535,9 @@ struct MyAppsView: View {
             }
 
             ForEach(model.installed) { app in
+                // 正在刷新的应用由上面的任务卡展示进度，隐藏它的普通卡片，
+                // 避免同一应用出现两张几乎一样的卡（图3 的 SLtool 自身刷新）。
+                if !model.hasTask(for: app) {
                 AppCard(app: app,
                         onRefresh: {
                             if model.pairing == nil {
@@ -577,6 +580,7 @@ struct MyAppsView: View {
                         onRemoveRecord: { model.removeRecord(app) })
                     .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                             removal: .scale(scale: 0.92).combined(with: .opacity)))
+                }
             }
         }
         .animation(.snappy(duration: 0.3), value: model.installed.map(\.bundleIdentifier))
