@@ -81,6 +81,15 @@ struct ContainerView: View {
     var body: some View {
         NavigationStack {
             List {
+                // 导入数量/占用是进入页面最先想看的总览，放在列表顶部；
+                // 之前压在列表最下方，应用一多就要滑到底才能看见。
+                Section {
+                    footerCard
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+
                 if manager.apps.isEmpty {
                     SLEmptyState(icon: "shippingbox",
                                  title: "容器里还没有应用",
@@ -111,13 +120,6 @@ struct ContainerView: View {
                             .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                                     removal: .scale(scale: 0.94).combined(with: .opacity)))
                     }
-                }
-
-                Section {
-                    footerCard
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 12, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
                 }
 
                 if let error {
@@ -201,28 +203,6 @@ struct ContainerView: View {
                 Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
                      + "「重签自身」会把 SLtool 用容器这张证书覆盖安装一次，装完两边天然一致，这是 SideStore 用的办法。")
             }
-            .confirmationDialog("容器里已经有这个应用",
-                                isPresented: Binding(get: { duplicateImport != nil },
-                                                     set: { if !$0 { duplicateImport = nil } }),
-                                titleVisibility: .visible,
-                                presenting: duplicateImport) { item in
-                Button("覆盖现有（保留数据）") {
-                    let url = item.url
-                    duplicateImport = nil
-                    Task { await importApp(url, policy: .overwrite) }
-                }
-                Button("再存一份（独立数据）") {
-                    let url = item.url
-                    duplicateImport = nil
-                    Task { await importApp(url, policy: .keepBoth) }
-                }
-                Button("取消", role: .cancel) { duplicateImport = nil }
-            } message: { item in
-                Text("\(item.name) \(item.version) 的标识 \(item.existing.bundleIdentifier) 已经在容器里"
-                     + "（已装版本 \(item.existing.version)）。\n\n"
-                     + "覆盖：替换应用包，登录状态与数据保留。\n"
-                     + "再存一份：两份同时存在，各自独立的登录与数据。")
-            }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
                 // guest 失败重拉后 RootView 会把本页切到前台，必须保证错误一定被消费展示。
@@ -255,7 +235,9 @@ struct ContainerView: View {
             .overlay {
                 if showDeleteConfirm, let app = confirmDelete {
                     SLConfirmDialog(title: "删除 \(app.name)？",
-                                    message: "只删除本机容器里的副本，不影响已安装到桌面的应用。",
+                                    message: "只删除本机容器里的副本，不影响已安装到桌面的应用。"
+                                        + (manager.apps.filter { $0.bundleIdentifier == app.bundleIdentifier }.count > 1
+                                           ? "\n同标识的其它副本不会受影响。" : ""),
                                     confirmTitle: "从容器删除",
                                     confirmRole: .destructive) {
                         dismissDelete(removing: app)
@@ -265,19 +247,60 @@ struct ContainerView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
+            .overlay {
+                if let item = duplicateImport {
+                    SLImportChoiceDialog(
+                        title: "容器里已经有这个应用",
+                        message: "\(item.name) \(item.version) 的标识 \(item.existing.bundleIdentifier) 已经在容器里"
+                            + "（已装版本 \(item.existing.version)）。\n\n"
+                            + "覆盖：替换应用包，登录状态与数据保留。\n"
+                            + "再存一份：两份同时存在，各自独立的登录与数据。",
+                        primaryTitle: "覆盖现有（保留数据）",
+                        secondaryTitle: "再存一份（独立数据）",
+                        onPrimary: {
+                            let url = item.url
+                            let target = item.existing
+                            duplicateImport = nil
+                            Task {
+                                await importApp(url, policy: .overwrite, target: target,
+                                                bundleIdentifier: target.bundleIdentifier)
+                            }
+                        },
+                        onSecondary: {
+                            let url = item.url
+                            duplicateImport = nil
+                            Task { await importApp(url, policy: .keepBoth) }
+                        },
+                        onCancel: { duplicateImport = nil }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+            }
             .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
+            .animation(.easeOut(duration: 0.2), value: duplicateImport?.id)
         }
     }
 
     // MARK: - 片段
 
-    /// 排序菜单：与 LiveContainer 一致，选中项打勾，各项带自己的图标
+    /// 排序菜单：与 LiveContainer 一致，选中项打勾。
+    /// 之前用 Toggle，菜单里的勾是系统黑色，在浅色玻璃菜单上很突兀；
+    /// 改成显式 Button + 主题色对勾，选中态一眼能看出来。
     private var sortMenu: some View {
         Menu {
             ForEach(ContainerSortOrder.allCases) { order in
-                Toggle(isOn: Binding(get: { manager.sortOrder == order },
-                                     set: { if $0 { manager.sortOrder = order } })) {
-                    Label(order.title, systemImage: order.icon)
+                Button {
+                    manager.sortOrder = order
+                } label: {
+                    HStack(spacing: 8) {
+                        Label(order.title, systemImage: order.icon)
+                        Spacer(minLength: 12)
+                        if manager.sortOrder == order {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(SLTheme.accent)
+                        }
+                    }
                 }
             }
         } label: {
@@ -398,9 +421,13 @@ struct ContainerView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
+                    Image(systemName: "shippingbox.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+
                     Text("已导入 \(manager.apps.count) 个")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .contentTransition(.numericText())
 
                     Spacer(minLength: 8)
@@ -415,9 +442,10 @@ struct ContainerView: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(SLTheme.warning)
                     } else {
+                        // 明确的按钮 affordance：点这里展开/收起签名说明
                         Image(systemName: footerIsExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(SLTheme.accent)
                     }
                 }
                 .contentShape(Rectangle())
@@ -809,9 +837,15 @@ struct ContainerView: View {
         await importApp(url, policy: .overwrite)
     }
 
-    private func importApp(_ url: URL, policy: ContainerImportPolicy = .overwrite) async {
+    private func importApp(_ url: URL,
+                           policy: ContainerImportPolicy = .overwrite,
+                           target: ContainerApp? = nil,
+                           bundleIdentifier: String? = nil) async {
         do {
-            let record = try await manager.importApp(from: url, policy: policy)
+            let record = try await manager.importApp(from: url,
+                                                     policy: policy,
+                                                     target: target,
+                                                     bundleIdentifier: bundleIdentifier)
             error = nil
             model.refreshCacheSize()
             LogStore.shared.info("容器已导入 \(record.name)")

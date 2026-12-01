@@ -50,8 +50,11 @@ struct SLToast: View {
     }
 }
 
-/// 统一确认弹窗：替代系统 .alert / .confirmationDialog 的深色卡片。
-/// 支持最多两个动作，主动作可设为破坏性。
+/// 统一确认弹窗（iOS 26 液态玻璃风格，无背景遮罩）。
+///
+/// 之前这里铺了一层 `Color.black.opacity(0.32)` 全屏遮罩：出现时先压暗整屏、
+/// 消失时再提亮，和卡片动画不同步，看起来就是「闪一下」。现在只保留玻璃卡片，
+/// 背景完全不动，观感与系统弹窗一致。
 struct SLConfirmDialog: View {
     let title: String
     let message: String
@@ -66,55 +69,45 @@ struct SLConfirmDialog: View {
     }
 
     var body: some View {
-        ZStack {
-            // 注意：这里不能用 .regularMaterial。SwiftUI 的材质在 overlay 里消失时
-            // 会留下一次模糊快照，视觉上就是"残影"。用实色卡片 + 遮罩淡出更干净。
-            Color.black.opacity(0.32)
-                .ignoresSafeArea()
-                .onTapGesture(perform: onCancel)
-
-            VStack(spacing: 16) {
-                VStack(spacing: 7) {
-                    Text(title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.center)
-                    Text(message)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 10) {
-                    Button(action: onCancel) {
-                        Text(cancelTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .foregroundStyle(.primary)
-                    }
-                    Button(action: onConfirm) {
-                        Text(confirmTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(color, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .foregroundStyle(.white)
-                    }
-                }
+        VStack(spacing: 15) {
+            VStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                Text(message)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(20)
-            .frame(maxWidth: 320)
-            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.18), radius: 22, y: 8)
-            .padding(.horizontal, 24)
+
+            HStack(spacing: 10) {
+                Button(action: onCancel) {
+                    Text(cancelTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Button(action: onConfirm) {
+                    Text(confirmTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(color)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
         }
+        .padding(20)
+        .frame(maxWidth: 320)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 24)
     }
 
     private var color: Color {
@@ -122,5 +115,65 @@ struct SLConfirmDialog: View {
         case .destructive: return SLTheme.danger
         case .primary: return SLTheme.accent
         }
+    }
+}
+
+/// 导入同名应用时的二选一弹窗（无遮罩、液态玻璃）。
+/// 用纵向大按钮而不是系统 action sheet：文案较长，横向排版会被挤成小字。
+struct SLImportChoiceDialog: View {
+    let title: String
+    let message: String
+    let primaryTitle: String
+    let secondaryTitle: String
+    let onPrimary: () -> Void
+    let onSecondary: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+            }
+
+            Text(message)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 9) {
+                choiceButton(title: primaryTitle, color: SLTheme.accent, action: onPrimary)
+                choiceButton(title: secondaryTitle, color: .primary, action: onSecondary)
+
+                Button(action: onCancel) {
+                    Text("取消")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 330)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 20)
+    }
+
+    private func choiceButton(title: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 }

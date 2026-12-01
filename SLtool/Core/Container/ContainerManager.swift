@@ -108,8 +108,13 @@ final class ContainerManager: ObservableObject {
         sortOrder.apply(to: apps)
     }
 
+    /// - Parameter target: 用户明确选中的那份副本。同 bundle id 可以有多份，
+    ///   覆盖时必须只替换这一份；不传时才退回「第一个同 id 的」（快捷指令等无 UI 场景）。
     @discardableResult
-    func importApp(from url: URL, policy: ContainerImportPolicy = .overwrite) async throws -> ContainerApp {
+    func importApp(from url: URL,
+                   policy: ContainerImportPolicy = .overwrite,
+                   target: ContainerApp? = nil,
+                   bundleIdentifier: String? = nil) async throws -> ContainerApp {
         importingName = url.deletingPathExtension().lastPathComponent
         withAnimation(.easeOut(duration: 0.2)) { importing = true }
         defer {
@@ -121,25 +126,38 @@ final class ContainerManager: ObservableObject {
 
         let root = self.root
 
+        // 用户点「覆盖现有」时带着他选中的那一份；同 id 的其它副本必须原样保留。
+        // 之前这里按 bundleIdentifier 一次性 removeAll，三份同款覆盖完只剩一份。
+        let fallbackTarget = bundleIdentifier.flatMap { id in
+            apps.first(where: { $0.bundleIdentifier == id })
+        }
+        let replaceTarget: ContainerApp? = policy == .overwrite
+            ? (target ?? fallbackTarget)
+            : nil
+
         // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住
         let record = try await Task.detached(priority: .userInitiated) {
-            try ContainerManager.extract(from: url, root: root, policy: policy)
+            try ContainerManager.extract(from: url,
+                                         root: root,
+                                         policy: policy,
+                                         targetFolder: replaceTarget?.folder)
         }.value
 
         // 覆盖安装不该把「上次打开 / 打开次数 / 自定义排序位置」清零 ——
         // 那些是用户视角的属性，不是这一份应用包的属性。
         var merged = record
-        if let previous = apps.first(where: { $0.bundleIdentifier == record.bundleIdentifier }) {
+        if let previous = replaceTarget {
             merged.lastOpenedAt = previous.lastOpenedAt
             merged.openCount = previous.openCount
             merged.manualIndex = previous.manualIndex
         }
 
         withAnimation(.snappy(duration: 0.32)) {
-            // 覆盖时按目录替换；「再存一份」保留原有那份，两份可以共存
-            apps.removeAll { $0.folder == record.folder }
-            if policy == .overwrite {
-                apps.removeAll { $0.bundleIdentifier == record.bundleIdentifier }
+            // 只摘掉被替换的那一目标记录；同 bundle id 的其它副本保持独立。
+            // 用 id（folder + importedAt）而不是 bundleIdentifier 做匹配。
+            let replaceID = replaceTarget?.id
+            apps.removeAll { app in
+                app.folder == record.folder || (replaceID != nil && app.id == replaceID!)
             }
             apps.insert(merged, at: 0)
         }
@@ -251,7 +269,8 @@ final class ContainerManager: ObservableObject {
 
     private nonisolated static func extract(from url: URL,
                                             root: URL,
-                                            policy: ContainerImportPolicy) throws -> ContainerApp {
+                                            policy: ContainerImportPolicy,
+                                            targetFolder: String? = nil) throws -> ContainerApp {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
@@ -287,7 +306,11 @@ final class ContainerManager: ObservableObject {
 
         let baseFolder = safeFolderName(bundleID)
         var folder = baseFolder
-        if policy == .keepBoth {
+        if let targetFolder, !targetFolder.isEmpty {
+            // 覆盖选中的那一份：原地写回它的目录，数据容器 UUID 从它自己的
+            // LCAppInfo.plist 继承。同 id 的其它副本目录不受影响。
+            folder = targetFolder
+        } else if policy == .keepBoth {
             // 与 LiveContainer 的「Keep Both」一致：新目录名加序号，两份互不影响
             var index = 2
             while FileManager.default.fileExists(atPath: root.appendingPathComponent(folder).path) {
@@ -470,7 +493,10 @@ final class ContainerManager: ObservableObject {
         // 以前是「先同步删目录、后保存」，容器动辄几百 MB、几万个文件，
         // 在主线程上删十秒起步 —— 系统 watchdog 直接杀进程，
         // 用户看到的就是「点了删除、卡一下、重开应用它还在」，而且记录也永远没被删掉。
-        apps.removeAll { $0.folder == app.folder || $0.bundleIdentifier == app.bundleIdentifier }
+        // 只摘掉用户点掉的这一份。同 bundle id 的其它副本是独立容器，
+        // 之前用 `|| $0.bundleIdentifier == app.bundleIdentifier` 会把它们一起删光。
+        let removingID = app.id
+        apps.removeAll { $0.id == removingID || $0.folder == app.folder }
         save()
         LogStore.shared.info("容器移除：\(app.name)（剩余 \(apps.count) 个），开始清理目录")
 
