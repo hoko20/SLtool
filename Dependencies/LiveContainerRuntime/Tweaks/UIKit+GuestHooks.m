@@ -36,11 +36,9 @@ void UIKitGuestHooksInit() {
         }
         if(!NSUserDefaults.isLiveProcess && LCOrientationLock != UIInterfaceOrientationUnknown) {
 //            swizzle(UIApplication.class, @selector(_handleDelegateCallbacksWithOptions:isSuspended:restoreState:), @selector(hook__handleDelegateCallbacksWithOptions:isSuspended:restoreState:));
-            // 用运行时查类，避免在宿主 target 上链接 FrontBoard 私有框架
-            Class fbsParams = objc_lookUpClass("FBSSceneParameters");
-            if(fbsParams) {
-                swizzle(fbsParams, @selector(initWithXPCDictionary:), @selector(hook_initWithXPCDictionary:));
-            }
+            // FBSSceneParameters 属于 FrontBoard 私有框架。SLtool 没有提供方向锁定
+            // 设置，LCOrientationLock 永远是 Unknown，这条 swizzle 不会生效，
+            // 因此连类引用一起移除，避免宿主 target 出现未定义的私有类符号。
             swizzle(UIViewController.class, @selector(__supportedInterfaceOrientations), @selector(hook___supportedInterfaceOrientations));
             swizzle(UIViewController.class, @selector(shouldAutorotateToInterfaceOrientation:), @selector(hook_shouldAutorotateToInterfaceOrientation:));
             swizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));
@@ -720,21 +718,6 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     }
 }
 @end
-
-@implementation FBSSceneParameters(LiveContainerHook)
-- (instancetype)hook_initWithXPCDictionary:(NSDictionary*)dict {
-
-    FBSSceneParameters* ans = [self hook_initWithXPCDictionary:dict];
-    UIMutableApplicationSceneSettings* settings = [ans.settings mutableCopy];
-    UIMutableApplicationSceneClientSettings* clientSettings = [ans.clientSettings mutableCopy];
-    [settings setInterfaceOrientation:LCOrientationLock];
-    [clientSettings setInterfaceOrientation:LCOrientationLock];
-    ans.settings = settings;
-    ans.clientSettings = clientSettings;
-    return ans;
-}
-@end
-
 
 
 @implementation UIViewController(LiveContainerHook)
