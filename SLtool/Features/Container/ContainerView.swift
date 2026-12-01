@@ -359,13 +359,13 @@ struct ContainerView: View {
             Task { await launch(app) }
         }
         .contextMenu {
-            // 只有包里真的带了 LiveProcess.appex 才显示，避免给出一个必然失败的入口
-            if LiveProcessLauncher.isAvailable() {
-                Button {
-                    openInNewWindow(app)
-                } label: {
-                    Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
-                }
+            // 入口始终显示：contextMenu 的 ViewBuilder 在部分系统版本里对
+            // 条件分支处理不可靠，会把整项吞掉。点击后再按具体原因报错，
+            // 用户至少能看到失败原因，而不是"什么都没有"。
+            Button {
+                openInNewWindow(app)
+            } label: {
+                Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
             }
 
             Button {
@@ -752,6 +752,10 @@ struct ContainerView: View {
     /// 单进程模型下同一个 guest 只能跑一份，这里是另起 LiveProcess 进程，
     /// 二者数据互通（同一个 Data 容器），互不影响 UI。
     private func openInNewWindow(_ app: ContainerApp) {
+        guard LiveProcessLauncher.isAvailable() else {
+            presentError("当前安装包里没有多任务组件（PlugIns/LiveProcess.appex）。需要 0.6.89 及以后的版本，并且是用这个包重新安装过的。")
+            return
+        }
         guard let bundle = manager.appBundleURL(for: app) else {
             presentError("找不到 \(app.name) 的应用包")
             return

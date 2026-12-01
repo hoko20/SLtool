@@ -46,7 +46,13 @@ static NSError *SLLiveProcessError(NSString *message) {
 @synthesize pid = _pid;
 
 + (BOOL)isAvailable {
-    return [self appexBundle] != nil && [self hostClass] != Nil;
+    // 只看包里有没有 appex。
+    // 不把 PKHost 能否拿到作为前置条件：那个类要先 dlopen 私有框架才知道，
+    // 在入口处就算一次既慢又容易把菜单项整个藏掉，用户连报错都看不到。
+    BOOL hasAppex = [self appexBundle] != nil;
+    NSLog(@"[SLtool] LiveProcess isAvailable: appex=%d host=%d",
+          hasAppex, [self hostClass] != Nil);
+    return hasAppex;
 }
 
 /// 包里真实的 appex bundle；没有就是 nil（默认构建就是这种）
@@ -81,10 +87,14 @@ static NSError *SLLiveProcessError(NSString *message) {
         });
     };
 
-    Class hostClass = [LiveProcessLauncher hostClass];
     NSBundle *appex = [LiveProcessLauncher appexBundle];
-    if (!hostClass || !appex) {
-        finish(0, SLLiveProcessError(@"包里没有 LiveProcess.appex，多任务未启用"));
+    if (!appex) {
+        finish(0, SLLiveProcessError(@"当前安装包没有包含 LiveProcess.appex（需要 0.6.89 及以后的版本）"));
+        return;
+    }
+    Class hostClass = [LiveProcessLauncher hostClass];
+    if (!hostClass) {
+        finish(0, SLLiveProcessError(@"系统里找不到 PKHost（PlugInKit 私有框架加载失败），这个系统版本不支持该多任务方式"));
         return;
     }
 
