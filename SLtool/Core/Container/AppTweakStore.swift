@@ -166,8 +166,10 @@ enum AppTweakStore {
         guard fm.fileExists(atPath: oldURL.path) else { return false }
 
         let hadDisabled = oldURL.lastPathComponent.hasSuffix(disabledSuffix)
-        let newName = new.lastPathComponent + (hadDisabled ? disabledSuffix : "")
-        let prefix = new.contains("/") ? String(new.dropLast(new.lastPathComponent.count + 1)) : ""
+        // String 没有 lastPathComponent（那是 URL / NSString 的成员），这里显式转 NSString。
+        let newBase = (new as NSString).lastPathComponent
+        let newName = newBase + (hadDisabled ? disabledSuffix : "")
+        let prefix = new.contains("/") ? String(new.dropLast(newBase.count + 1)) : ""
         let newURL = prefix.isEmpty
             ? globalRoot.appendingPathComponent(newName)
             : globalRoot.appendingPathComponent(prefix).appendingPathComponent(newName)
