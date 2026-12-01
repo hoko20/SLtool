@@ -66,7 +66,11 @@ enum AppTweakStore {
     /// guest 侧 LCBootstrap 会把整份 plist 读成 guestAppInfo，TweakLoader 直接用这个键。
     @discardableResult
     static func writeTweakFolder(to app: ContainerApp) -> Bool {
-        guard let bundle = ContainerManager.shared.appBundleURL(for: app) else { return false }
+        // 不调用 ContainerManager.shared.appBundleURL(for:)：它是 @MainActor 隔离的，
+        // 而这里是静态非隔离上下文。路径本身是纯文件操作，直接按 AppPaths.container 拼。
+        let appDir = AppPaths.container.appendingPathComponent(app.folder, isDirectory: true)
+        let contents = (try? FileManager.default.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil)) ?? []
+        guard let bundle = contents.first(where: { $0.pathExtension == "app" }) else { return false }
         let plist = bundle.appendingPathComponent("LCAppInfo.plist")
         var info = (NSDictionary(contentsOf: plist) as? [String: Any]) ?? [:]
         let names = enabledModuleNames(for: app)
