@@ -101,6 +101,17 @@ jobs:
             exit 1
           fi
 
+      # 确认 scheme 里到底有哪些 target、产物里有没有 LiveProcess 可执行文件。
+      # log 被上面的 grep 过滤过，看不到编译明细，这一步把关键信息打全。
+      - name: Verify build targets
+        run: |
+          echo "=== project targets ==="
+          xcodebuild -project SLtool.xcodeproj -list 2>&1 | head -40
+          echo "=== scheme build targets ==="
+          grep -o 'BuildableName = "[^"]*"' SLtool.xcodeproj/xcshareddata/xcschemes/SLtool.xcscheme 2>/dev/null | sort -u || echo "scheme file not found"
+          echo "=== products ==="
+          ls -la build/Build/Products/Release-iphoneos/ 2>&1 | head -30
+
       - name: Package unsigned IPA
         run: |
           set -e
