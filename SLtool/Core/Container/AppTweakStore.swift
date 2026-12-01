@@ -11,11 +11,19 @@ import Foundation
 /// 里面放指向全局模块库 `Tweaks/` 的**符号链接**（不复制，避免重复占空间）。
 /// 勾选模块 =建链接，取消 =删链接；再把相对路径 `ByApp/<folder>` 写进
 /// 该 App 的 `LCAppInfo.plist`，guest 启动时 TweakLoader 自动加载。
+///
+/// 模块标识用「相对 Tweaks 的路径」（如 `游戏/FLEX.dylib`），符号链接名把 `/`
+/// 换成 `__`，这样自定义文件夹里的模块也能被单个 App 勾选，且不会建嵌套目录。
 enum AppTweakStore {
     private static let globalRoot = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
     private static let byAppRoot = globalRoot
         .appendingPathComponent("ByApp", isDirectory: true)
+
+    /// 模块标识 → 符号链接名（把路径分隔符换成双下划线，避免建嵌套目录）
+    private static func linkName(for module: String) -> String {
+        module.replacingOccurrences(of: "/", with: "__")
+    }
 
     /// 这个 App 专属的插件目录名（相对全局 Tweaks，供 LCTweakFolder 用）
     private static func folderName(for app: ContainerApp) -> String {
@@ -26,11 +34,11 @@ enum AppTweakStore {
         byAppRoot.appendingPathComponent(app.folder, isDirectory: true)
     }
 
-    /// 这个 App 已勾选的模块名（链接名，与全局库里的名字一致）
+    /// 这个 App 已勾选的模块标识集合（相对 Tweaks 的路径）
     static func enabledModuleNames(for app: ContainerApp) -> Set<String> {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: directory(for: app).path) else { return [] }
-        return Set(names.filter { !$0.hasSuffix(".disabled") })
+        return Set(names.map { $0.replacingOccurrences(of: "__", with: "/") })
     }
 
     static func isEnabled(_ module: String, for app: ContainerApp) -> Bool {
@@ -45,7 +53,7 @@ enum AppTweakStore {
         let fm = FileManager.default
         let appDir = directory(for: app)
         try? fm.createDirectory(at: appDir, withIntermediateDirectories: true)
-        let link = appDir.appendingPathComponent(module)
+        let link = appDir.appendingPathComponent(linkName(for: module))
         if enabled {
             let source = globalRoot.appendingPathComponent(module)
             guard fm.fileExists(atPath: source.path) else { return false }
@@ -55,7 +63,10 @@ enum AppTweakStore {
                 return false
             }
         } else {
-            guard fm.fileExists(atPath: link.path) else { return true }
+            // 悬空符号链接 fileExists 返回 false，但 lstat 能看到它，必须照样删掉
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: link.path, isDirectory: &isDirectory)
+                    || (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil else { return true }
             try? fm.removeItem(at: link)
         }
         writeTweakFolder(to: app)

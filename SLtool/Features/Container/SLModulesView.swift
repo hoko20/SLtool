@@ -11,6 +11,9 @@ import UniformTypeIdentifiers
 /// 两种作用域：
 ///   - global：全局模块，对**所有**容器 App 生效（禁用加 .disabled 后缀）
 ///   - app(app)：只对这个 App 生效，勾选状态存在 Tweaks/ByApp/<folder>/ 的符号链接里
+///
+/// 模块可以按自定义文件夹归类：Tweaks 根目录下除 ByApp 外的子目录都是文件夹，
+/// TweakLoader 只加载根目录的模块 + 当前 App 选中文件夹里的模块（递归）。
 struct SLModulesView: View {
     /// nil = 全局模块管理；非 nil = 只管理这个 App 的生效模块
     let app: ContainerApp?
@@ -19,8 +22,13 @@ struct SLModulesView: View {
     @ObservedObject private var manager = ContainerManager.shared
 
     @State private var items: [ModuleItem] = []
+    /// 自定义文件夹名（Tweaks 根目录下的子目录，排除 ByApp）
+    @State private var folders: [String] = []
     @State private var showPicker = false
-    @State private var showFolderPicker = false
+    @State private var showCreateFolder = false
+    @State private var newFolderName = ""
+    /// 本次导入的目标文件夹（"" = 根目录）；点菜单里的文件夹名后记录，选完文件即导入到这里
+    @State private var importFolder = ""
     @State private var signing = false
     @State private var error: String?
     @State private var toast: String?
@@ -28,6 +36,8 @@ struct SLModulesView: View {
     private static let root: URL = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
     private static let disabledSuffix = ".disabled"
+    /// ByApp 是内部目录，不在模块列表显示
+    private static let internalFolder = "ByApp"
 
     /// 给 APP 页的快捷入口用的默认构造（全局模式）
     init(app: ContainerApp? = nil) {
@@ -36,6 +46,8 @@ struct SLModulesView: View {
 
     struct ModuleItem: Identifiable, Hashable {
         let fileURL: URL
+        /// 相对 Tweaks 的路径（含文件夹前缀），如 "游戏/FLEX.dylib"
+        let relativePath: String
         let isFolder: Bool
         let isFramework: Bool
         let isTweak: Bool
@@ -43,7 +55,7 @@ struct SLModulesView: View {
         /// 按 App 模式下，这个模块是否被当前 App 勾选
         let enabledForApp: Bool
 
-        var id: String { fileURL.path }
+        var id: String { relativePath }
 
         var displayName: String {
             let name = fileURL.lastPathComponent
@@ -86,14 +98,22 @@ struct SLModulesView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: item.isFramework
                                       ? "shippingbox.fill"
-                                      : (item.isTweak ? "building.columns.fill" : "doc.fill"))
+                                      : (item.isTweak ? "building.columns.fill" : "folder.fill"))
                                     .font(.system(size: 15))
                                     .foregroundStyle(SLTheme.accent)
                                     .frame(width: 22)
 
-                                Text(item.displayName)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.displayName)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                    if item.relativePath.contains("/") {
+                                        Text(item.relativePath.dropLast(item.displayName.count + 1))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
 
                                 Spacer(minLength: 8)
 
@@ -165,14 +185,25 @@ struct SLModulesView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
+                            importFolder = ""
                             showPicker = true
                         } label: {
-                            Label("选择文件", systemImage: "doc.badge.plus")
+                            Label("导入文件", systemImage: "doc.badge.plus")
+                        }
+                        if !folders.isEmpty {
+                            Menu("导入到文件夹") {
+                                ForEach(folders, id: \.self) { folder in
+                                    Button(folder) {
+                                        importFolder = folder
+                                        showPicker = true
+                                    }
+                                }
+                            }
                         }
                         Button {
-                            showFolderPicker = true
+                            showCreateFolder = true
                         } label: {
-                            Label("选择文件夹", systemImage: "folder.badge.plus")
+                            Label("创建文件夹", systemImage: "folder.badge.plus")
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -191,13 +222,12 @@ struct SLModulesView: View {
                                })
                 .ignoresSafeArea()
             }
-            .sheet(isPresented: $showFolderPicker) {
-                // UTType.folder 让 UIDocumentPicker 进入目录选择模式
-                DocumentPicker(types: [.folder], asCopy: true, onPick: { url in
-                    showFolderPicker = false
-                    Task { await installFolder(url) }
-                })
-                .ignoresSafeArea()
+            .alert("创建文件夹", isPresented: $showCreateFolder) {
+                TextField("文件夹名称", text: $newFolderName)
+                Button("创建") { createFolder() }
+                Button("取消", role: .cancel) { newFolderName = "" }
+            } message: {
+                Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后可用「文件」App 把模块移进去。")
             }
             .task { reload() }
         }
@@ -217,7 +247,7 @@ struct SLModulesView: View {
             get: { toggleOn(for: item) },
             set: { newValue in
                 if isAppScope, let app {
-                    let ok = AppTweakStore.set(item.displayName, enabled: newValue, for: app)
+                    let ok = AppTweakStore.set(item.relativePath, enabled: newValue, for: app)
                     if !ok { error = "勾选失败：全局库里找不到 \(item.displayName)" }
                 } else {
                     setGlobalEnabled(item, enabled: newValue)
@@ -234,30 +264,71 @@ struct SLModulesView: View {
         if !fm.fileExists(atPath: Self.root.path) {
             try? fm.createDirectory(at: Self.root, withIntermediateDirectories: true)
         }
+        // 自定义文件夹 = 根目录下除 ByApp 外的子目录
+        folders = (try? fm.contentsOfDirectory(atPath: Self.root.path))?
+            .filter { name in
+                guard name != Self.internalFolder else { return false }
+                var isDirectory: ObjCBool = false
+                return fm.fileExists(atPath: Self.root.appendingPathComponent(name).path,
+                                     isDirectory: &isDirectory) && isDirectory.boolValue
+            }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            ?? []
+
         let enabledForApp = app.map { AppTweakStore.enabledModuleNames(for: $0) } ?? []
-        let names = (try? fm.contentsOfDirectory(atPath: Self.root.path)) ?? []
-        items = names.compactMap { name in
-            // ByApp 是内部目录，不在模块列表里显示
-            guard name != "ByApp" else { return nil }
-            let url = Self.root.appendingPathComponent(name)
+        // 递归收集：根目录 + 自定义文件夹里的模块（跳过 ByApp 内部目录）
+        var found: [ModuleItem] = []
+        collect(in: Self.root, relativePrefix: "", fm: fm,
+                enabledForApp: enabledForApp, into: &found)
+        items = found
+            .sorted { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }
+    }
+
+    /// 递归扫描一个目录，收集 .dylib / .framework，记录相对 Tweaks 的路径
+    private func collect(in dir: URL,
+                         relativePrefix: String,
+                         fm: FileManager,
+                         enabledForApp: Set<String>,
+                         into result: inout [ModuleItem]) {
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names {
+            // 内部目录不显示；.disabled 的模块在所有作用域都被禁用，
+            // 从列表里剔除，避免 App 模式勾选后因符号链接名不带 .disabled 被 TweakLoader 重新加载
+            if name == Self.internalFolder { continue }
+            if name.hasSuffix(ModuleItem.disabledSuffix) { continue }
+            let url = dir.appendingPathComponent(name)
             var isDirectory: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return nil }
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+
+            if isDirectory.boolValue && !name.hasSuffix(".framework") {
+                // 自定义文件夹：递归进去，路径前缀累加
+                let childPrefix = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
+                collect(in: url, relativePrefix: childPrefix, fm: fm,
+                        enabledForApp: enabledForApp, into: &result)
+                continue
+            }
+
             let enabled = !name.hasSuffix(ModuleItem.disabledSuffix)
             let baseName = enabled ? name : String(name.dropLast(ModuleItem.disabledSuffix.count))
-            return ModuleItem(fileURL: url,
-                              isFolder: isDirectory.boolValue,
-                              isFramework: isDirectory.boolValue && baseName.hasSuffix(".framework"),
-                              isTweak: !isDirectory.boolValue && baseName.hasSuffix(".dylib"),
-                              isEnabled: enabled,
-                              enabledForApp: enabledForApp.contains(baseName))
+            let isFramework = isDirectory.boolValue && baseName.hasSuffix(".framework")
+            let isTweak = !isDirectory.boolValue && baseName.hasSuffix(".dylib")
+            guard isFramework || isTweak else { continue }
+
+            let relativePath = relativePrefix.isEmpty ? baseName : "\(relativePrefix)/\(baseName)"
+            result.append(ModuleItem(fileURL: url,
+                                     relativePath: relativePath,
+                                     isFolder: isDirectory.boolValue,
+                                     isFramework: isFramework,
+                                     isTweak: isTweak,
+                                     isEnabled: enabled,
+                                     enabledForApp: enabledForApp.contains(relativePath)))
         }
-        .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
     private func setGlobalEnabled(_ item: ModuleItem, enabled: Bool) {
         guard item.isEnabled != enabled else { return }
         let newName = enabled ? item.displayName : item.displayName + ModuleItem.disabledSuffix
-        let destination = Self.root.appendingPathComponent(newName)
+        let destination = item.fileURL.deletingLastPathComponent().appendingPathComponent(newName)
         do {
             try FileManager.default.moveItem(at: item.fileURL, to: destination)
             error = nil
@@ -277,15 +348,44 @@ struct SLModulesView: View {
         reload()
     }
 
+    /// 创建文件夹（替代原来会闪退的 UIDocumentPicker 选目录）
+    private func createFolder() {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        newFolderName = ""
+        guard !name.isEmpty else { return }
+        guard name != Self.internalFolder, !name.contains("/") else {
+            error = "文件夹名不能是 \(Self.internalFolder)，也不能包含 /"
+            return
+        }
+        let dir = Self.root.appendingPathComponent(name, isDirectory: true)
+        if FileManager.default.fileExists(atPath: dir.path) {
+            error = "文件夹「\(name)」已经存在"
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            error = nil
+            withAnimation { toast = "已创建文件夹「\(name)」" }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        reload()
+    }
+
     private func install(_ urls: [URL]) async {
         let fm = FileManager.default
-        try? fm.createDirectory(at: Self.root, withIntermediateDirectories: true)
+        // 导入到选定文件夹（或根目录）
+        let targetDir = importFolder.isEmpty
+            ? Self.root
+            : Self.root.appendingPathComponent(importFolder, isDirectory: true)
+        try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        defer { importFolder = "" }
         var failures: [String] = []
 
         for url in urls {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            let destination = Self.root.appendingPathComponent(url.lastPathComponent)
+            let destination = targetDir.appendingPathComponent(url.lastPathComponent)
             do {
                 if fm.fileExists(atPath: destination.path) {
                     try fm.removeItem(at: destination)
@@ -293,41 +393,6 @@ struct SLModulesView: View {
                 try fm.copyItem(at: url, to: destination)
             } catch {
                 failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
-            }
-        }
-
-        reload()
-        if failures.isEmpty {
-            await signAll()
-        } else {
-            error = failures.joined(separator: "\n")
-        }
-    }
-
-    /// 从文件夹导入：把里面的 .dylib / .framework 逐个复制到全局库（只取一层，避免嵌套过深）
-    private func installFolder(_ url: URL) async {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: Self.root, withIntermediateDirectories: true)
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-        let children = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
-        let modules = children.filter { child in
-            child.pathExtension.lowercased() == "dylib" || child.pathExtension.lowercased() == "framework"
-        }
-        guard !modules.isEmpty else {
-            error = "这个文件夹里没有找到 .dylib 或 .framework"
-            return
-        }
-
-        var failures: [String] = []
-        for child in modules {
-            let destination = Self.root.appendingPathComponent(child.lastPathComponent)
-            do {
-                if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-                try fm.copyItem(at: child, to: destination)
-            } catch {
-                failures.append("\(child.lastPathComponent)：\(error.localizedDescription)")
             }
         }
 

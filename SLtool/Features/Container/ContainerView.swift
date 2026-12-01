@@ -142,20 +142,19 @@ struct ContainerView: View {
                     .buttonBorderShape(.circle)
                     .tint(SLTheme.accent)
                 }
-                // 统计卡已从列表顶部移除，改由右上角图标弹出：
-                // 数量/占用与模块入口都在同一个菜单里，列表回归纯应用列表。
+                // 模块管理提到独立图标，点一下直达，不用再进二级菜单找。
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showModules = true } label: {
+                        Image(systemName: "building.columns")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
+                // 统计与排序留在同一个菜单里，列表回归纯应用列表。
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Section {
                             Label("已导入 \(manager.apps.count) 个 · \(manager.totalSizeText)",
                                   systemImage: "shippingbox.fill")
-                        }
-                        Section {
-                            Button {
-                                showModules = true
-                            } label: {
-                                Label("模块管理", systemImage: "building.columns")
-                            }
                         }
                         Section {
                             ForEach(ContainerSortOrder.allCases) { order in
@@ -167,18 +166,8 @@ struct ContainerView: View {
                             }
                         }
                     } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "line.3.horizontal.decrease.circle")
-                                .font(.system(size: 18, weight: .semibold))
-                            if manager.apps.count > 0 {
-                                Text("\(manager.apps.count)")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(3)
-                                    .background(SLTheme.accent, in: Circle())
-                                    .offset(x: 7, y: -6)
-                            }
-                        }
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .font(.system(size: 18, weight: .semibold))
                     }
                 }
             }
@@ -316,21 +305,36 @@ struct ContainerView: View {
                 }
                 .presentationBackground(.clear)
             }
-            .overlay {
-                if let error {
-                    SLErrorDialog(title: "容器应用启动失败",
-                                  message: error,
-                                  onDetail: { showErrorDetail = true },
-                                  onRetry: lastFailureApp == nil ? nil : {
-                                      self.error = nil
-                                      guard let app = lastFailureApp else { return }
-                                      Task { await performLaunch(app) }
-                                  },
-                                  onClose: { self.error = nil })
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            // 启动失败弹窗同样从 .overlay 改为独立 fullScreenCover：
+            // 挂在 NavigationStack .overlay 上时，List 的手势识别器会抢先命中触摸，
+            // 表现为「查看详情 / 关闭」看得见但点不动。独立 presentation 有完整 hitTest 链。
+            .fullScreenCover(isPresented: Binding(get: { error != nil },
+                                                  set: { if !$0 { error = nil } })) {
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { error = nil }
+                    if let error {
+                        SLErrorDialog(title: "容器应用启动失败",
+                                      message: error,
+                                      onDetail: {
+                                          // 先收起全屏弹窗，再弹出详情 sheet，避免被全屏层盖住
+                                          self.error = nil
+                                          DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                              showErrorDetail = true
+                                          }
+                                      },
+                                      onRetry: lastFailureApp == nil ? nil : {
+                                          self.error = nil
+                                          guard let app = lastFailureApp else { return }
+                                          Task { await performLaunch(app) }
+                                      },
+                                      onClose: { self.error = nil })
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
                 }
+                .presentationBackground(.clear)
             }
-            .animation(.easeOut(duration: 0.2), value: error != nil)
         }
     }
 
