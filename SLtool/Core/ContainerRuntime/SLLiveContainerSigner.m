@@ -1,5 +1,16 @@
 #import "SLLiveContainerSigner.h"
-#import <ZSign/zsigner.h>
+
+/// ZSigner 的接口声明（与 Dependencies/ZSign/Sources/include/zsigner.h 完全一致）。
+/// 不 import 那个头文件是因为 SPM public header 的 module map 在主 target 里
+/// 没有稳定路径；ObjC 方法的链接符号只由 selector 决定，重复声明等价。
+/// 用编译期调用而不是 NSClassFromString，是为了让链接器一定保留 ZSigner 的实现。
+@interface ZSigner : NSObject
++ (id)signWithAppPath:(NSString *)appPath
+             bundleId:(NSString *)bundleId
+                 cert:(NSData *)key
+                 pass:(NSString *)pass
+    completionHandler:(void (^)(BOOL success, NSError *error))completionHandler;
+@end
 
 @implementation SLLiveContainerSigner
 
@@ -9,8 +20,7 @@
              password:(NSString *)password
            completion:(void (^)(BOOL, NSString * _Nullable))completion {
     if (!completion) return;
-    // ZSigner 内部在全局队列上跑签名，回调已经在主线程；这里再兜一层，
-    // 避免 zsign 版本差异导致回调线程不确定。
+
     [ZSigner signWithAppPath:appPath
                     bundleId:bundleID
                         cert:p12
