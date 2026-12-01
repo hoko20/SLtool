@@ -77,6 +77,17 @@ jobs:
           xcodegen version 2>/dev/null || brew install xcodegen
           xcodegen version
 
+      # 重跑同一个 job 时，runner 上残留的 xcframework 解压目录会让
+      # SwiftPM 报 "already exists in file system" 并直接判依赖解析失败。
+      # 只清 artifacts（zip 解压产物），repositories 缓存保留，不会重新 clone。
+      - name: Clean stale SPM artifacts
+        run: |
+          CACHE="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          if [ -d "$CACHE" ]; then
+            echo "清理 $CACHE"
+            rm -rf "$CACHE"
+          fi
+
       - name: Generate project
         run: xcodegen generate
 
