@@ -762,8 +762,10 @@ struct ContainerView: View {
         }
         let launcher = LiveProcessLauncher()
         multiTaskLaunchers.append(launcher)
-        launcher.launchGuestAtBundlePath(bundle.path,
-                                        containerPath: data.path) { pid, error in
+        // Swift 会把 ObjC 的 launchGuestAtBundlePath:containerPath:completion:
+        // 按 omit-needless-words 规则导入成 launchGuest(atBundlePath:...)
+        launcher.launchGuest(atBundlePath: bundle.path,
+                             containerPath: data.path) { pid, error in
             if let error {
                 presentError("多任务启动失败：\(error.localizedDescription)")
                 multiTaskLaunchers.removeAll { $0 === launcher }
