@@ -35,6 +35,22 @@ struct SLModulesView: View {
     /// 重命名弹窗：记录正在改的条目和新名字
     @State private var renameItem: ModuleItem?
     @State private var renameText = ""
+    /// guest 上一轮加载失败记录：模块文件名 → 错误原因
+    @State private var loadErrors: [String: String] = [:]
+    /// 每个模块缺失的依赖（相对路径 → 缺失项），后台扫描后回填
+    @State private var missingDeps: [String: [ModuleInspector.Dependency]] = [:]
+
+    /// guest 写出的失败报告结构（TweakLoader.m 的 .load-errors.json）
+    private struct LoadReport: Decodable {
+        struct Entry: Decodable {
+            let module: String
+            let error: String
+        }
+        let time: Double
+        let errors: [Entry]
+    }
+
+    private static let loadErrorFile = ".load-errors.json"
 
     private static let root: URL = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
@@ -47,7 +63,7 @@ struct SLModulesView: View {
         self.app = app
     }
 
-    struct ModuleItem: Identifiable, Hashable {
+    struct ModuleItem: Identifiable, Hashable, Sendable {
         let fileURL: URL
         /// 相对 Tweaks 的路径（含文件夹前缀），如 "游戏/FLEX.dylib"
         let relativePath: String
@@ -120,11 +136,13 @@ struct SLModulesView: View {
                     } else {
                         ForEach(items) { item in
                             HStack(spacing: 10) {
-                                Image(systemName: item.isFramework
-                                      ? "shippingbox.fill"
-                                      : (item.isTweak ? "building.columns.fill" : "folder.fill"))
+                                Image(systemName: loadErrors[item.displayName] != nil
+                                      ? "xmark.octagon.fill"
+                                      : (item.isFramework ? "shippingbox.fill"
+                                                          : (item.isTweak ? "building.columns.fill" : "folder.fill")))
                                     .font(.system(size: 15))
-                                    .foregroundStyle(SLTheme.accent)
+                                    .foregroundStyle(loadErrors[item.displayName] != nil
+                                                     ? SLTheme.danger : SLTheme.accent)
                                     .frame(width: 22)
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -136,6 +154,19 @@ struct SLModulesView: View {
                                             .font(.system(size: 10))
                                             .foregroundStyle(.tertiary)
                                             .lineLimit(1)
+                                    }
+                                    // 加载失败优先于依赖提示：失败是既成事实，依赖缺失是预测
+                                    if let failure = loadErrors[item.displayName] {
+                                        Label(shortError(failure), systemImage: "xmark.octagon.fill")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(SLTheme.danger)
+                                            .lineLimit(2)
+                                    } else if let missing = missingDeps[item.relativePath], !missing.isEmpty {
+                                        Label(dependencyHint(missing),
+                                              systemImage: "exclamationmark.triangle.fill")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(SLTheme.warning)
+                                            .lineLimit(2)
                                     }
                                 }
 
@@ -169,10 +200,10 @@ struct SLModulesView: View {
                     }
                 } footer: {
                     Text(isAppScope
-                         ? "勾选后只对「\(app?.name ?? "")」生效，模块文件本身仍在全局库里，不会复制。"
-                         + "关闭不会删除文件；dylib 必须和 SLtool 用同一张证书签名，导入时会自动签。"
-                         : "这里勾选的模块对所有容器应用生效；也可以在单个应用的设置里只给它启用某些模块。"
-                         + "禁用不会删除文件；dylib 必须和 SLtool 用同一张证书签名，导入时会自动签。")
+                         ? "勾选后只对「\(app?.name ?? "")」生效，模块文件仍在全局库里，不会复制。"
+                         + "标红表示上次加载失败，标黄表示缺运行时依赖。"
+                         : "这里勾选的模块对所有容器应用生效，也可以在单个应用的设置里单独启用。"
+                         + "标红＝上次加载失败；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
@@ -342,6 +373,56 @@ struct SLModulesView: View {
                 enabledForApp: enabledForApp, into: &found)
         items = found
             .sorted { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }
+        reloadLoadErrors()
+        checkDependencies()
+    }
+
+    /// 读 guest 上一轮写下的失败记录（TweakLoader.m 的 .load-errors.json）
+    private func reloadLoadErrors() {
+        let url = Self.root.appendingPathComponent(Self.loadErrorFile)
+        guard let data = try? Data(contentsOf: url),
+              let report = try? JSONDecoder().decode(LoadReport.self, from: data) else {
+            loadErrors = [:]
+            return
+        }
+        var map: [String: String] = [:]
+        for entry in report.errors {
+            map[entry.module] = entry.error
+        }
+        loadErrors = map
+    }
+
+    /// 后台解析每个模块的 LC_LOAD_DYLIB，标出缺失的依赖。
+    /// 只读头部几 KB（见 ModuleInspector），模块再多也不会把内存顶起来。
+    private func checkDependencies() {
+        let snapshot = items
+        guard !snapshot.isEmpty else {
+            missingDeps = [:]
+            return
+        }
+        Task.detached(priority: .utility) {
+            var result: [String: [ModuleInspector.Dependency]] = [:]
+            for item in snapshot {
+                let missing = ModuleInspector.missingDependencies(forModuleAt: item.fileURL,
+                                                                  isFramework: item.isFramework)
+                if !missing.isEmpty { result[item.relativePath] = missing }
+            }
+            let final = result
+            await MainActor.run { self.missingDeps = final }
+        }
+    }
+
+    private func shortError(_ text: String) -> String {
+        let first = text.split(separator: "\n").first.map(String.init) ?? text
+        return first.count > 120 ? String(first.prefix(120)) + "…" : first
+    }
+
+    private func dependencyHint(_ missing: [ModuleInspector.Dependency]) -> String {
+        guard let head = missing.first else { return "" }
+        let prefix = missing.count > 1 ? "缺 \(missing.count) 个依赖：" : "缺依赖："
+        let suffix = head.isJailbreakOnly ? "（需越狱环境）" : ""
+        let more = missing.count > 1 ? " 等" : ""
+        return prefix + head.shortPath + suffix + more
     }
 
     /// 递归扫描一个目录，收集 .dylib / .framework，记录相对 Tweaks 的路径

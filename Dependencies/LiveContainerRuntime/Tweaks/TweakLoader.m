@@ -6,6 +6,11 @@
 #include <objc/runtime.h>
 #import "utils.h"
 
+/// 加载失败记录。guest 写、宿主读：模块页据此把出错的模块标红。
+/// 放在 Tweaks 根目录，但遍历时要显式跳过，否则会把自己当成模块去 dlopen、
+/// 并在「全部成功」分支把上一轮的失败记录清掉。
+static NSString *const SLLoadErrorFileName = @".load-errors.json";
+
 static NSString *loadTweakAtURL(NSURL *url) {
     NSString *tweakPath = url.path;
     NSString *tweak = tweakPath.lastPathComponent;
@@ -52,7 +57,7 @@ static void loadTweaksRecursively(NSURL *folderURL, NSMutableArray *errors) {
         } else {
             NSString *error = loadTweakAtURL(fileURL);
             if (error) {
-                [errors addObject:error];
+                [errors addObject:@{@"module": name, @"error": error}];
             }
         }
     }
@@ -94,7 +99,14 @@ void SLLoadGuestTweaks(void) {
     includingPropertiesForKeys:@[] options:0 error:nil];
     NSString *tweakFolderName = NSUserDefaults.guestAppInfo[@"LCTweakFolder"];
     
-    if([globalTweaks count] <= 1 && tweakFolderName.length == 0) {
+    // 元数据文件不算可加载项，否则「只有失败记录」也会走完整流程并把自己清掉
+    NSUInteger loadableCount = 0;
+    for (NSURL *u in globalTweaks) {
+        NSString *n = u.lastPathComponent;
+        if ([n isEqualToString:@"TweakLoader.dylib"] || [n isEqualToString:SLLoadErrorFileName]) continue;
+        loadableCount++;
+    }
+    if(loadableCount == 0 && tweakFolderName.length == 0) {
         // nothing to load
         return;
     }
@@ -127,13 +139,16 @@ void SLLoadGuestTweaks(void) {
             // skip loading myself
             continue;
         }
+        if ([name isEqualToString:SLLoadErrorFileName]) {
+            continue;
+        }
         if ([name hasSuffix:@".disabled"]) {
             NSLog(@"Skipping disabled global tweak %@", name);
             continue;
         }
         NSString *error = loadTweakAtURL(fileURL);
         if (error) {
-            [errors addObject:error];
+            [errors addObject:@{@"module": name, @"error": error}];
         }
     }
 
@@ -144,10 +159,27 @@ void SLLoadGuestTweaks(void) {
         loadTweaksRecursively([NSURL fileURLWithPath:tweakFolder], errors);
     }
 
+    // 失败清单回写给宿主：模块页据此把出错的模块标红。
+    // guest 的 NSHomeDirectory 被 hook 到自己的容器，这里用 LC_GLOBAL_TWEAKS_FOLDER
+    // 这个绝对路径（宿主 Documents/Tweaks），宿主读的是同一个文件。
+    NSString *errorLogPath = [globalTweakFolder stringByAppendingPathComponent:SLLoadErrorFileName];
     if (errors.count > 0) {
+        NSDictionary *payload = @{
+            @"time": @([[NSDate date] timeIntervalSince1970]),
+            @"errors": errors
+        };
+        NSData *json = [NSJSONSerialization dataWithJSONObject:payload
+                                                       options:NSJSONWritingPrettyPrinted
+                                                         error:nil];
+        [json writeToFile:errorLogPath atomically:YES];
+
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSString *error = [errors componentsJoinedByString:@"\n"];
+            NSArray *messages = [errors valueForKey:@"error"];
+            NSString *error = [messages componentsJoinedByString:@"\n"];
             showDlerrAlert(error);
         });
+    } else {
+        // 本轮全部加载成功，清掉上一轮留下的失败记录
+        [NSFileManager.defaultManager removeItemAtPath:errorLogPath error:nil];
     }
 }
