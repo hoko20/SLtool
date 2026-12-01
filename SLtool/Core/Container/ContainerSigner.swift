@@ -30,6 +30,32 @@ private enum ZSignBridge {
     }
 }
 
+/// 给容器模块（Tweak dylib / framework 内二进制）签名。
+/// 与 LiveContainer 的 `LCUtils signFilesWithZSignWithURLs` 同一条链路：
+/// 裸 Mach-O 必须和宿主同证书，dyld 才允许 dlopen 进当前进程。
+enum ModuleSigner {
+    static func sign(paths: [String], account: AccountState?) async throws {
+        guard !paths.isEmpty else { return }
+        let identity = try ContainerSigner.signingIdentity(account: account)
+        let p12 = try identity.keyStore.exportP12(password: identity.password)
+        let password = (identity.keyStore.password?.isEmpty == false)
+            ? identity.keyStore.password! : identity.password
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            SLLiveContainerSigner.signMachOPaths(paths,
+                                                  bundleID: bundleID,
+                                                  p12: p12,
+                                                  password: password) { success, message in
+                if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: SLToolError.message(message ?? "模块签名失败"))
+                }
+            }
+        }
+    }
+}
+
 /// 给容器里的 guest 重新签名。
 ///
 /// LiveContainer 的完整流程是：导入 → dylibify（filetype→MH_DYLIB）→ **用证书重签** → 运行时 dlopen。

@@ -227,6 +227,14 @@ struct SettingsView: View {
     private var toolsSection: some View {
         Section("其他") {
             NavigationLink {
+                SLModulesView()
+            } label: {
+                SLRow(icon: "building.columns.fill",
+                      title: "模块管理",
+                      subtitle: "导入并启用 dylib 插件，注入所有容器应用")
+            }
+
+            NavigationLink {
                 BackupView()
             } label: {
                 SLRow(icon: "archivebox.fill",
