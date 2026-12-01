@@ -175,10 +175,8 @@ struct SettingsView: View {
             } label: {
                 SLRow(icon: "checkmark.seal.fill",
                       tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
-                      title: "签名证书",
-                      subtitle: "创建、导出与容器身份对齐",
-                      value: ImportedCertificateStore.activeDescription(),
-                      showsChevron: true)
+                      title: "证书与容器",
+                      subtitle: "创建、导出与身份对齐")
             }
 
             NavigationLink {
@@ -249,8 +247,7 @@ struct SettingsView: View {
                       tint: SLTheme.warning,
                       title: "缓存管理",
                       subtitle: "逐项查看并清理缓存、日志与凭据",
-                      value: model.cacheSizeText,
-                      showsChevron: true)
+                      value: model.cacheSizeText)
             }
 
             NavigationLink {

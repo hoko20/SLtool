@@ -10,7 +10,6 @@ struct ContainerView: View {
     @State private var confirmDelete: ContainerApp?
     @State private var launching: String?
     @State private var preparingCertificate = false
-    @State private var showDeleteConfirm = false
     @State private var toast: String?
     @State private var showErrorDetail = false
     @State private var showCertificate = false
@@ -258,8 +257,15 @@ struct ContainerView: View {
                     presentError(message)
                 }
             }
-            .overlay {
-                if showDeleteConfirm, let app = confirmDelete {
+            // 删除确认改成独立的 fullScreenCover：
+            // 它从 swipeActions 触发，滑动手势尚未收尾时挂在同一视图的 .overlay 上，
+            // 会被 List 的手势识别器抢先命中，表现为按钮“看得见但点不动”。
+            // 独立 presentation 有自己完整的 hitTest 链，与导入弹窗一致。
+            .fullScreenCover(item: $confirmDelete) { app in
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { cancelDelete() }
                     SLConfirmDialog(title: "删除 \(app.name)？",
                                     message: "只删除本机容器里的副本，不影响已安装到桌面的应用。"
                                         + (manager.apps.filter { $0.bundleIdentifier == app.bundleIdentifier }.count > 1
@@ -272,6 +278,7 @@ struct ContainerView: View {
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
+                .presentationBackground(.clear)
             }
             .overlay {
                 if let error {
@@ -287,7 +294,6 @@ struct ContainerView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
             .animation(.easeOut(duration: 0.2), value: error != nil)
         }
     }
@@ -698,26 +704,18 @@ struct ContainerView: View {
     // MARK: - 动作
 
     private func presentDelete(_ app: ContainerApp) {
-        withAnimation(.easeOut(duration: 0.18)) {
+        // swipe 按钮点下时列表还在收尾，立即切换 presentation 会被系统合并进同一帧，
+        // 弹窗虽然出现但 hitTest 仍指向列表。延后一帧再呈现，和导入弹窗同款处理。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             confirmDelete = app
-            showDeleteConfirm = true
         }
     }
 
     private func cancelDelete() {
-        withAnimation(.easeOut(duration: 0.16)) {
-            showDeleteConfirm = false
-        }
-        // 等遮罩淡出后再清数据，避免行被移除时弹窗还在画
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            confirmDelete = nil
-        }
+        confirmDelete = nil
     }
 
     private func dismissDelete(removing app: ContainerApp) {
-        withAnimation(.easeOut(duration: 0.16)) {
-            showDeleteConfirm = false
-        }
         confirmDelete = nil
         // 先让弹窗退场，再驱动行删除：两步同时在一次布局里发生最容易出现残影
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {

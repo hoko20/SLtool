@@ -57,7 +57,7 @@ struct CertificateView: View {
             .padding(18)
         }
         .background(SLTheme.background)
-        .navigationTitle("签名证书")
+        .navigationTitle("证书与容器")
         .navigationBarTitleDisplayMode(.inline)
         .overlay(alignment: .top) { toastView }
         .overlay { confirmOverlay }
