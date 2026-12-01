@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
+#include <unistd.h>
+#include <limits.h>
 #include <objc/runtime.h>
 #import "utils.h"
 
@@ -76,18 +78,16 @@ static void showDlerrAlert(NSString *error) {
     objc_setAssociatedObject(alert, @"window", window, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
- __attribute__((constructor))
-static void TweakLoaderConstructor() {
+// LC 原版把本文件编进 TweakLoader.dylib，由 guest 的 LC_LOAD_DYLIB 在 dyld
+// 加载 guest 时触发 constructor。SLtool 把它链进宿主，改为由 invokeAppMain
+// 在 guest dlopen 成功、进入 main 之前显式调用（见 LCBootstrap.m）。
+void SLLoadGuestTweaks(void) {
     const char *tweakFolderC = getenv("LC_GLOBAL_TWEAKS_FOLDER");
+    if (!tweakFolderC) return;
     NSString *globalTweakFolder = @(tweakFolderC);
     unsetenv("LC_GLOBAL_TWEAKS_FOLDER");
     
-    if([NSUserDefaults.guestAppInfo[@"dontInjectTweakLoader"] boolValue]) {
-        // don't load any tweak since tweakloader is loaded after all initializers
-        NSLog(@"Skip loading tweaks");
-        return;
-    }
-    
+
     NSMutableArray *errors = [NSMutableArray new];
     
     NSArray<NSURL *> *globalTweaks = [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:globalTweakFolder]
@@ -108,10 +108,14 @@ static void TweakLoaderConstructor() {
     }
     char substratePath[PATH_MAX];
     snprintf(substratePath, sizeof(substratePath), "%s/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", lcMainBundlePath);
-    dlopen(substratePath, RTLD_LAZY | RTLD_GLOBAL);
-    const char *substrateError = dlerror();
-    if (substrateError) {
-        [errors addObject:@(substrateError)];
+    // SLtool 不随包分发 CydiaSubstrate：只有用户自己放进 Frameworks 时才加载，
+    // 否则每次启动插件都会弹一条无意义的 "image not found" 报错。
+    if (access(substratePath, F_OK) == 0) {
+        dlopen(substratePath, RTLD_LAZY | RTLD_GLOBAL);
+        const char *substrateError = dlerror();
+        if (substrateError) {
+            [errors addObject:@(substrateError)];
+        }
     }
 
     // Load global tweaks

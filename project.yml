@@ -41,10 +41,8 @@ targets:
           # 宿主里没有这些类，编进来会导致 +load 阶段崩溃
           - "Support/**"
           - "LiveProcess/**"
-          # TweakLoader 的 constructor 没有 lcGuestAppId 守卫，宿主冷启动时会
-          # 读取空的 LC_GLOBAL_TWEAKS_FOLDER 并崩溃。其余 Tweak 的 constructor
-          # 都有 `if(!NSUserDefaults.lcGuestAppId) return;`，宿主启动时自动休眠。
-          - "Tweaks/TweakLoader.m"
+          # TweakLoader 已改成显式函数 SLLoadGuestTweaks，由 invokeAppMain 在
+          # guest dlopen 之后调用，不再在宿主冷启动时读空的 LC_GLOBAL_TWEAKS_FOLDER。
           # DocumentPicker 引用 LinkPresentation 私有类，只提供文档选择器增强，
           # 与 guest 启动无关，继续排除。
           - "Tweaks/DocumentPicker.m"

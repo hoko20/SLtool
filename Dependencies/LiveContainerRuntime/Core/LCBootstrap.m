@@ -31,6 +31,9 @@ extern void slGuestJournalWriteException(NSException *exception);
 extern void slClearGuestIntentMarker(void);
 /// LC 原版由 TweakLoader 在 guest dlopen 时触发；SLtool 链进宿主后需在这里显式调用
 extern void UIKitGuestHooksInit(void);
+/// LC 原版由 TweakLoader.dylib 的 constructor 在 guest dlopen 时加载用户 dylib 插件；
+/// SLtool 链进宿主后由这里显式调用，时机同样是 guest 已加载、main 尚未进入。
+extern void SLLoadGuestTweaks(void);
 
 extern char **environ;
 static int (*appMain)(int, char**, char**);
@@ -732,6 +735,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         }
     }
     
+    // LC 原版：TweakLoader.dylib 随 guest 一起被 dyld 加载，constructor 在这里触发，
+    // 把 ~/Documents/Tweaks 下的 dylib/framework 注入进程（早于 guest 的 main）。
+    SLLoadGuestTweaks();
+
     // Fix dynamic properties of some apps
     [NSUserDefaults performSelector:@selector(initialize)];
 

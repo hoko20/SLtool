@@ -248,7 +248,7 @@ static NSString *slBuildFailureReport(NSString *journal,
             if (parts.count >= 2) {
                 NSScanner *s = [NSScanner scannerWithString:parts[0]];
                 unsigned long long base = 0;
-                if ([s scanHexInt64:&base]) {
+                if ([s scanHexLongLong:&base]) {
                     [modules addObject:@[@(base), parts[1]]];
                 }
             }
