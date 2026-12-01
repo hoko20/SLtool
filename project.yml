@@ -137,8 +137,11 @@ targets:
 schemes:
   SLtool:
     build:
+      # LiveProcessExtension 只参与编译验证，不在 SLtool.dependencies 里，
+      # 所以不会被拷进 Payload/SLtool.app/PlugIns。
       targets:
         SLtool: all
+        LiveProcessExtension: all
     run:
       config: Debug
     archive:
