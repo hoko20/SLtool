@@ -302,6 +302,17 @@ static NSString *slBuildFailureReport(NSString *journal,
     }
     if (frames.count > 0) {
         [report appendFormat:@"\n调用栈：%@", [frames componentsJoinedByString:@"\n  "]];
+        // TCC 的隐私违规终止有唯一标识，直接钉死根因，不必再逐帧分析
+        for (NSString *frame in frames) {
+            if ([frame containsString:@"CRASHING_DUE_TO_PRIVACY_VIOLATION"] ||
+                [frame containsString:@"tccd_send"]) {
+                [report appendString:@"\n已识别：TCC 隐私违规终止。guest 调用了相机/麦克风/相册等受保护 API，"
+                                      "但宿主 Info.plist 缺少对应的 NS*UsageDescription。"
+                                      "本版已按 LiveContainer 原版补齐全部 33 个权限描述键；"
+                                      "若仍出现，说明缺的是新版键，把调用栈发来即可。"];
+                break;
+            }
+        }
     } else {
         // 没有 F 行（老 journal / dladdr 失败）才退回地址 + 镜像表匹配
         NSMutableArray<NSString *> *rawFrames = [NSMutableArray array];

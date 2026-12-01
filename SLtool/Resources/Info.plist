@@ -54,6 +54,77 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于与当前设备建立连接，完成应用安装与刷新。</string>
+	<!--
+	    LiveContainer 原版做法：容器内 guest 是 dlopen 进宿主进程的，tccd 按审计令牌
+	    认定客户端是宿主，读的是宿主 Info.plist。guest 调用相机/麦克风/相册等 TCC API
+	    时若这里没有对应的用法描述，TCC 会直接 __CRASHING_DUE_TO_PRIVACY_VIOLATION__
+	    终止进程（SIGABRT，栈里可见 TCC → libxpc → libdispatch → _pthread_wqthread）。
+	    这些键必须与 LiveContainer/Info.plist 保持一致。
+	-->
+	<key>NFCReaderUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSFallDetectionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSGKFriendListUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHealthClinicalHealthRecordsShareUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHomeKitUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSIdentityUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSNearbyInteractionAllowOnceUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSNearbyInteractionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSSensorKitUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSSiriUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remotepairing._tcp</string>
