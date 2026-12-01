@@ -135,6 +135,8 @@ targets:
         # SKIP_INSTALL: YES
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
+        # tool 默认可能只认 macOS，显式钉死到 iOS，否则 iphoneos SDK 下会被跳过
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         # UIKit 等系统 framework 靠 #import 的 autolink；
         # dynamic_lookup 让 liblaunch / PluginKit 这类私有符号留到运行期解析，
         # 否则链接阶段会报 undefined symbol。

@@ -109,8 +109,13 @@ jobs:
           xcodebuild -project SLtool.xcodeproj -list 2>&1 | head -40
           echo "=== scheme build targets ==="
           grep -o 'BuildableName = "[^"]*"' SLtool.xcodeproj/xcshareddata/xcschemes/SLtool.xcscheme 2>/dev/null | sort -u || echo "scheme file not found"
-          echo "=== products ==="
-          ls -la build/Build/Products/Release-iphoneos/ 2>&1 | head -30
+          echo "=== appex 编译痕迹（来自完整 compile.log）==="
+          grep -c "LiveProcess" compile.log 2>/dev/null || echo 0
+          grep -E "CompileC.*LiveProcess|Ld .*LiveProcess|error:.*LiveProcess" compile.log 2>/dev/null | head -8 || true
+          echo "=== products（过滤中间产物）==="
+          ls -1 build/Build/Products/Release-iphoneos/ 2>/dev/null | grep -vE '\.(o|a|dylib|swiftmodule|h|modulemap)$' | head -20 || true
+          echo "=== 可执行文件 ==="
+          find build/Build/Products/Release-iphoneos -maxdepth 1 -type f -perm +111 -print 2>/dev/null | head -10 || true
 
       - name: Package unsigned IPA
         run: |
