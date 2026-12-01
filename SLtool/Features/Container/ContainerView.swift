@@ -300,18 +300,13 @@ struct ContainerView: View {
     private var sortMenu: some View {
         Menu {
             ForEach(ContainerSortOrder.allCases) { order in
-                Button {
-                    manager.sortOrder = order
-                } label: {
-                    HStack(spacing: 6) {
-                        Label(order.title, systemImage: order.icon)
-                        if manager.sortOrder == order {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(SLTheme.accent)
-                        }
-                    }
+                // Toggle 在系统菜单里原生把对勾放在最右侧（文字左侧不动），
+                // 用主题色 tint 避免默认黑色对勾不协调。
+                Toggle(isOn: Binding(get: { manager.sortOrder == order },
+                                     set: { if $0 { manager.sortOrder = order } })) {
+                    Label(order.title, systemImage: order.icon)
                 }
+                .tint(SLTheme.accent)
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
