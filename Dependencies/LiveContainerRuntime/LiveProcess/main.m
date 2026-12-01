@@ -151,3 +151,12 @@ int NSExtensionMain(int argc, char *argv[], char *envp[], char *apple[]) {
     int (*orig_NSExtensionMain)(int argc, char * argv[]) = dlsym(RTLD_NEXT, "NSExtensionMain");
     return orig_NSExtensionMain(argc, argv);
 }
+
+// SLtool 把这个 target 编成 tool（见 project.yml 里的说明），可执行文件必须
+// 有 main 入口；真正作为 appex 被系统拉起时走的是上面的 NSExtensionMain，
+// 不会经过这里。两条路最终都进 LiveProcessMain。
+extern char **environ;
+
+int main(int argc, char *argv[]) {
+    return NSExtensionMain(argc, argv, environ, NULL);
+}
