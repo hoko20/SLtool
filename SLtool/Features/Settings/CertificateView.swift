@@ -158,8 +158,7 @@ struct CertificateView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .buttonStyle(.glass)
                     .disabled(exportingBundle || !model.signedIn)
 
                     Button {
@@ -174,8 +173,7 @@ struct CertificateView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .buttonStyle(.glass)
                     .disabled(exportingBundle)
                 }
 

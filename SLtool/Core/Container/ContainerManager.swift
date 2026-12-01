@@ -500,6 +500,8 @@ final class ContainerManager: ObservableObject {
         save()
         LogStore.shared.info("容器移除：\(app.name)（剩余 \(apps.count) 个），开始清理目录")
 
+        // 这个 App 的专属插件目录（LCTweakFolder）也一并清掉
+        AppTweakStore.removeData(for: app)
         guard safeToDelete else { return }
         Task.detached(priority: .utility) {
             ContainerManager.deleteDirectory(dir)

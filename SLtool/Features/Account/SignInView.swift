@@ -365,8 +365,7 @@ struct SignInView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .buttonStyle(.glass)
 
                     if let phone = vm.phoneNumbers.first {
                         Button {

@@ -90,8 +90,7 @@ struct SLConfirmDialog: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .buttonStyle(.glass)
 
                 Button(action: onConfirm) {
                     Text(confirmTitle)
@@ -100,8 +99,7 @@ struct SLConfirmDialog: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .buttonStyle(.glass)
             }
         }
         .padding(20)
@@ -154,8 +152,7 @@ struct SLErrorDialog: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .buttonStyle(.glass)
 
                 if let onRetry {
                     Button(action: onRetry) {
@@ -165,8 +162,7 @@ struct SLErrorDialog: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .buttonStyle(.glass)
                 }
 
                 Button(action: onClose) {
@@ -241,7 +237,6 @@ struct SLImportChoiceDialog: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .buttonStyle(.glass)
     }
 }

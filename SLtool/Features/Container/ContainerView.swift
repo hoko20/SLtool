@@ -29,6 +29,9 @@ struct ContainerView: View {
     @State private var settingsApp: ContainerApp?
     @State private var dataBrowserApp: ContainerApp?
     @State private var homeScreenApp: ContainerApp?
+    /// APP 页快捷入口：模块管理（全局）与某个 App 的模块选择
+    @State private var showModules = false
+    @State private var modulesForApp: ContainerApp?
     /// 底部说明卡是否展开（默认收起成一行，只显示数量与占用）
     @AppStorage("container.footerExpanded") private var footerExpanded = false
 
@@ -80,15 +83,6 @@ struct ContainerView: View {
     var body: some View {
         NavigationStack {
             List {
-                // 导入数量/占用是进入页面最先想看的总览，放在列表顶部；
-                // 之前压在列表最下方，应用一多就要滑到底才能看见。
-                Section {
-                    footerCard
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
-
                 if manager.apps.isEmpty {
                     SLEmptyState(icon: "shippingbox",
                                  title: "容器里还没有应用",
@@ -148,8 +142,44 @@ struct ContainerView: View {
                     .buttonBorderShape(.circle)
                     .tint(SLTheme.accent)
                 }
+                // 统计卡已从列表顶部移除，改由右上角图标弹出：
+                // 数量/占用与模块入口都在同一个菜单里，列表回归纯应用列表。
                 ToolbarItem(placement: .topBarTrailing) {
-                    sortMenu
+                    Menu {
+                        Section {
+                            Label("已导入 \(manager.apps.count) 个 · \(manager.totalSizeText)",
+                                  systemImage: "shippingbox.fill")
+                        }
+                        Section {
+                            Button {
+                                showModules = true
+                            } label: {
+                                Label("模块管理", systemImage: "building.columns")
+                            }
+                        }
+                        Section {
+                            ForEach(ContainerSortOrder.allCases) { order in
+                                Toggle(isOn: Binding(get: { manager.sortOrder == order },
+                                                     set: { if $0 { manager.sortOrder = order } })) {
+                                    Label(order.title, systemImage: order.icon)
+                                }
+                                .tint(SLTheme.accent)
+                            }
+                        }
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 18, weight: .semibold))
+                            if manager.apps.count > 0 {
+                                Text("\(manager.apps.count)")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(3)
+                                    .background(SLTheme.accent, in: Circle())
+                                    .offset(x: 7, y: -6)
+                            }
+                        }
+                    }
                 }
             }
             .fullScreenCover(item: $duplicateImport) { item in
@@ -204,6 +234,12 @@ struct ContainerView: View {
                             }
                         }
                 }
+            }
+            .sheet(isPresented: $showModules) {
+                SLModulesView(app: nil)
+            }
+            .sheet(item: $modulesForApp) { app in
+                SLModulesView(app: app)
             }
             .sheet(item: $settingsApp) { app in
                 ContainerAppSettingsView(app: app)
@@ -300,26 +336,6 @@ struct ContainerView: View {
 
     // MARK: - 片段
 
-    /// 排序菜单：选中项在文字右侧显示主题色对勾。
-    /// 菜单项不给 Spacer 展开宽度，之前用 Spacer 把对勾顶到不可见区域，
-    /// 所以直接紧跟文字放对勾，系统菜单位置也符合习惯。
-    private var sortMenu: some View {
-        Menu {
-            ForEach(ContainerSortOrder.allCases) { order in
-                // Toggle 在系统菜单里原生把对勾放在最右侧（文字左侧不动），
-                // 用主题色 tint 避免默认黑色对勾不协调。
-                Toggle(isOn: Binding(get: { manager.sortOrder == order },
-                                     set: { if $0 { manager.sortOrder = order } })) {
-                    Label(order.title, systemImage: order.icon)
-                }
-                .tint(SLTheme.accent)
-            }
-        } label: {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 15, weight: .semibold))
-        }
-    }
-
     /// 一张应用卡片 + 长按菜单
     private func card(_ app: ContainerApp) -> some View {
         ContainerAppCard(app: app,
@@ -329,6 +345,12 @@ struct ContainerView: View {
             Task { await launch(app) }
         }
         .contextMenu {
+            Button {
+                modulesForApp = app
+            } label: {
+                Label("模块（只对这个应用生效）", systemImage: "building.columns")
+            }
+
             Button {
                 dataBrowserApp = app
             } label: {

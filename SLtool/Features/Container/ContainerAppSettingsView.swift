@@ -13,6 +13,8 @@ struct ContainerAppSettingsView: View {
     @State private var showDataBrowser = false
     @State private var confirmClearData = false
     @State private var confirmUninstall = false
+    @State private var showModules = false
+    @State private var enabledModulesCount = 0
     @State private var error: String?
 
     private var identity: (matched: Bool, source: String)? {
@@ -71,6 +73,41 @@ struct ContainerAppSettingsView: View {
                     Text("应用包与 guest 数据都放在 SLtool 沙盒的 Documents 下，可用「文件」App 直接访问。")
                 }
 
+                Section {
+                    Button {
+                        showModules = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            SLIcon.image("building.columns.fill")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(SLTheme.accent)
+                                .frame(width: 30, height: 30)
+                                .background(SLTheme.accent.opacity(0.12),
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("模块")
+                                    .font(.system(size: 14, weight: .medium))
+                                Text(enabledModulesCount == 0
+                                     ? "选择只对 \(app.name) 生效的模块"
+                                     : "已启用 \(enabledModulesCount) 个模块")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.secondary.opacity(0.4))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } header: {
+                    Text("模块")
+                } footer: {
+                    Text("这里勾选的模块只对当前应用生效，不影响其它容器应用。")
+                }
+
                 Section("签名") {
                     if let identity {
                         infoRow("容器证书", identity.source)
@@ -119,8 +156,14 @@ struct ContainerAppSettingsView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .sheet(isPresented: $showModules) {
+                SLModulesView(app: app)
+            }
             .sheet(isPresented: $showDataBrowser) {
                 ContainerDataBrowserView(app: app)
+            }
+            .onAppear {
+                enabledModulesCount = AppTweakStore.enabledModuleNames(for: app).count
             }
             .confirmationDialog("清空 \(app.name) 的数据？",
                                 isPresented: $confirmClearData,

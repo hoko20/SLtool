@@ -1,0 +1,102 @@
+import Foundation
+
+/// 按 App 粒度管理哪些模块（dylib / framework）生效。
+///
+/// LiveContainer 原版的 TweakLoader 支持两级插件源：
+///   1. 全局目录 `~/Documents/Tweaks/` 下所有模块，对所有 guest 生效；
+///   2. `LCAppInfo.plist` 里的 `LCTweakFolder`，指向 Tweaks 下的一个子文件夹，
+///      该子文件夹里的模块只对**这个 App** 生效（TweakLoader.m 递归加载）。
+///
+/// SLtool 复用第 2 条：每个容器 App 在 `Tweaks/ByApp/<app.folder>/` 有专属目录，
+/// 里面放指向全局模块库 `Tweaks/` 的**符号链接**（不复制，避免重复占空间）。
+/// 勾选模块 =建链接，取消 =删链接；再把相对路径 `ByApp/<folder>` 写进
+/// 该 App 的 `LCAppInfo.plist`，guest 启动时 TweakLoader 自动加载。
+enum AppTweakStore {
+    private static let globalRoot = AppPaths.documents
+        .appendingPathComponent("Tweaks", isDirectory: true)
+    private static let byAppRoot = globalRoot
+        .appendingPathComponent("ByApp", isDirectory: true)
+
+    /// 这个 App 专属的插件目录名（相对全局 Tweaks，供 LCTweakFolder 用）
+    private static func folderName(for app: ContainerApp) -> String {
+        "ByApp/\(app.folder)"
+    }
+
+    private static func directory(for app: ContainerApp) -> URL {
+        byAppRoot.appendingPathComponent(app.folder, isDirectory: true)
+    }
+
+    /// 这个 App 已勾选的模块名（链接名，与全局库里的名字一致）
+    static func enabledModuleNames(for app: ContainerApp) -> Set<String> {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: directory(for: app).path) else { return [] }
+        return Set(names.filter { !$0.hasSuffix(".disabled") })
+    }
+
+    static func isEnabled(_ module: String, for app: ContainerApp) -> Bool {
+        enabledModuleNames(for: app).contains(module)
+    }
+
+    /// 勾选 / 取消某个模块对这个 App 生效。
+    /// - 用符号链接指向全局库里的真实文件，framework 目录同样可以建链接。
+    /// - 老的 `.disabled` 全局模块一律不允许按 App 勾选（它对所有 App 都关着）。
+    @discardableResult
+    static func set(_ module: String, enabled: Bool, for app: ContainerApp) -> Bool {
+        let fm = FileManager.default
+        let appDir = directory(for: app)
+        try? fm.createDirectory(at: appDir, withIntermediateDirectories: true)
+        let link = appDir.appendingPathComponent(module)
+        if enabled {
+            let source = globalRoot.appendingPathComponent(module)
+            guard fm.fileExists(atPath: source.path) else { return false }
+            if fm.fileExists(atPath: link.path) { try? fm.removeItem(at: link) }
+            // iOS 上 createSymbolicLink 需要目标为已存在的绝对路径
+            guard (try? fm.createSymbolicLink(at: link, withDestinationURL: source)) != nil else {
+                return false
+            }
+        } else {
+            guard fm.fileExists(atPath: link.path) else { return true }
+            try? fm.removeItem(at: link)
+        }
+        writeTweakFolder(to: app)
+        return true
+    }
+
+    /// 把 LCTweakFolder 写进 App 的 LCAppInfo.plist。
+    /// guest 侧 LCBootstrap 会把整份 plist 读成 guestAppInfo，TweakLoader 直接用这个键。
+    @discardableResult
+    static func writeTweakFolder(to app: ContainerApp) -> Bool {
+        guard let bundle = ContainerManager.shared.appBundleURL(for: app) else { return false }
+        let plist = bundle.appendingPathComponent("LCAppInfo.plist")
+        var info = (NSDictionary(contentsOf: plist) as? [String: Any]) ?? [:]
+        let names = enabledModuleNames(for: app)
+        if names.isEmpty {
+            info.removeValue(forKey: "LCTweakFolder")
+        } else {
+            info["LCTweakFolder"] = folderName(for: app)
+        }
+        return (info as NSDictionary).write(to: plist, atomically: true)
+    }
+
+    /// 删除 App 时清掉它的专属插件目录（plist 随应用包一起删，无需处理）
+    static func removeData(for app: ContainerApp) {
+        try? FileManager.default.removeItem(at: directory(for: app))
+    }
+
+    /// 删除全局模块时，把各 App 指向它的悬空链接也清掉
+    static func pruneBrokenLinks() {
+        let fm = FileManager.default
+        guard let apps = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return }
+        for appDir in apps {
+            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
+            for link in links {
+                // destinationOfSymbolicLink 对普通文件会返回 nil，一并清掉
+                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
+                      fm.fileExists(atPath: dest) else {
+                    try? fm.removeItem(at: link)
+                    continue
+                }
+            }
+        }
+    }
+}
