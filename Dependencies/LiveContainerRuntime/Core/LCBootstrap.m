@@ -29,8 +29,8 @@ extern void slGuestJournalMarkStage(const char *stage);
 extern void slGuestJournalWriteException(NSException *exception);
 /// guest 真的活下来了，抹掉「正在接管」的意图记号（实现在 SLContainerRuntime.m）
 extern void slClearGuestIntentMarker(void);
-/// 这次该用哪条加载策略（0/1/2），由连续失败次数决定，见 SLGuestJournal.m
-extern int slGuestJournalLoadMode(void);
+/// LC 原版由 TweakLoader 在 guest dlopen 时触发；SLtool 链进宿主后需在这里显式调用
+extern void UIKitGuestHooksInit(void);
 
 extern char **environ;
 static int (*appMain)(int, char**, char**);
@@ -347,19 +347,6 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     NSString *appError = nil;
     slGuestJournalMarkStage("invoke");
 
-    // SLtool: 宿主在启动前写下「guest 与宿主是否同一张证书签名」。
-    // 必须在这里读 —— 下面的流程会把 HOME 换成 guest 的数据容器，之后就读不到了。
-    static BOOL slIdentityMatched = NO;
-    {
-        NSString *flagPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SLContainerIdentityMatched"];
-        slIdentityMatched = [[NSString stringWithContentsOfFile:flagPath
-                                                       encoding:NSUTF8StringEncoding
-                                                          error:nil] boolValue];
-    }
-    // 加载策略也必须在改 HOME / 装 defaults 钩子之前读：
-    // 这个值存在宿主域里，NUDGuestHooksInit() 之后 standardUserDefaults 就指向 guest 了。
-    static int slLoadModeIndex = 0;
-    slLoadModeIndex = slGuestJournalLoadMode();
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
     }
@@ -622,6 +609,8 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     // hook NSUserDefault before running libraries' initializers
     NUDGuestHooksInit();
+    // LC 原版同一步由 TweakLoader 加载 UIKit guest hooks；这里同位置显式接回。
+    UIKitGuestHooksInit();
     if ([guestAppInfo[@"helperProcessesSupport"] boolValue]) {
         NSExtensionGuestHooksInit(appBundle.bundleURL, [NSURL fileURLWithPath:newHomePath isDirectory:YES]);
     }
@@ -636,46 +625,11 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // ignore setting handler from guest app
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler, hook_do_nothing, nil);
     
-    // JITLess（iOS 26+ 无 JIT）下 guest 主程序 dlopen 必须走 jitless_hook_dlopen，
-    // 否则 dyld 在沙盒内 mmap __TEXT 会被拦截。原版只对 LiveProcess 启用，
-    // SLtool 走 classic mode 接管整个进程，同样需要这条路径。
-    //
-    // 三条加载路径必须各自自洽 —— 这是 0.6.39「无信号闪退」的根因。
-    //
-    //   0 = 不干预：dyld 正常 mmap + 内核真实校验（身份一致时的唯一正解）
-    //   1 = LiveContainer 的 JITLess 原样：断点钩子改 mmap + 内核真实校验
-    //   2 = 断点钩子 + fcntl 豁免：完整绕过（身份不一致时唯一有机会的一条）
-    //
-    // 绝对不能出现「跳过 fcntl、却不装 mmap 钩子」的组合：
-    // fcntl(F_ADDFILESIGS_RETURN) 是内核登记 vnode 签名的唯一入口，我们把它改成直接返 0
-    // 之后，这些代码页在进程里就是"从未验证过"的状态；等到 mmap/首次执行时内核走
-    // cs_invalid_page() 直接 kill(SIGKILL) —— 用户态收不到任何信号，正是 dlopen/m1 的现场。
-    // 身份一致：先走 **m1 —— LiveContainer 在 iOS 26 上的原样路径**（断点钩子接管
-    //   dyld 的 mmap，签名结论照收内核的）。这才是原版真正在 26 上跑通的组合：
-    //   26 的沙盒即便文件在 Documents 里，也可能拦掉 __TEXT 的 PROT_EXEC mmap，
-    //   没有断点钩子就是一次 dlopen 失败（m0）；有钩子才有机会映射成功。
-    //   失败一次再退到 m0 收真实错误，然后停在 m0，不再反复试。
-    // 身份不一致：m2（完整绕过）碰运气 → m0 / m1 收错误。
-    static const int slMatchedOrder[2]    = {1, 0};
-    static const int slMismatchOrder[3]   = {2, 0, 1};
-    // iOS 26+ 不允许再「绕过内核登记」：LiveContainer 原版在 26 上直接不装这套 bypass，
-    // 装了只会把一次「能读到的 dlopen 错误」变成一次「无信号 SIGKILL」。
-    BOOL slBypassAllowed = YES;
-    if (@available(iOS 19.0, *)) slBypassAllowed = NO;
-
-    int slLoadMode;
-    if (slIdentityMatched) {
-        slLoadMode = slMatchedOrder[slLoadModeIndex % 2];
-    } else {
-        slLoadMode = slMismatchOrder[slLoadModeIndex % 3];
-    }
-    // 不允许绕过时，m2 退化成 m0（纯 dyld）：身份不一致也要先把真实错误拿到手
-    if (!slBypassAllowed && slLoadMode == 2) slLoadMode = 0;
-
+    // LiveContainer 原版的 dlopen 决策，原样保留：
+    // JITLess 只在「非 SideStore / 非 shared bundle / 有证书密码 / 未开 JIT」
+    // 这四项同时成立时接管 dyld 的 mmap。SLtool 不再插手选择加载路径。
     BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword &&
                       (isLiveProcess || !checkJITEnabled());
-    // m0 是纯 dyld 路径，不能动 mmap
-    if (slLoadMode == 0) hookDlopen = NO;
     slGuestJournalMarkStage("hooks");
     DyldHooksInit([guestAppInfo[@"hideLiveContainer"] boolValue], hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
     
@@ -721,33 +675,11 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         tweakLoaderLoaded = true;
     }
     
-    // SLtool: JITLess 下也装「只 hook fcntl」的签名豁免。
-    // guest 主程序是我们自己重签的（dylibify 之后必须重签），amfid 在容器进程里
-    // 不认识这份签名，dyld 会在 F_ADDFILESIGS_RETURN 阶段拿到 EPERM 直接放弃，
-    // dlerror 就是那句 "code signature invalid ... (errno=1)"。
-    // 原版只在 JIT 模式下装完整绕过（含 mmap，需要 JIT 才能 mprotect 可执行页）；
-    // 这里只放行 dyld 的签名结论，mmap 仍走 JITLess 的断点钩子。
-    // 装不装 fcntl 豁免，只由策略决定（不再看 identityMatched）：
-    // 只有 m2「断点钩子 + 豁免」是一个自洽的绕过组合。
-    // m0 / m1 都必须让 dyld 把内核的签名结论原样收下。
-    BOOL installBypass = (slLoadMode == 2) && slBypassAllowed;
-    if (installBypass) {
-        sl_install_dyld_fcntl_bypass();
-    } else {
-        NSLog(@"[LC] 走真实签名校验（不装 fcntl 豁免）");
-    }
-    NSLog(@"[LC] 加载策略=%d 签名豁免=%s identityMatched=%d hookDlopen=%d",
-          slLoadMode, sl_dyld_fcntl_bypass_active() ? "on" : "off", slIdentityMatched, hookDlopen);
-
+    // LC 原版：dyld 的签名结论照收内核的，这里不装任何 fcntl 豁免。
+    NSLog(@"[LC] hookDlopen=%d", hookDlopen);
 
     // Preload executable to bypass RT_NOLOAD
-    {
-        // 把策略编号写进阶段名：失败报告里能直接看出这次用的是哪条路
-        const char *stage = "dlopen/m0";
-        if (slLoadMode == 1) stage = "dlopen/m1";
-        else if (slLoadMode == 2) stage = "dlopen/m2";
-        slGuestJournalMarkStage(stage);
-    }
+    slGuestJournalMarkStage("dlopen");
     appMainImageIndex = _dyld_image_count();
     __block void *appHandle = 0;
     void (^dlopenBlock)(void) = ^{
@@ -764,22 +696,6 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     appExecutableHandle = appHandle;
     const char *dlerr = dlerror();
-
-    // 进程内重试：只有「已经装过 mmap 断点钩子」时才允许补 fcntl 豁免。
-    // m0（纯 dyld 路径）下补豁免会退化成"跳过登记 + 原始 mmap"，
-    // 那个组合第一次映射就会 cs_invalid_page → SIGKILL，比不重试更糟。
-    if (!appHandle &&
-        hookDlopen &&
-        slBypassAllowed &&
-        !sl_dyld_fcntl_bypass_active() &&
-        dlerr && (strstr(dlerr, "signature") || strstr(dlerr, "mmap") || strstr(dlerr, "map") || strstr(dlerr, "EPERM"))) {
-        NSLog(@"[LC] dlopen 首次失败（%s），断点钩子在位，补 fcntl 豁免后重试", dlerr);
-        sl_install_dyld_fcntl_bypass();
-        slGuestJournalMarkStage("dlopen-retry");
-        dlopenBlock();
-        appExecutableHandle = appHandle;
-        dlerr = dlerror();
-    }
 
     slGuestJournalMarkStage("dlopen-returned");
     

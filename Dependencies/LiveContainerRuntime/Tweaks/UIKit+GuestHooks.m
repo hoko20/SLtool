@@ -9,8 +9,11 @@ UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
 BOOL launchURLProcessed = NO;
 
+// LC 原版把本文件编进 TweakLoader.dylib，constructor 在 guest dlopen 时触发；
+// SLtool 把它链进宿主，所以 constructor 只在宿主冷启动跑一次（那时 lcGuestAppId
+// 为空，直接返回）。真正的初始化由 invokeAppMain 在 NUDGuestHooksInit 之后显式调用。
 __attribute__((constructor))
-static void UIKitGuestHooksInit() {
+void UIKitGuestHooksInit() {
     if(!NSUserDefaults.lcGuestAppId) return;
     swizzle(UIApplication.class, @selector(_applicationOpenURLAction:payload:origin:), @selector(hook__applicationOpenURLAction:payload:origin:));
     swizzle(UIApplication.class, @selector(_connectUISceneFromFBSScene:transitionContext:), @selector(hook__connectUISceneFromFBSScene:transitionContext:));
@@ -33,7 +36,11 @@ static void UIKitGuestHooksInit() {
         }
         if(!NSUserDefaults.isLiveProcess && LCOrientationLock != UIInterfaceOrientationUnknown) {
 //            swizzle(UIApplication.class, @selector(_handleDelegateCallbacksWithOptions:isSuspended:restoreState:), @selector(hook__handleDelegateCallbacksWithOptions:isSuspended:restoreState:));
-            swizzle(FBSSceneParameters.class, @selector(initWithXPCDictionary:), @selector(hook_initWithXPCDictionary:));
+            // 用运行时查类，避免在宿主 target 上链接 FrontBoard 私有框架
+            Class fbsParams = objc_lookUpClass("FBSSceneParameters");
+            if(fbsParams) {
+                swizzle(fbsParams, @selector(initWithXPCDictionary:), @selector(hook_initWithXPCDictionary:));
+            }
             swizzle(UIViewController.class, @selector(__supportedInterfaceOrientations), @selector(hook___supportedInterfaceOrientations));
             swizzle(UIViewController.class, @selector(shouldAutorotateToInterfaceOrientation:), @selector(hook_shouldAutorotateToInterfaceOrientation:));
             swizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));

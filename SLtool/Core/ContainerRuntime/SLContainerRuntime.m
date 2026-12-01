@@ -714,8 +714,9 @@ static void SLGuestStartupHook(void) {
         uuid = [NSUUID UUID].UUIDString;
         appInfo[@"LCDataUUID"] = uuid;
     }
+    // LC 原版的 doUseLCBundleId 缺省就是 NO（LCAppInfo getter 在键不存在时返回 NO），
+    // 不再由 SLtool 显式写死；LCOrignalBundleIdentifier 仍保留，供用户开启该开关时使用。
     appInfo[@"LCOrignalBundleIdentifier"] = bundleID;
-    appInfo[@"doUseLCBundleId"] = @NO;
     appInfo[@"is32bit"] = @NO;
     appInfo[@"helperProcessesSupport"] = @NO;
     // 不注入 TweakLoader：容器不是 LC 原生目录结构，硬注入会让 guest 加载失败

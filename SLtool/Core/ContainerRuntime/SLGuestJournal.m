@@ -8,6 +8,7 @@
 #include <time.h>
 #include <execinfo.h>
 #include <sys/stat.h>
+#include <mach-o/dyld.h>
 
 // 三条加载策略各给一次机会（0 -> 1 -> 2），都失败才拦住，避免无限闪退
 static const int SLMaxConsecutiveFailures = 4;
@@ -238,16 +239,44 @@ static NSString *slBuildFailureReport(NSString *journal,
         }
     }
 
-    // 附上崩溃时的调用栈地址（相对加载地址，配合日志可以定位）
+    // 附上崩溃时的调用栈：用启动时记下的镜像基址把裸地址归到模块并算出偏移
+    NSMutableArray<NSArray *> *modules = [NSMutableArray array];   // @[base, name]
     NSMutableArray<NSString *> *frames = [NSMutableArray array];
     for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"B "]) {
-            [frames addObject:[line substringFromIndex:2]];
-            if (frames.count >= 12) break;
+        if ([line hasPrefix:@"M "]) {
+            NSArray *parts = [[line substringFromIndex:2] componentsSeparatedByString:@" "];
+            if (parts.count >= 2) {
+                NSScanner *s = [NSScanner scannerWithString:parts[0]];
+                unsigned long long base = 0;
+                if ([s scanHexInt64:&base]) {
+                    [modules addObject:@[@(base), parts[1]]];
+                }
+            }
+        } else if ([line hasPrefix:@"B "]) {
+            if (frames.count < 12) [frames addObject:[line substringFromIndex:2]];
         }
     }
     if (frames.count > 0) {
-        [report appendFormat:@"\n调用栈：%@", [frames componentsJoinedByString:@" "]];
+        NSMutableArray<NSString *> *pretty = [NSMutableArray array];
+        for (NSString *frame in frames) {
+            unsigned long long addr = strtoull(frame.UTF8String, NULL, 0);
+            NSString *where = @"";
+            unsigned long long bestBase = 0;
+            NSString *bestName = nil;
+            for (NSArray *m in modules) {
+                unsigned long long base = [m[0] unsignedLongLongValue];
+                if (base <= addr && base >= bestBase) {
+                    bestBase = base;
+                    bestName = m[1];
+                }
+            }
+            if (bestName) {
+                where = [NSString stringWithFormat:@" (%@+0x%llx)", bestName.lastPathComponent,
+                         addr - bestBase];
+            }
+            [pretty addObject:[frame stringByAppendingString:where]];
+        }
+        [report appendFormat:@"\n调用栈：%@", [pretty componentsJoinedByString:@" "]];
     }
     for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
         if ([line hasPrefix:@"X exception "]) {
@@ -354,6 +383,21 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
         n = slAppendInt(head, n, sizeof(head), (long long)time(NULL));
         n = slAppendStr(head, n, sizeof(head), "\n");
         if (gJournalFD >= 0) write(gJournalFD, head, strlen(head));
+
+        // 记下当前所有镜像的加载基址。崩溃时只写得出裸地址，靠这张表就能
+        // 把 0x102a3bf48 这类地址归到宿主 / guest / 系统框架，并算出模块内偏移。
+        uint32_t imageCount = _dyld_image_count();
+        for (uint32_t i = 0; i < imageCount; i++) {
+            const struct mach_header *header = _dyld_get_image_header(i);
+            const char *name = _dyld_get_image_name(i);
+            if (!header || !name) continue;
+            char mline[640];
+            size_t p = slAppendStr(mline, 0, sizeof(mline), "M ");
+            p = slAppendHex(mline, p, sizeof(mline), (unsigned long long)(uintptr_t)header);
+            p = slAppendStr(mline, p, sizeof(mline), " ");
+            slAppendStr(mline, p, sizeof(mline), name);
+            if (gJournalFD >= 0) write(gJournalFD, mline, strlen(mline));
+        }
 
         // 信号/异常都要抓：guest 崩在 dyld 里是信号，崩在 App 里多半是异常
         NSSetUncaughtExceptionHandler(&slExceptionHandler);

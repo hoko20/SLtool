@@ -45,11 +45,11 @@ targets:
           # 读取空的 LC_GLOBAL_TWEAKS_FOLDER 并崩溃。其余 Tweak 的 constructor
           # 都有 `if(!NSUserDefaults.lcGuestAppId) return;`，宿主启动时自动休眠。
           - "Tweaks/TweakLoader.m"
-          # 这两个增强 hook 引用 FrontBoard/LinkPresentation 私有类，
-          # SLtool 没有链接这些私有框架，会导致 undefined symbol。
-          # 它们只提供 URL scheme 转发/文档选择器/方向锁定，不参与 guest 启动核心。
+          # DocumentPicker 引用 LinkPresentation 私有类，只提供文档选择器增强，
+          # 与 guest 启动无关，继续排除。
           - "Tweaks/DocumentPicker.m"
-          - "Tweaks/UIKit+GuestHooks.m"
+          # UIKit+GuestHooks.m 是 LC 原版的 guest scene/window 生命周期 hook，
+          # 已把唯一的私有类引用改成运行时查类，无需链接 FrontBoard，编进来。
       - path: SLtool
         excludes:
           - "Resources/Info.plist"
