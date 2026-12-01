@@ -9,6 +9,17 @@
 #include <execinfo.h>
 #include <sys/stat.h>
 #include <mach-o/dyld.h>
+#include <dlfcn.h>
+
+/// arm64e 上 backtrace() 取到的返回地址带 PAC 签名，高位被认证码污染
+/// （日志里 0x2aa7be1b8 / 0x238990678 这种异常高地址就是它）。
+/// 不 strip 掉就做 dladdr / 模块匹配，得到的必然是假符号和天文数字偏移。
+static inline uintptr_t slStripPAC(uintptr_t ptr) {
+#if defined(__arm64e__)
+    __asm__ volatile ("xpaci %0" : "+r" (ptr));
+#endif
+    return ptr;
+}
 
 // 三条加载策略各给一次机会（0 -> 1 -> 2），都失败才拦住，避免无限闪退
 static const int SLMaxConsecutiveFailures = 4;
@@ -75,14 +86,45 @@ static void slSignalHandler(int sig, siginfo_t *info, void *context) {
     n = slAppendStr(line, n, sizeof(line), "\n");
     if (gJournalFD >= 0) write(gJournalFD, line, strlen(line));
 
-    // 调用栈只写地址：backtrace_symbols 会 malloc，信号处理器里用了容易二次死锁
+    // 先抓裸地址（backtrace 本身不 malloc，信号处理器里相对安全）。
+    // 逐帧直接 write，不在栈上攒大缓冲 —— 没装 sigaltstack，信号处理器
+    // 用的是当前线程栈，一次塞 10KB 局部数组有再次踩栈的风险。
     void *frames[24];
     int count = backtrace(frames, 24);
     for (int i = 0; i < count; i++) {
-        char f[64];
+        uintptr_t addr = slStripPAC((uintptr_t)frames[i]);
+        char f[40];
         size_t m = slAppendStr(f, 0, sizeof(f), "B ");
-        m = slAppendHex(f, m, sizeof(f), (unsigned long long)(uintptr_t)frames[i]);
-        m = slAppendStr(f, m, sizeof(f), "\n");
+        m = slAppendHex(f, m, sizeof(f), (unsigned long long)addr);
+        slAppendStr(f, m, sizeof(f), "\n");
+        if (gJournalFD >= 0) write(gJournalFD, f, strlen(f));
+    }
+
+    // dladdr 在信号处理器里理论上不保证 async-signal-safe，但它是唯一能在
+    // 崩溃当场拿到「函数符号 + 所在镜像」的入口：guest 的地址下次启动时
+    // 基址就变了，事后解析必然错位。这里只做只读查询，逐帧写盘后立即 _exit；
+    // 失败就退回裸地址，不会让崩溃处理更糟。
+    for (int i = 0; i < count; i++) {
+        uintptr_t addr = slStripPAC((uintptr_t)frames[i]);
+        Dl_info info;
+        memset(&info, 0, sizeof(info));
+        if (dladdr((void *)addr, &info) == 0) continue;
+        const char *fname = info.dli_fname ? strrchr(info.dli_fname, '/') : NULL;
+        fname = fname ? fname + 1 : (info.dli_fname ? info.dli_fname : "?");
+        uintptr_t base = (uintptr_t)info.dli_fbase;
+        unsigned long long off = addr > base ? (unsigned long long)(addr - base) : 0;
+        char f[320];
+        size_t m = slAppendStr(f, 0, sizeof(f), "F ");
+        m = slAppendHex(f, m, sizeof(f), (unsigned long long)addr);
+        m = slAppendStr(f, m, sizeof(f), " ");
+        m = slAppendStr(f, m, sizeof(f), fname);
+        m = slAppendStr(f, m, sizeof(f), "+0x");
+        m = slAppendHex(f, m, sizeof(f), off);
+        if (info.dli_sname) {
+            m = slAppendStr(f, m, sizeof(f), " ");
+            m = slAppendStr(f, m, sizeof(f), info.dli_sname);
+        }
+        slAppendStr(f, m, sizeof(f), "\n");
         if (gJournalFD >= 0) write(gJournalFD, f, strlen(f));
     }
     if (gJournalFD >= 0) fsync(gJournalFD);
@@ -213,6 +255,8 @@ static NSString *slBuildFailureReport(NSString *journal,
                                   "是应用进入自己的 main 之后崩的。这不是 SLtool 的签名问题。"];
             [report appendString:@"\n如果下面有「异常详情」，那就是应用抛出的真实原因"
                                   "（常见于该 App 依赖越狱环境、私有接口或做了容器检测）。"];
+            [report appendString:@"\n「调用栈」是崩溃当场记录的真实函数符号：首帧就是触发终止的函数，"
+                                  "据此可以直接定位是应用自身的哪段逻辑，不必再猜。"];
         }
     } else if (!ended) {
         if (reachedMain) {
@@ -246,37 +290,48 @@ static NSString *slBuildFailureReport(NSString *journal,
         if ([line hasPrefix:@"M "]) {
             NSArray *parts = [[line substringFromIndex:2] componentsSeparatedByString:@" "];
             if (parts.count >= 2) {
-                NSScanner *s = [NSScanner scannerWithString:parts[0]];
-                unsigned long long base = 0;
-                if ([s scanHexLongLong:&base]) {
-                    [modules addObject:@[@(base), parts[1]]];
-                }
+                // strtoull 认 0x 前缀；NSScanner 的 scanHexLongLong: 不认，
+                // 之前所有 base 都被解成 0，才导致全部帧误落到 SLtoolM。
+                unsigned long long base = strtoull([parts[0] UTF8String], NULL, 0);
+                if (base > 0) [modules addObject:@[@(base), parts[1]]];
             }
-        } else if ([line hasPrefix:@"B "]) {
-            if (frames.count < 12) [frames addObject:[line substringFromIndex:2]];
+        } else if ([line hasPrefix:@"F "]) {
+            // 崩溃当场 dladdr 得到的真实符号，优先级最高
+            if (frames.count < 32) [frames addObject:[line substringFromIndex:2]];
         }
     }
     if (frames.count > 0) {
-        NSMutableArray<NSString *> *pretty = [NSMutableArray array];
-        for (NSString *frame in frames) {
-            unsigned long long addr = strtoull(frame.UTF8String, NULL, 0);
-            NSString *where = @"";
-            unsigned long long bestBase = 0;
-            NSString *bestName = nil;
-            for (NSArray *m in modules) {
-                unsigned long long base = [m[0] unsignedLongLongValue];
-                if (base <= addr && base >= bestBase) {
-                    bestBase = base;
-                    bestName = m[1];
-                }
+        [report appendFormat:@"\n调用栈：%@", [frames componentsJoinedByString:@"\n  "]];
+    } else {
+        // 没有 F 行（老 journal / dladdr 失败）才退回地址 + 镜像表匹配
+        NSMutableArray<NSString *> *rawFrames = [NSMutableArray array];
+        for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
+            if ([line hasPrefix:@"B "] && rawFrames.count < 32) {
+                [rawFrames addObject:[line substringFromIndex:2]];
             }
-            if (bestName) {
-                where = [NSString stringWithFormat:@" (%@+0x%llx)", bestName.lastPathComponent,
-                         addr - bestBase];
-            }
-            [pretty addObject:[frame stringByAppendingString:where]];
         }
-        [report appendFormat:@"\n调用栈：%@", [pretty componentsJoinedByString:@" "]];
+        if (rawFrames.count > 0) {
+            NSMutableArray<NSString *> *pretty = [NSMutableArray array];
+            for (NSString *frame in rawFrames) {
+                unsigned long long addr = strtoull(frame.UTF8String, NULL, 0);
+                NSString *where = @"";
+                unsigned long long bestBase = 0;
+                NSString *bestName = nil;
+                for (NSArray *m in modules) {
+                    unsigned long long base = [m[0] unsignedLongLongValue];
+                    if (base <= addr && base >= bestBase) {
+                        bestBase = base;
+                        bestName = m[1];
+                    }
+                }
+                if (bestName) {
+                    where = [NSString stringWithFormat:@" (%@+0x%llx)", bestName.lastPathComponent,
+                             addr - bestBase];
+                }
+                [pretty addObject:[frame stringByAppendingString:where]];
+            }
+            [report appendFormat:@"\n调用栈（地址）：%@", [pretty componentsJoinedByString:@" "]];
+        }
     }
     for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
         if ([line hasPrefix:@"X exception "]) {
@@ -395,7 +450,8 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
             size_t p = slAppendStr(mline, 0, sizeof(mline), "M ");
             p = slAppendHex(mline, p, sizeof(mline), (unsigned long long)(uintptr_t)header);
             p = slAppendStr(mline, p, sizeof(mline), " ");
-            slAppendStr(mline, p, sizeof(mline), name);
+            p = slAppendStr(mline, p, sizeof(mline), name);
+            slAppendStr(mline, p, sizeof(mline), "\n");  // 缺了它，所有镜像会粘成一行
             if (gJournalFD >= 0) write(gJournalFD, mline, strlen(mline));
         }
 
