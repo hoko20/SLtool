@@ -58,8 +58,16 @@ struct InstalledApp: Codable, Identifiable, Hashable {
 
     var deactivated: Bool { isDeactivated == true }
 
+    /// 剩余天数，向上取整。
+    ///
+    /// 原来用 `dateComponents([.day])` 是向下截断：刚签完 profile 到期时间是
+    /// 「现在 + 7 天」，但取整时那零点几小时被丢掉，界面上直接显示 6 天；
+    /// 过几个小时再掉一天变成 5 天，用户会以为续签没成功。
+    /// 按「还剩多少个 24 小时」向上取整，刚签完就是 7。
     var daysLeft: Int {
-        max(0, Calendar.current.dateComponents([.day], from: Date(), to: expiresAt).day ?? 0)
+        let seconds = expiresAt.timeIntervalSinceNow
+        guard seconds > 0 else { return 0 }
+        return Int(ceil(seconds / 86_400))
     }
 
     var isExpiringSoon: Bool { daysLeft <= 2 }

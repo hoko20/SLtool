@@ -126,8 +126,10 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
-        # 要用 PluginKit / RunningBoard 私有 API
-        APPLICATION_EXTENSION_API_ONLY: NO
+        # Xcode 强制 app-extension 必须是 YES；LiveProcess 用到的
+        # UIApplicationMain / dyld 私有符号在编译期会报警告，
+        # 需要在该文件里局部关掉 extension 可用性检查。
+        APPLICATION_EXTENSION_API_ONLY: YES
         OTHER_LDFLAGS: "-ObjC"
         MARKETING_VERSION: "0.6.6"
         CURRENT_PROJECT_VERSION: "45"
@@ -136,12 +138,13 @@ targets:
 
 schemes:
   SLtool:
+    # LiveProcessExtension 暂不参与构建：
+    # Xcode 强制 app-extension target 必须 APPLICATION_EXTENSION_API_ONLY=YES，
+    # 而 LiveProcess 要调 UIApplicationMain / dyld 私有 API，需要单独处理
+    # （逐文件关掉 extension 可用性检查）后再放回来。
     build:
-      # LiveProcessExtension 只参与编译验证，不在 SLtool.dependencies 里，
-      # 所以不会被拷进 Payload/SLtool.app/PlugIns。
       targets:
         SLtool: all
-        LiveProcessExtension: all
     run:
       config: Debug
     archive:

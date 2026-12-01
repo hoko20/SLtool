@@ -529,7 +529,7 @@ struct MyAppsView: View {
             .padding(.horizontal, 2)
 
             if let task = model.activeTask {
-                taskCard(task)
+                taskCard(task, icon: activeTaskIcon)
                     .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                             removal: .opacity))
             }
@@ -596,21 +596,52 @@ struct MyAppsView: View {
 }
 
 private extension MyAppsView {
+    /// 任务对应的应用图标。selfRefresh 没有独立记录，取「本机自身」那一条。
+    var activeTaskIcon: Data? {
+        guard let task = model.activeTask else { return nil }
+        switch task.kind {
+        case .selfRefresh:
+            return model.installed.first(where: { $0.isCurrentApp })?.icon
+        case .refresh(let target), .resign(let target), .reinstall(let target):
+            return target.icon
+        case .install:
+            return nil
+        }
+    }
+
     @ViewBuilder
-    func taskCard(_ task: InstallTask) -> some View {
+    func taskCard(_ task: InstallTask, icon: Data? = nil) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.secondary.opacity(0.15))
+                // 有真实图标就显示图标，状态叠在右下角；
+                // 只有拿不到图标（新装、还没写记录）时才用灰底占位。
+                ZStack(alignment: .bottomTrailing) {
+                    if icon != nil {
+                        SLAppIcon(data: icon, size: 46)
+                    } else {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(Color.secondary.opacity(0.15))
+                    }
                     if task.running {
-                        ProgressView().scaleEffect(0.9)
+                        ProgressView()
+                            .scaleEffect(0.55)
+                            .frame(width: 18, height: 18)
+                            .background(.regularMaterial, in: Circle())
+                            .offset(x: 4, y: 4)
                     } else if task.error != nil {
                         Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
                             .foregroundStyle(SLTheme.danger)
+                            .frame(width: 18, height: 18)
+                            .background(.regularMaterial, in: Circle())
+                            .offset(x: 4, y: 4)
                     } else {
                         Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(SLTheme.success)
+                            .frame(width: 18, height: 18)
+                            .background(.regularMaterial, in: Circle())
+                            .offset(x: 4, y: 4)
                     }
                 }
                 .frame(width: 46, height: 46)

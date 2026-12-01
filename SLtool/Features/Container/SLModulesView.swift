@@ -17,6 +17,8 @@ import UniformTypeIdentifiers
 struct SLModulesView: View {
     /// nil = 全局模块管理；非 nil = 只管理这个 App 的生效模块
     let app: ContainerApp?
+    /// 非 nil = 只看这个自定义文件夹里的模块（从文件夹行点进来）
+    var folder: String? = nil
 
     @ObservedObject private var model = AppModel.shared
     @ObservedObject private var manager = ContainerManager.shared
@@ -51,6 +53,8 @@ struct SLModulesView: View {
     }
 
     private static let loadErrorFile = ".load-errors.json"
+    /// 点文件夹行后打开的子页面
+    @State private var sheetFolder: String?
 
     private static let root: URL = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
@@ -59,8 +63,9 @@ struct SLModulesView: View {
     private static let internalFolder = "ByApp"
 
     /// 给 APP 页的快捷入口用的默认构造（全局模式）
-    init(app: ContainerApp? = nil) {
+    init(app: ContainerApp? = nil, folder: String? = nil) {
         self.app = app
+        self.folder = folder
     }
 
     struct ModuleItem: Identifiable, Hashable, Sendable {
@@ -123,13 +128,48 @@ struct SLModulesView: View {
                     }
                 }
 
+                // 文件夹直接列出来，不用再进菜单里翻。
+                // App 作用域不显示这一节（那边已经有「整文件夹生效」的开关列表）。
+                if !isAppScope && folder == nil && !folders.isEmpty {
+                    Section("文件夹") {
+                        ForEach(folders, id: \.self) { name in
+                            Button {
+                                sheetFolder = name
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "folder.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(SLTheme.accent)
+                                        .frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(name)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                        Text("\(moduleCount(in: name)) 个模块")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+
                 Section {
                     if items.isEmpty {
                         SLEmptyState(icon: "building.columns",
                                      title: "还没有模块",
                                      message: isAppScope
                                         ? "点右上角 + 导入模块，导入后在这里勾选对本应用生效"
-                                        : "点右上角 + 导入 .dylib 或 .framework，导入后自动用容器证书签名")
+                                        : (folder != nil
+                                           ? "这个文件夹里还没有模块，点右上角 + 导入"
+                                           : "点右上角 + 导入 .dylib 或 .framework，导入后自动用容器证书签名"))
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -219,7 +259,7 @@ struct SLModulesView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
-            .navigationTitle(isAppScope ? "应用模块" : "模块管理")
+            .navigationTitle(isAppScope ? "应用模块" : (folder ?? "模块管理"))
             .navigationBarTitleDisplayMode(.inline)
             .overlay(alignment: .top) {
                 if let toast {
@@ -250,26 +290,29 @@ struct SLModulesView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        // 在文件夹子页里导入，直接进当前文件夹
                         Button {
-                            importFolder = ""
+                            importFolder = folder ?? ""
                             showPicker = true
                         } label: {
                             Label("导入文件", systemImage: "doc.badge.plus")
                         }
-                        if !folders.isEmpty {
+                        if folder == nil && !folders.isEmpty {
                             Menu("导入到文件夹") {
-                                ForEach(folders, id: \.self) { folder in
-                                    Button(folder) {
-                                        importFolder = folder
+                                ForEach(folders, id: \.self) { name in
+                                    Button(name) {
+                                        importFolder = name
                                         showPicker = true
                                     }
                                 }
                             }
                         }
-                        Button {
-                            showCreateFolder = true
-                        } label: {
-                            Label("创建文件夹", systemImage: "folder.badge.plus")
+                        if folder == nil {
+                            Button {
+                                showCreateFolder = true
+                            } label: {
+                                Label("创建文件夹", systemImage: "folder.badge.plus")
+                            }
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -307,8 +350,19 @@ struct SLModulesView: View {
             } message: {
                 Text("只改显示名，扩展名（.dylib / .framework）会自动保留；已勾选这个模块的 App 会自动跟着更新。")
             }
+            .sheet(isPresented: Binding(get: { sheetFolder != nil },
+                                        set: { if !$0 { sheetFolder = nil } })) {
+                if let sheetFolder {
+                    SLModulesView(folder: sheetFolder)
+                }
+            }
             .task { reload() }
         }
+    }
+
+    /// 某个文件夹里的模块数（AppTweakStore 的实现会跳过 .disabled 和 ByApp）
+    private func moduleCount(in folder: String) -> Int {
+        AppTweakStore.modules(in: folder).count
     }
 
     private var moduleTypes: [UTType] {
@@ -367,9 +421,12 @@ struct SLModulesView: View {
             ?? []
 
         let enabledForApp = app.map { AppTweakStore.enabledModuleNames(for: $0) } ?? []
-        // 递归收集：根目录 + 自定义文件夹里的模块（跳过 ByApp 内部目录）
+        // 递归收集：根目录 + 自定义文件夹里的模块（跳过 ByApp 内部目录）。
+        // 进入某个文件夹时只扫它，但相对路径仍以 Tweaks 根为基准，
+        // 这样 AppTweakStore 的符号链接标识不变。
         var found: [ModuleItem] = []
-        collect(in: Self.root, relativePrefix: "", fm: fm,
+        let scanRoot = folder.map { Self.root.appendingPathComponent($0, isDirectory: true) } ?? Self.root
+        collect(in: scanRoot, relativePrefix: folder ?? "", fm: fm,
                 enabledForApp: enabledForApp, into: &found)
         items = found
             .sorted { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }
@@ -468,10 +525,16 @@ struct SLModulesView: View {
 
     private func setGlobalEnabled(_ item: ModuleItem, enabled: Bool) {
         guard item.isEnabled != enabled else { return }
+        let fm = FileManager.default
         let newName = enabled ? item.displayName : item.displayName + ModuleItem.disabledSuffix
         let destination = item.fileURL.deletingLastPathComponent().appendingPathComponent(newName)
         do {
-            try FileManager.default.moveItem(at: item.fileURL, to: destination)
+            // 历史遗留的同名两份（同一个 dylib 在根目录和某个文件夹各放一份）会让
+            // move 直接抛「已存在同名项目」。开关以当前这行为准，先清掉目标再改名。
+            if fm.fileExists(atPath: destination.path) {
+                try fm.removeItem(at: destination)
+            }
+            try fm.moveItem(at: item.fileURL, to: destination)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -538,6 +601,31 @@ struct SLModulesView: View {
         reload()
     }
 
+    /// 查这个文件名在库里哪个位置（返回「根目录」或文件夹名，找不到返回 nil）。
+    /// .disabled 后缀会先剥掉再比，保证禁用状态也算重复。
+    private func existingLocation(ofModuleNamed fileName: String) -> String? {
+        findLocation(of: fileName, in: Self.root, label: "根目录")
+    }
+
+    private func findLocation(of fileName: String, in dir: URL, label: String) -> String? {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names {
+            if name == Self.internalFolder { continue }
+            let url = dir.appendingPathComponent(name)
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue && !name.hasSuffix(".framework") {
+                if let hit = findLocation(of: fileName, in: url, label: name) { return hit }
+                continue
+            }
+            let base = name.hasSuffix(ModuleItem.disabledSuffix)
+                ? String(name.dropLast(ModuleItem.disabledSuffix.count)) : name
+            if base == fileName { return label }
+        }
+        return nil
+    }
+
     private func install(_ urls: [URL]) async {
         let fm = FileManager.default
         // 导入到选定文件夹（或根目录）
@@ -547,18 +635,28 @@ struct SLModulesView: View {
         try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         defer { importFolder = "" }
         var failures: [String] = []
+        let targetLabel = importFolder.isEmpty ? "根目录" : importFolder
 
         for url in urls {
+            let fileName = url.lastPathComponent
+            // 同一个 dylib 在根目录和文件夹各放一份时：
+            // 全局加载会把它 dlopen 两次，列表里也会出现两行同名，用户根本分不清。
+            // 同一位置允许覆盖（更新模块），换位置就拒绝。
+            if let existing = existingLocation(ofModuleNamed: fileName), existing != targetLabel {
+                failures.append("「\(fileName)」已经在\(existing)里，没有重复导入")
+                continue
+            }
+
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            let destination = targetDir.appendingPathComponent(url.lastPathComponent)
+            let destination = targetDir.appendingPathComponent(fileName)
             do {
                 if fm.fileExists(atPath: destination.path) {
                     try fm.removeItem(at: destination)
                 }
                 try fm.copyItem(at: url, to: destination)
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(fileName)：\(error.localizedDescription)")
             }
         }
 
