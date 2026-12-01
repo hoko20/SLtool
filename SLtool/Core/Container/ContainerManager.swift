@@ -581,8 +581,13 @@ final class ContainerManager: ObservableObject {
         // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
         //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
         //    就是这么来的），所以这里只在结构校验失败时阻断。
+        //    注意：按 LiveContainer 原版 zsign 链路，guest 的 CodeDirectory identifier
+        //    就是宿主 bundle ID（ContainerSigner.ensureSigned 里也是这么签的）。这里
+        //    必须用同一个 ID 校验，不能拿 guest 自己的 bundle ID —— 否则必然报
+        //    "签名标识是 com.hoko20.SLtool.xxx，应为 app.xxx.yyy" 并把启动挡掉。
+        let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
         if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
-                                                 expectedID: app.bundleIdentifier,
+                                                 expectedID: hostBundleID,
                                                  teamID: identity.teamID) {
             throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
         }
