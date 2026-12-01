@@ -164,7 +164,7 @@ enum ContainerSigner {
 
         // 旧版本签出来的包也有这个长度偏差，而且重签标记还在，不会再走一遍签名。
         // 这里先就地补齐（签名区在 codeLimit 之外，不参与页哈希，不需要私钥重签）。
-        if SLCodeSignature.fixSignatureBlobLength(execURL.path) {
+        if SLCodeSignature.fixBlobLength(execURL.path) {
             LogStore.shared.info("已修正旧签名的 SuperBlob 长度（LC 声明与签名块不一致）")
             // 签名修好后，从最干净的纯 dyld 路径重新验证一次
             SLContainerRuntime.resetGuestLoadMode()
@@ -193,7 +193,7 @@ enum ContainerSigner {
         // CodeSignKit 的两遍签名会让 LC_CODE_SIGNATURE.datasize 比真实 SuperBlob 长几字节。
         // dyld 把 datasize 原样交给内核 F_ADDFILESIGS_RETURN，长度不一致就是 EPERM /
         // "code signature invalid (errno=1)"。必须在换 inode 之前补齐。
-        if !SLCodeSignature.fixSignatureBlobLength(execURL.path) {
+        if !SLCodeSignature.fixBlobLength(execURL.path) {
             LogStore.shared.warn("签名块长度修正未执行（签名结构异常或无需修正）")
         }
         try replaceWithFreshInode(execURL)
@@ -210,7 +210,7 @@ enum ContainerSigner {
                 resetPatchState(bundleURL: bundleURL)
                 try reprepare?()
                 try await signer.signApp(at: bundleURL, provisioningProfiles: [profile])
-                if !SLCodeSignature.fixSignatureBlobLength(execURL.path) {
+                if !SLCodeSignature.fixBlobLength(execURL.path) {
                     LogStore.shared.warn("重建后签名块长度修正未执行")
                 }
                 try replaceWithFreshInode(execURL)
