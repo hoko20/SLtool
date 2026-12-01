@@ -122,12 +122,6 @@ struct ContainerView: View {
                     }
                 }
 
-                if let error {
-                    errorCard
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
             }
             // 行增删统一交给这里做动画：容器包体积大，解包/删除耗时较长，
             // 没有显式动画时 List 会先移除数据再补画一帧，看起来就是"残影"。
@@ -136,7 +130,6 @@ struct ContainerView: View {
             // 删掉一条看着还留在列表里。
             .animation(.snappy(duration: 0.3), value: manager.apps.map(\.folder))
             .animation(.snappy(duration: 0.28), value: manager.sortOrder)
-            .animation(.easeInOut(duration: 0.22), value: error)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
@@ -160,6 +153,39 @@ struct ContainerView: View {
                     sortMenu
                 }
             }
+            .fullScreenCover(item: $duplicateImport) { item in
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { duplicateImport = nil }
+                    SLImportChoiceDialog(
+                        title: "容器里已经有这个应用",
+                        message: "\(item.name) \(item.version) 的标识 \(item.existing.bundleIdentifier) 已经在容器里"
+                            + "（已装版本 \(item.existing.version)）。\n\n"
+                            + "覆盖：替换应用包，登录状态与数据保留。\n"
+                            + "再存一份：两份同时存在，各自独立的登录与数据。",
+                        primaryTitle: "覆盖现有（保留数据）",
+                        secondaryTitle: "再存一份（独立数据）",
+                        onPrimary: {
+                            let url = item.url
+                            let target = item.existing
+                            duplicateImport = nil
+                            Task {
+                                await importApp(url, policy: .overwrite, target: target,
+                                                bundleIdentifier: target.bundleIdentifier)
+                            }
+                        },
+                        onSecondary: {
+                            let url = item.url
+                            duplicateImport = nil
+                            Task { await importApp(url, policy: .keepBoth) }
+                        },
+                        onCancel: { duplicateImport = nil }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+                .presentationBackground(.clear)
+            }
             .sheet(isPresented: $showPicker) {
                 DocumentPicker(types: [.data], asCopy: false) { url in
                     showPicker = false
@@ -172,7 +198,7 @@ struct ContainerView: View {
             }
             .sheet(isPresented: $showCertificate) {
                 NavigationStack {
-                    ContainerCertificateView()
+                    CertificateView()
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("完成") { showCertificate = false }
@@ -207,7 +233,7 @@ struct ContainerView: View {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
                 // guest 失败重拉后 RootView 会把本页切到前台，必须保证错误一定被消费展示。
                 if let message = manager.consumeLaunchError() {
-                    error = message
+                    presentError(message)
                 }
                 model.syncContainerCertificateIfAvailable()
                 // 登录了却还没有证书时现在补一次：没有证书就判不出「宿主与 guest 是否同一身份」，
@@ -229,7 +255,7 @@ struct ContainerView: View {
                 // 而是回到这里。必须把错误补上，否则用户只会看到按钮转一圈又恢复。
                 launching = nil
                 if let message = manager.consumeLaunchError() {
-                    withAnimation { error = message }
+                    presentError(message)
                 }
             }
             .overlay {
@@ -248,53 +274,37 @@ struct ContainerView: View {
                 }
             }
             .overlay {
-                if let item = duplicateImport {
-                    SLImportChoiceDialog(
-                        title: "容器里已经有这个应用",
-                        message: "\(item.name) \(item.version) 的标识 \(item.existing.bundleIdentifier) 已经在容器里"
-                            + "（已装版本 \(item.existing.version)）。\n\n"
-                            + "覆盖：替换应用包，登录状态与数据保留。\n"
-                            + "再存一份：两份同时存在，各自独立的登录与数据。",
-                        primaryTitle: "覆盖现有（保留数据）",
-                        secondaryTitle: "再存一份（独立数据）",
-                        onPrimary: {
-                            let url = item.url
-                            let target = item.existing
-                            duplicateImport = nil
-                            Task {
-                                await importApp(url, policy: .overwrite, target: target,
-                                                bundleIdentifier: target.bundleIdentifier)
-                            }
-                        },
-                        onSecondary: {
-                            let url = item.url
-                            duplicateImport = nil
-                            Task { await importApp(url, policy: .keepBoth) }
-                        },
-                        onCancel: { duplicateImport = nil }
-                    )
+                if let error {
+                    SLErrorDialog(title: "容器应用启动失败",
+                                  message: error,
+                                  onDetail: { showErrorDetail = true },
+                                  onRetry: lastFailureApp == nil ? nil : {
+                                      self.error = nil
+                                      guard let app = lastFailureApp else { return }
+                                      Task { await performLaunch(app) }
+                                  },
+                                  onClose: { self.error = nil })
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
             .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
-            .animation(.easeOut(duration: 0.2), value: duplicateImport?.id)
+            .animation(.easeOut(duration: 0.2), value: error != nil)
         }
     }
 
     // MARK: - 片段
 
-    /// 排序菜单：与 LiveContainer 一致，选中项打勾。
-    /// 之前用 Toggle，菜单里的勾是系统黑色，在浅色玻璃菜单上很突兀；
-    /// 改成显式 Button + 主题色对勾，选中态一眼能看出来。
+    /// 排序菜单：选中项在文字右侧显示主题色对勾。
+    /// 菜单项不给 Spacer 展开宽度，之前用 Spacer 把对勾顶到不可见区域，
+    /// 所以直接紧跟文字放对勾，系统菜单位置也符合习惯。
     private var sortMenu: some View {
         Menu {
             ForEach(ContainerSortOrder.allCases) { order in
                 Button {
                     manager.sortOrder = order
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Label(order.title, systemImage: order.icon)
-                        Spacer(minLength: 12)
                         if manager.sortOrder == order {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 12, weight: .bold))
@@ -363,38 +373,11 @@ struct ContainerView: View {
         }
     }
 
-    private var errorCard: some View {
-        Button {
-            showErrorDetail = true
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("容器应用启动失败")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer(minLength: 6)
-                    Text("详情")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .foregroundStyle(SLTheme.danger)
-
-                // dyld 的原文很长，这里只露前几行，完整内容点进详情看
-                Text(error ?? "")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(4)
-                    .multilineTextAlignment(.leading)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
-        .buttonStyle(.plain)
+    /// 统一错误入口：弹窗展示 + 落一条「容器报错」日志。
+    /// 之前错误只在列表底部露一下，关掉/滑走就找不回来了。
+    private func presentError(_ message: String) {
+        withAnimation(.easeOut(duration: 0.2)) { error = message }
+        LogStore.shared.containerError(message)
     }
 
     /// 底部这张卡默认收起成一行。「已导入几个 / 占多大」是有用的，但签名与续签说明
@@ -753,7 +736,7 @@ struct ContainerView: View {
         guard let bundle = model.pendingLaunchBundle, !bundle.isEmpty else { return }
         model.pendingLaunchBundle = nil
         guard let app = manager.apps.first(where: { $0.bundleIdentifier == bundle }) else {
-            withAnimation { error = "容器里没有 \(bundle)，请先导入对应的 IPA" }
+            presentError("容器里没有 \(bundle)，请先导入对应的 IPA")
             return
         }
         await launch(app)
@@ -765,7 +748,7 @@ struct ContainerView: View {
         // 直接把真实失败原因抛给界面：1100（令牌过期）、证书名额满、团队不符
         // 是三种完全不同的处理方式，统一成「请检查网络」等于什么都没说。
         if let reason = await model.ensureCertificateForContainer() {
-            error = reason
+            presentError(reason)
         } else {
             error = nil
             withAnimation { toast = "签名证书已就绪" }
@@ -784,7 +767,7 @@ struct ContainerView: View {
                 error = nil
             }
         } catch {
-            withAnimation { self.error = error.localizedDescription }
+            presentError(error.localizedDescription)
         }
     }
 
@@ -812,7 +795,7 @@ struct ContainerView: View {
             // 系统拒绝重启时会通过通知把真实错误补上来。
             toast = "正在进入 \(app.name)…"
         } catch {
-            withAnimation { self.error = error.localizedDescription }
+            presentError(error.localizedDescription)
         }
     }
 
@@ -824,6 +807,9 @@ struct ContainerView: View {
                 try ContainerManager.probe(url: url)
             }.value
             if let existing = manager.existingApp(bundleIdentifier: meta.bundleIdentifier) {
+                // UIDocumentPicker 的关闭动画还在跑时立刻弹窗，弹窗会被压在模态层下面，
+                // 看起来是"按钮点了没反应"。等退场结束再弹。
+                try? await Task.sleep(nanoseconds: 400_000_000)
                 duplicateImport = DuplicateImport(url: url,
                                                   name: meta.name,
                                                   version: meta.version,
@@ -864,7 +850,7 @@ struct ContainerView: View {
                 showAlignPrompt = true
             }
         } catch {
-            withAnimation { self.error = error.localizedDescription }
+            presentError(error.localizedDescription)
         }
     }
 }

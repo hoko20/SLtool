@@ -118,6 +118,74 @@ struct SLConfirmDialog: View {
     }
 }
 
+/// 容器启动失败弹窗（无遮罩、液态玻璃）。
+/// 之前失败信息常驻在列表底部，一屏都是诊断原文；改成出现时才弹出来，
+/// 关掉后列表保持干净，完整内容仍在「详情」里。
+struct SLErrorDialog: View {
+    let title: String
+    let message: String
+    let onDetail: () -> Void
+    let onRetry: (() -> Void)?
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SLTheme.danger)
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+            }
+
+            Text(message)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 9) {
+                Button(action: onDetail) {
+                    Text("查看详情与诊断")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+                if let onRetry {
+                    Button(action: onRetry) {
+                        Text("再试一次")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+
+                Button(action: onClose) {
+                    Text("关闭")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 330)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 20)
+    }
+}
+
 /// 导入同名应用时的二选一弹窗（无遮罩、液态玻璃）。
 /// 用纵向大按钮而不是系统 action sheet：文案较长，横向排版会被挤成小字。
 struct SLImportChoiceDialog: View {

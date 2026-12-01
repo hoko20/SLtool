@@ -188,6 +188,9 @@ final class AppModel: ObservableObject {
     var expiringCount: Int { installed.filter(\.isExpiringSoon).count }
 
     func load() {
+        // 冷启动时清掉上次被强杀留下的中间目录与过期导出包；
+        // 必须在 prepare 之前，prepare 会把 work 目录重新建回来。
+        AppPaths.cleanStaleWork()
         _ = AppPaths.prepare()
         account = store.read(AccountState.self, from: "account")
         installed = store.read([InstalledApp].self, from: "apps") ?? []
@@ -1471,6 +1474,8 @@ final class AppModel: ObservableObject {
             try FileManager.default.zipItem(at: source, to: target, shouldKeepParent: false)
         }.value
         try? FileManager.default.removeItem(at: workRoot)
+        // zip 要留给分享面板用，不能立刻删；但只保留最近 2 份，避免反复导出把 work 撑爆。
+        AppPaths.pruneDataExports(keep: 2)
         LogStore.shared.info("已导出 \(app.name) 应用数据：\(files) 个文件")
         return zip
     }
@@ -1620,7 +1625,7 @@ final class AppModel: ObservableObject {
             case .ipa: return "重签用的 IPA 副本；清理后刷新需重新选择 IPA 文件"
             case .container: return "容器里已解包的应用副本；清理后需要重新导入（不影响桌面已装应用）"
             case .staging: return "解包与重签的中间目录，可安全清理"
-            case .work: return "解包、压缩过程的临时文件，可安全清理"
+            case .work: return "解包/压缩中间目录与数据导出包；启动时自动清理 1 小时前的残留，导出包只保留最近 2 份"
             case .logs: return "本地排障日志，清理不影响功能"
             case .anisette: return "Apple 登录设备指纹；清理后需重新登录 Apple ID"
             case .anisetteServers: return "节点缓存；清理后自动重新拉取，自定义节点会丢失"

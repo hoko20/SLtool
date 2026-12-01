@@ -168,21 +168,15 @@ struct SettingsView: View {
 
     private var installSection: some View {
         Section("安装") {
+            // 证书只有一个身份：创建/导出、对齐容器、自动续签都在同一页完成。
+            // 之前分成「签名证书」和「容器签名证书」两页，信息重复且用户分不清去哪改。
             NavigationLink {
                 CertificateView()
             } label: {
-                SLRow(icon: "seal.fill",
-                      title: "签名证书",
-                      subtitle: "创建、查看或重新签发")
-            }
-
-            NavigationLink {
-                ContainerCertificateView()
-            } label: {
                 SLRow(icon: "checkmark.seal.fill",
                       tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
-                      title: "容器签名证书",
-                      subtitle: "用自建证书重签 SLtool，容器应用才能运行",
+                      title: "签名证书",
+                      subtitle: "创建、导出与容器身份对齐",
                       value: ImportedCertificateStore.activeDescription(),
                       showsChevron: true)
             }

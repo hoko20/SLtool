@@ -106,6 +106,55 @@ enum AppPaths {
         }
     }
 
+    /// 临时工作目录只该存在「当前正在做的事」。
+    ///
+    /// 体积失控有两个来源：
+    ///   1. 应用数据导出的 zip 会一直留在 work 里等着分享，用户不点分享就永远不删；
+    ///   2. 解包/备份/重签的 `defer removeItem` 在进程被强杀时不会执行，留下 UUID 目录。
+    /// 所以冷启动时清掉超过 1 小时的残留，并且导出 zip 只保留最近 2 份。
+    static func cleanStaleWork() {
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(at: work,
+                                                         includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        var removed = 0
+        var freed: Int64 = 0
+        for url in children {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+            guard modified < cutoff else { continue }
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+            let size = values?.isDirectory == true
+                ? sizeOfDirectory(url)
+                : Int64(values?.fileSize ?? 0)
+            if (try? fm.removeItem(at: url)) != nil {
+                removed += 1
+                freed += size
+            }
+        }
+        if removed > 0 {
+            LogStore.shared.info("已清理 \(removed) 项过期临时文件，释放 \(freed / 1024 / 1024) MB")
+        }
+    }
+
+    /// 应用数据导出 zip 最多保留最近 keep 份（按修改时间）。
+    static func pruneDataExports(keep: Int = 2) {
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(at: work,
+                                                         includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let zips = children.filter {
+            $0.pathExtension.lowercased() == "zip" && $0.lastPathComponent.contains("-data-")
+        }
+        guard zips.count > keep else { return }
+        let sorted = zips.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        for stale in sorted.dropFirst(keep) {
+            try? fm.removeItem(at: stale)
+        }
+    }
+
     static func sizeOfDirectory(_ url: URL) -> Int64 {
         guard let enumerator = FileManager.default.enumerator(at: url,
                                                               includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }

@@ -103,6 +103,20 @@ enum LaunchDiagnostics {
     /// 写到 Documents 下并返回 URL，供 ShareLink / 分享面板使用
     static func write(error: String, app: ContainerApp?) -> URL? {
         let text = text(error: error, app: app)
+        // 每次失败都会写一份完整诊断，反复排障时 Documents 里会堆一堆 txt。
+        // 只留最近 3 份，够对比前后几次现场了。
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: AppPaths.documents,
+                                                    includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let old = files.filter {
+                $0.lastPathComponent.hasPrefix("SLtool-diagnostic-") && $0.pathExtension == "txt"
+            }.sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+            for stale in old.dropFirst(3) { try? fm.removeItem(at: stale) }
+        }
         let name = "SLtool-diagnostic-\(Int(Date().timeIntervalSince1970)).txt"
         let url = AppPaths.documents.appendingPathComponent(name)
         do {

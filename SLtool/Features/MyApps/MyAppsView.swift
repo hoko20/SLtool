@@ -15,6 +15,7 @@ struct MyAppsView: View {
         case pairing
         case signIn
         case quota
+        case cache
         case appInfo
     }
 
@@ -244,6 +245,8 @@ struct MyAppsView: View {
             SignInView()
         case .quota:
             QuotaView()
+        case .cache:
+            NavigationStack { CacheView() }
         case .appInfo:
             if let infoApp {
                 NavigationStack { AppInfoView(app: infoApp) }
@@ -341,7 +344,8 @@ struct MyAppsView: View {
                 heroDivider
                 heroStat(value: "\(model.expiringCount)", title: "即将到期")
                 heroDivider
-                heroStat(value: model.cacheSizeText, title: "本地缓存")
+                // 缓存是可点入口：之前只是一块静态数字，想清理还得绕到设置页。
+                heroStat(value: model.cacheSizeText, title: "本地缓存 ›") { sheet = .cache }
             }
             .padding(.top, 2)
 
@@ -421,8 +425,9 @@ struct MyAppsView: View {
         .background(.white.opacity(0.16), in: Capsule())
     }
 
-    private func heroStat(value: String, title: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    @ViewBuilder
+    private func heroStat(value: String, title: String, action: (() -> Void)? = nil) -> some View {
+        let content = VStack(alignment: .leading, spacing: 2) {
             Text(value)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
@@ -433,6 +438,13 @@ struct MyAppsView: View {
                 .foregroundStyle(.white.opacity(0.6))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+
+        if let action {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+        } else {
+            content
+        }
     }
 
     private var heroDivider: some View {
