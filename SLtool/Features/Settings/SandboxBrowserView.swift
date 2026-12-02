@@ -225,7 +225,7 @@ struct SandboxBrowserView: View {
                       ? (expandedIDs.contains(entry.id) ? "chevron.down" : "chevron.right")
                       : "doc")
                     .font(.system(size: entry.isDirectory ? 10 : 9, weight: .semibold))
-                    .foregroundStyle(entry.isDirectory ? Color.tertiary : Color.clear)
+                    .foregroundStyle(entry.isDirectory ? Color.secondary.opacity(0.55) : Color.clear)
                     .frame(width: 12)
 
                 Image(systemName: entry.icon)

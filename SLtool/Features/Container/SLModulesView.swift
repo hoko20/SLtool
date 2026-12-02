@@ -374,7 +374,6 @@ struct SLModulesView: View {
     /// 看起来就是 bug）；有插件时开关的亮灭完全由真实插件状态决定。
     @ViewBuilder
     private func folderRow(_ name: String, appScope: Bool) -> some View {
-        let count = moduleCount(in: name)
         HStack(spacing: 10) {
             if appScope {
                 Image(systemName: "folder.fill")
@@ -383,7 +382,7 @@ struct SLModulesView: View {
                     .frame(width: 22)
                 Text(name)
                     .font(.system(size: 13, weight: .medium))
-                Text("\(count) 个插件")
+                Text("\(moduleCount(in: name)) 个插件")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: 8)
@@ -398,7 +397,7 @@ struct SLModulesView: View {
                             Text(name)
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(.primary)
-                            Text(count == 0 ? "空文件夹" : "\(count) 个插件")
+                            Text(moduleCount(in: name) == 0 ? "空文件夹" : "\(moduleCount(in: name)) 个插件")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.tertiary)
                         }
@@ -411,7 +410,7 @@ struct SLModulesView: View {
                 .buttonStyle(.plain)
             }
 
-            if count == 0 {
+            if moduleCount(in: name) == 0 {
                 // 空文件夹保留开关意愿（导入插件时会兑现），但不在界面上亮一个骗人的开关。
                 EmptyView()
             } else if appScope {

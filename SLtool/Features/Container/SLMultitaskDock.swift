@@ -3,6 +3,20 @@ import SwiftUI
 import UIKit
 import Darwin
 
+/// 快捷栏窗口默认整屏透明；这个容器只允许快捷栏那一小块接收点击，
+/// 其余区域必须把触摸透传给下面的 guest 窗口，否则 guest 整个界面都点不动。
+private final class SLDockHitView: UIView {
+    var hitFrame: CGRect = .zero
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        hitFrame.contains(point)
+    }
+}
+
+private final class SLDockContainerViewController: UIViewController {
+    let hitView = SLDockHitView()
+    override func loadView() { view = hitView }
+}
+
 /// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
 ///
 /// 每个新窗口都是独立 UIWindow：没有这个快捷栏，窗口一旦被宿主界面盖住就再也找不回来。
@@ -25,6 +39,7 @@ final class SLMultitaskDock: ObservableObject {
     @Published var isCollapsed = false
 
     private var window: UIWindow?
+    private var container: SLDockContainerViewController?
     private var hosting: UIHostingController<AnyView>?
     private var watchdog: Timer?
 
@@ -67,7 +82,7 @@ final class SLMultitaskDock: ObservableObject {
             apps[index].minimized = true
             apps[index].launcher.setMinimized(true)
         }
-        if let front = UIApplication.shared.windows.first(where: { $0.windowLevel == UIWindowLevelNormal }) {
+        if let front = UIApplication.shared.windows.first(where: { $0.windowLevel == UIWindow.Level.normal }) {
             front.makeKeyAndVisible()
         }
     }
@@ -107,7 +122,9 @@ final class SLMultitaskDock: ObservableObject {
             ? screen.width - width - 4 : 4
         let y = min(max(56, screen.height - height - 24),
                    max(56, frame.isEmpty ? (screen.height - height) / 2 : frame.midY - height / 2))
-        hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
+        let frame = CGRect(x: x, y: y, width: width, height: height)
+        hosting.view.frame = frame
+        container?.hitView.hitFrame = frame
         window.isHidden = apps.isEmpty
     }
 
@@ -116,15 +133,21 @@ final class SLMultitaskDock: ObservableObject {
               let scene = UIApplication.shared.connectedScenes
                   .compactMap({ $0 as? UIWindowScene }).first else { return }
         let dockWindow = UIWindow(windowScene: scene)
-        dockWindow.windowLevel = UIWindowLevelNormal + 3
+        dockWindow.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 3)
         dockWindow.backgroundColor = .clear
         let controller = UIHostingController(rootView: AnyView(SLMultitaskDockView().environmentObject(self)))
         controller.view.backgroundColor = .clear
-        dockWindow.rootViewController = controller
+        let containerVC = SLDockContainerViewController()
+        containerVC.view.backgroundColor = .clear
+        containerVC.addChild(controller)
+        containerVC.view.addSubview(controller.view)
+        controller.didMove(toParent: containerVC)
+        dockWindow.rootViewController = containerVC
         dockWindow.frame = scene.coordinateSpace.bounds
         dockWindow.isHidden = true
         window = dockWindow
         hosting = controller
+        container = containerVC
         // 刻意不 makeKey：快捷栏只要浮在 guest 窗口之上就能响应点击，
         // 抢了 keyWindow 会把 guest 的键盘焦点夺走。
     }
