@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <signal.h>
+#import <stdarg.h>
 #import <sys/types.h>
 
 #import "LivePlugInSupport/LivePlugInServer.h"
@@ -23,15 +24,56 @@
 /// 里的 launchd 错误透传出来，避免只显示"未拿到 request identifier"这种没有
 /// 任何定位价值的话。
 ///
+/// 0.6.108：两条路都可能**根本不回调**（系统把请求吞掉、appex 起来后连不回
+/// bootstrap 服务）。之前没有任何超时，用户点了「在新窗口打开」之后既没有
+/// 进程、也没有报错，表现为"完全没反应"。现在每个阶段都有独立 deadline，
+/// 并把每一阶段的进展写进 Caches 里的追踪文件，失败时错误文案直接带上阶段。
+///
 /// 全部用 NSClassFromString + objc_msgSend 运行时调用，不直接声明系统私有类，
 /// 避免不同 iOS SDK 下的重定义编译错误。
 
 static NSString *const SLLiveProcessExtensionName = @"LiveProcess.appex";
 
+/// PKHost discover 的回调解构很快（本地插件枚举），5 秒还没回来就是系统没受理。
+static const NSTimeInterval SLPKDiscoverTimeout = 5.0;
+/// readyPlugIns 要等 launchd 真正 fork 出 appex，给 10 秒。
+static const NSTimeInterval SLPKReadyTimeout = 10.0;
+/// NSExtension 回退同样要等 launchd，给 10 秒。
+static const NSTimeInterval SLNSExtensionTimeout = 10.0;
+
 static NSError *SLLiveProcessError(NSString *message) {
     return [NSError errorWithDomain:@"SLLiveProcess"
                                code:1
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"unknown"}];
+}
+
+/// 多任务启动追踪：和容器启动的 sl-boot-trace.log 分开，避免互相覆盖。
+/// 写在宿主 Caches，不随 App Group 走，多任务失败后能直接从「设置 → 运行日志」
+/// 或文件 App 取出来看每个阶段到底走到哪一步。
+static void SLMultiTaskTrace(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (body.length == 0) return;
+    NSLog(@"[SLtool][multitask] %@", body);
+
+    static const NSUInteger kMaxLines = 120;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-multitask-trace.log"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (existing.length > 0) {
+        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) {
+            if (line.length > 0) [lines addObject:line];
+        }
+    }
+    [lines addObject:[NSString stringWithFormat:@"%.2f %@",
+                      [[NSDate date] timeIntervalSince1970], body]];
+    if (lines.count > kMaxLines) {
+        [lines removeObjectsInRange:NSMakeRange(0, lines.count - kMaxLines)];
+    }
+    NSString *text = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+    [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 typedef void (^SLLiveProcessDiscoverBlock)(NSSet *plugins, NSError *error);
@@ -48,7 +90,8 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 + (BOOL)isAvailable {
     // 只看包里有没有 appex。两个拉起路径用的都是系统类，不需要 dlopen 私有框架。
     BOOL hasAppex = [self appexBundle] != nil;
-    NSLog(@"[SLtool] LiveProcess isAvailable: appex=%d", hasAppex);
+    SLMultiTaskTrace(@"isAvailable: appex=%d group=%@", hasAppex,
+                     [LCSharedUtils appGroupID] ?: @"-");
     return hasAppex;
 }
 
@@ -85,12 +128,15 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         dispatch_once(&finishOnce, ^{
             pid_t reportedPID = pid;
             NSError *reportedError = error;
+            SLMultiTaskTrace(@"finish pid=%d error=%@", pid,
+                             error.localizedDescription ?: @"-");
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (completion) completion(reportedPID, reportedError);
             });
         });
     };
 
+    SLMultiTaskTrace(@"launch guest=%@", bundlePath.lastPathComponent ?: @"-");
     NSBundle *appex = [LiveProcessLauncher appexBundle];
     if (!appex) {
         finish(0, SLLiveProcessError(@"当前安装包没有包含 LiveProcess.appex（需要 0.6.89 及以后的版本）"));
@@ -123,7 +169,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
             return;
         }
         // PKHost 走不通才回退 NSExtension；两者都失败时把两边的错误一起报出来。
-        NSLog(@"[SLtool] PKHost 路径失败，回退 NSExtension：%@", pkError.localizedDescription);
+        SLMultiTaskTrace(@"PKHost 失败，回退 NSExtension：%@", pkError.localizedDescription ?: @"-");
         [self launchViaNSExtensionWithAppex:appex
                               configuration:configuration
                                     process:process
@@ -137,8 +183,11 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
             NSString *pkMsg = pkError.localizedDescription ?: @"未知错误";
             NSString *nsMsg = nsError.localizedDescription ?: @"未知错误";
             NSString *combined = [NSString stringWithFormat:
-                @"LiveProcess 启动失败。PKHost：%@；NSExtension：%@", pkMsg, nsMsg];
-            NSLog(@"[SLtool] %@", combined);
+                @"LiveProcess 启动失败（已在 %.0f+%.0f 秒内等待两条启动链路）。"
+                @"\nPKHost：%@"
+                @"\nNSExtension：%@",
+                SLPKDiscoverTimeout + SLPKReadyTimeout, SLNSExtensionTimeout, pkMsg, nsMsg];
+            SLMultiTaskTrace(@"两条路都失败：%@", combined);
             finish(0, SLLiveProcessError(combined));
         }];
     }];
@@ -165,9 +214,21 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         return;
     }
 
+    // 每个阶段用一个 __block 门闩，超时先到就代表这一阶段失败；
+    // 晚到的系统回调会被门闩挡住，不会污染回退链路的结果。
+    __block BOOL pkDone = NO;
+    __block BOOL discoverResponded = NO;
+    void (^failPK)(NSString *) = ^(NSString *message) {
+        if (pkDone) return;
+        pkDone = YES;
+        finished(0, SLLiveProcessError(message));
+    };
+
     SLLiveProcessDiscoverBlock discovered = ^(NSSet *plugins, NSError *error) {
+        if (pkDone || discoverResponded) return;
+        discoverResponded = YES;
         if (error || plugins.count == 0) {
-            finished(0, error ?: SLLiveProcessError(@"系统没有发现 LiveProcess.appex"));
+            failPK(error.localizedDescription ?: @"系统没有发现 LiveProcess.appex");
             return;
         }
         id plugin = plugins.anyObject;
@@ -176,15 +237,18 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         id instance = ((id (*)(id, SEL, id))objc_msgSend)(
             plugin, NSSelectorFromString(@"createInstanceWithUUID:"), [NSUUID UUID]);
         if (!instance) {
-            finished(0, SLLiveProcessError(@"创建 LiveProcess 扩展实例失败"));
+            failPK(@"创建 LiveProcess 扩展实例失败");
             return;
         }
+        SLMultiTaskTrace(@"PKHost discover 完成，createInstance 成功，等待 readyPlugIns");
         SLLiveProcessReadyBlock ready = ^(NSError *readyError, NSArray *pids, NSArray *uuids) {
+            if (pkDone) return;
             NSNumber *first = pids.firstObject;
             if (readyError || first == nil) {
-                finished(0, readyError ?: SLLiveProcessError(@"LiveProcess 进程没有起来"));
+                failPK(readyError.localizedDescription ?: @"LiveProcess 进程没有起来");
                 return;
             }
+            pkDone = YES;
             pid_t pid = (pid_t)first.intValue;
             process.pid = pid;
             [LCLivePlugIn resolvePendingRequests];
@@ -195,10 +259,25 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         ((void (*)(id, SEL, id, BOOL, id, id, id, id, id))objc_msgSend)(
             host, NSSelectorFromString(@"readyPlugIns:synchronously:environment:languages:persona:sandbox:ready:"),
             @[instance], NO, nil, @[@"en"], nil, nil, ready);
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLPKReadyTimeout * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (pkDone) return;
+            failPK([NSString stringWithFormat:@"PKHost readyPlugIns 超时（%.0f 秒未返回 PID）",
+                    SLPKReadyTimeout]);
+        });
     };
+
     ((void (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
         host, NSSelectorFromString(@"discoverPlugInsForAttributes:flags:found:"),
         @{@"NSExtensionIdentifier": extensionID}, (NSUInteger)0, discovered);
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLPKDiscoverTimeout * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (discoverResponded) return;
+        failPK([NSString stringWithFormat:@"PKHost discoverPlugIns 超时（%.0f 秒未回调）",
+                SLPKDiscoverTimeout]);
+    });
 }
 
 #pragma mark - 回退：NSExtension
@@ -243,20 +322,23 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     // completion 拿到 nil identifier 时的真正原因在这个 error 里（launchd 拒绝启动的
     // 具体描述）。之前只 NSLog 到系统日志，UI 上永远只显示"未拿到 request identifier"。
     __block NSError *requestError = nil;
+    __block BOOL requestSettled = NO;
     SLLiveProcessCancelBlock cancel = ^(NSUUID *identifier, NSError *error) {
         requestError = error;
-        NSLog(@"[SLtool] LiveProcess 请求取消: %@", error.localizedDescription);
+        SLMultiTaskTrace(@"NSExtension 请求取消：%@", error.localizedDescription ?: @"-");
     };
     ((void (*)(id, SEL, id))objc_msgSend)(extension,
         NSSelectorFromString(@"setRequestCancellationBlock:"), cancel);
     SLLiveProcessRequestBlock interrupt = ^(NSUUID *identifier) {
-        NSLog(@"[SLtool] LiveProcess 请求中断");
+        SLMultiTaskTrace(@"NSExtension 请求中断");
     };
     ((void (*)(id, SEL, id))objc_msgSend)(extension,
         NSSelectorFromString(@"setRequestInterruptionBlock:"), interrupt);
 
     id strongExtension = extension;
     SLLiveProcessRequestBlock completion = ^(NSUUID *identifier) {
+        if (requestSettled) return;
+        requestSettled = YES;
         if (!identifier) {
             NSString *reason = requestError.localizedDescription;
             NSString *message = reason.length > 0
@@ -275,9 +357,24 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         [LCLivePlugIn resolvePendingRequests];
         finished(pid, nil);
     };
+
+    SLMultiTaskTrace(@"NSExtension 发出 beginExtensionRequest");
     ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
         NSSelectorFromString(@"beginExtensionRequestWithInputItems:completion:"),
         @[item], completion);
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLNSExtensionTimeout * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (requestSettled) return;
+        requestSettled = YES;
+        NSString *reason = requestError.localizedDescription;
+        NSString *message = reason.length > 0
+            ? [NSString stringWithFormat:@"LiveProcess 启动超时（%.0f 秒）：系统最后返回 %@",
+               SLNSExtensionTimeout, reason]
+            : [NSString stringWithFormat:@"LiveProcess 启动超时（%.0f 秒内系统没有给出请求标识）",
+               SLNSExtensionTimeout];
+        finished(0, SLLiveProcessError(message));
+    });
 }
 
 - (void)terminate {

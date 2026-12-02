@@ -4,10 +4,52 @@
 #import "utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
+#import "SLGuestJournal.h"
 
 UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
 BOOL launchURLProcessed = NO;
+
+/// guest 首启黑屏修复。
+///
+/// LiveContainer 原版只在「AppDelegate 不实现 scene 配置方法」时才 swizzle UIWindow
+/// 的 makeKeyAndVisible / makeKeyWindow / setHidden，用来给老 App 补 windowScene。
+/// 我们在容器里看到的实际时序更靠后：guest 调 makeKeyAndVisible 时 connectedScenes
+/// 可能还是空的，UIKit 稍后才把 UIScene 连进来；此时 window.windowScene 仍是 nil，
+/// 窗口画不出来就是一片黑。用户往后台一划再回来，UIKit 重连场景顺手把 windowScene
+/// 补上，界面立刻正常 —— 这正是"首启黑屏、切后台再进就好"的根因。
+///
+/// 这里做两件事：
+///  1. 把 UIWindow 的场景补齐 swizzle 无条件装上（updateWindowScene 只在 windowScene
+///     为空时赋值，不会干扰正常支持多场景的 App）；
+///  2. 在 _connectUISceneFromFBSScene: 完成后的下一个 runloop 回合，主动把所有
+///     还没有场景的 window 绑到刚连进来的 UIWindowScene 上。
+static void SLAssignWindowScenes(NSString *reason) {
+    UIApplication *app = UIApplication.sharedApplication;
+    NSArray *scenes = app.connectedScenes.allObjects;
+    if (scenes.count == 0) return;
+    BOOL fixed = NO;
+    for (UIWindow *window in app.windows) {
+        if (window.windowScene) continue;
+        UIWindowScene *match = nil;
+        for (id scene in scenes) {
+            if ([scene isKindOfClass:UIWindowScene.class]
+                && ((UIWindowScene *)scene).screen == window.screen) {
+                match = (UIWindowScene *)scene;
+                break;
+            }
+        }
+        if (!match) match = scenes.firstObject;
+        if ([match isKindOfClass:UIWindowScene.class]) {
+            window.windowScene = match;
+            fixed = YES;
+        }
+    }
+    if (fixed) {
+        NSLog(@"[SLtool] guest windowScene 已补齐（%@）", reason);
+        slGuestJournalMarkStage("window-scene");
+    }
+}
 
 // LC 原版把本文件编进 TweakLoader.dylib，constructor 在 guest dlopen 时触发；
 // SLtool 把它链进宿主，所以 constructor 只在宿主冷启动跑一次（那时 lcGuestAppId
@@ -598,6 +640,12 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     
 #endif
     [self hook__connectUISceneFromFBSScene:scene transitionContext:context];
+    // 场景刚连进来：guest 的 window 可能早在 makeKeyAndVisible 时创建过，
+    // 那时 connectedScenes 还是空的。下一个 runloop 回合把场景补回去，
+    // 避免"首启黑屏、切后台再进才显示"。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SLAssignWindowScenes(@"scene 连接后");
+    });
 }
 
 -(BOOL)hook__handleDelegateCallbacksWithOptions:(id)arg1 isSuspended:(BOOL)arg2 restoreState:(BOOL)arg3 {
@@ -641,15 +689,24 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
 }
 
 - (void)hook_setDelegate:(id<UIApplicationDelegate>)delegate {
-    if(![delegate respondsToSelector:@selector(application:configurationForConnectingSceneSession:options:)]) {
+    // LiveContainer 原版只在 delegate 不实现 scene 配置方法时才装这些 hook。
+    // 容器里实测有些 App 实现了该方法、却仍在 makeKeyAndVisible 时拿不到 scene，
+    // 所以这里无条件装：updateWindowScene 只在 windowScene 为空时赋值，幂等且安全。
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         // Fix old apps black screen when UIApplicationSupportsMultipleScenes is YES
         swizzle(UIWindow.class, @selector(makeKeyAndVisible), @selector(hook_makeKeyAndVisible));
         swizzle(UIWindow.class, @selector(makeKeyWindow), @selector(hook_makeKeyWindow));
         swizzle(UIWindow.class, @selector(setHidden:), @selector(hook_setHidden:));
         // Fix apps that do not support UISceneDelegate getting 0 status bar frame
         swizzle(UIApplication.class, @selector(statusBarFrame), @selector(hook_statusBarFrame));
-    }
+    });
     [self hook_setDelegate:delegate];
+    // delegate 设好但场景还没连进来时的兜底：晚一点再补一次
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLAssignWindowScenes(@"setDelegate 兜底");
+    });
 }
 
 + (BOOL)_wantsApplicationBehaviorAsExtension {
@@ -759,11 +816,19 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     [self hook_setHidden:hidden];
 }
 - (void)updateWindowScene {
-    for(UIWindowScene *windowScene in UIApplication.sharedApplication.connectedScenes) {
-        if(!self.windowScene && self.screen == windowScene.screen) {
+    if (self.windowScene) return;
+    UIWindowScene *fallback = nil;
+    for(id candidate in UIApplication.sharedApplication.connectedScenes) {
+        if(![candidate isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)candidate;
+        if(self.screen == windowScene.screen) {
             self.windowScene = windowScene;
-            break;
+            return;
         }
+        if(!fallback) fallback = windowScene;
     }
+    // 屏幕对象不匹配（外接屏/场景刚切换）时也比没有场景强：
+    // nil windowScene 的窗口不会被渲染，就是用户看到的那一片黑。
+    if(fallback) self.windowScene = fallback;
 }
 @end

@@ -39,6 +39,9 @@ struct ContainerView: View {
     /// 多任务进程句柄。必须由界面持有：launcher 一旦释放，
     /// 就没人负责 terminate，进程会变成孤儿。
     @State private var multiTaskLaunchers: [LiveProcessLauncher] = []
+    /// 正在等系统拉起独立进程。launchd 可能十几秒都不回调，
+    /// 没有这个提示用户只会觉得"点了没反应"。
+    @State private var multiTaskLaunching: String?
     /// 底部说明卡是否展开（默认收起成一行，只显示数量与占用）
     @AppStorage("container.footerExpanded") private var footerExpanded = false
 
@@ -172,20 +175,16 @@ struct ContainerView: View {
                         }
                         Section {
                             ForEach(ContainerSortOrder.allCases) { order in
-                                // 文字在前、勾在后。勾选必须有固定宽度 + Spacer 撑开，
-                                // 否则 Menu 把复合 label 扁平化时会把尾部 Image 挤掉（勾不显示）。
+                                // 系统 Menu 会把自定义 HStack 扁平化：.opacity(0) 的
+                                // 勾在 iOS 26 上被当成"存在"直接画出来，六行全打勾，
+                                // 而 order.icon 又因为复合 Label 被裁掉。
+                                // 回到单一 Label：选中项显示勾，其余项显示各自的排序图标。
                                 Button {
                                     manager.sortOrder = order
                                 } label: {
-                                    HStack(spacing: 8) {
-                                        Text(order.title)
-                                        Spacer(minLength: 24)
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(SLTheme.accent)
-                                            .frame(width: 16, alignment: .trailing)
-                                            .opacity(manager.sortOrder == order ? 1 : 0)
-                                    }
+                                    Label(order.title,
+                                          systemImage: manager.sortOrder == order
+                                              ? "checkmark" : order.icon)
                                 }
                             }
                         }
@@ -708,6 +707,11 @@ struct ContainerView: View {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     withAnimation(.easeInOut(duration: 0.2)) { self.toast = nil }
                 }
+        } else if let multiTaskLaunching {
+            // 常驻到回调/超时，不自动消失，否则"没反应"的观感又回来了
+            SLToast(text: "正在新窗口打开 \(multiTaskLaunching)…", style: .info)
+                .padding(.top, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -823,10 +827,14 @@ struct ContainerView: View {
         }
         let launcher = LiveProcessLauncher()
         multiTaskLaunchers.append(launcher)
+        withAnimation { multiTaskLaunching = app.name }
         // Swift 会把 ObjC 的 launchGuestAtBundlePath:containerPath:completion:
         // 按 omit-needless-words 规则导入成 launchGuest(atBundlePath:...)
         launcher.launchGuest(atBundlePath: bundle.path,
                              containerPath: data.path) { pid, error in
+            // 两条启动链路都可能十几秒不回调；completion 一到先撤掉"正在打开"，
+            // 再由下面分别弹错误或成功提示，避免提示一直挂着。
+            withAnimation { multiTaskLaunching = nil }
             if let error {
                 let detail = error.localizedDescription
                 presentError("多任务启动失败：\(detail)")
@@ -838,6 +846,7 @@ struct ContainerView: View {
                 do {
                     try MultiTaskRegistry.shared.register(bundleID: app.id, name: app.name, pid: pid)
                     LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
+                    withAnimation { toast = "\(app.name) 已在新窗口启动（PID \(pid)）" }
                 } catch {
                     // 登记失败（已达上限）：刚起的这个进程没人管了，立刻收掉
                     kill(pid, SIGKILL)

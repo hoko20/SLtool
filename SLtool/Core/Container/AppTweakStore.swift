@@ -20,6 +20,41 @@ enum AppTweakStore {
     private static let byAppRoot = globalRoot
         .appendingPathComponent("ByApp", isDirectory: true)
 
+    /// 文件夹开关的"意愿"。LiveContainer 本身没有文件夹开关，只有逐个插件勾选；
+    /// 空文件夹没有任何插件可改状态，之前关一下就报「文件夹里没有插件」，
+    /// 之后再往这个文件夹导入插件，开关状态又全丢了。
+    /// 这里单独记一份意愿：空文件夹照样能开关，导入后由 applyFolderPreferences 兑现。
+    /// 放在 support 而不是 Tweaks 目录，避免被 TweakLoader 当成可加载项扫到。
+    private struct FolderPreference: Codable {
+        var global: [String: Bool] = [:]
+        var perApp: [String: [String: Bool]] = [:]
+    }
+    private static let preferenceURL = AppPaths.support
+        .appendingPathComponent("TweakFolderSettings.json", isDirectory: false)
+
+    private static func readPreferences() -> FolderPreference {
+        guard let data = try? Data(contentsOf: preferenceURL),
+              let value = try? JSONDecoder().decode(FolderPreference.self, from: data) else {
+            return FolderPreference()
+        }
+        return value
+    }
+
+    private static func writePreferences(_ value: FolderPreference) {
+        try? FileManager.default.createDirectory(at: preferenceURL.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: preferenceURL, options: .atomic)
+    }
+
+    /// 改写单个文件夹的开关意愿，返回改完后的整份数据
+    private static func updatePreference(_ body: (inout FolderPreference) -> Void) -> FolderPreference {
+        var value = readPreferences()
+        body(&value)
+        writePreferences(value)
+        return value
+    }
+
     /// 模块标识 → 符号链接名（把路径分隔符换成双下划线，避免建嵌套目录）
     private static func linkName(for module: String) -> String {
         module.replacingOccurrences(of: "/", with: "__")
@@ -158,7 +193,10 @@ enum AppTweakStore {
     /// 用 anySatisfy 后，关单个插件不会误关文件夹，关掉最后一个才变关。
     static func isFolderEnabled(_ folder: String, for app: ContainerApp) -> Bool {
         let mods = modules(in: folder)
-        guard !mods.isEmpty else { return false }
+        // 空文件夹没有符号链接可查，用保存的开关意愿，避免开关永远关着、点了还报错
+        guard !mods.isEmpty else {
+            return readPreferences().perApp[app.folder]?[folder] ?? false
+        }
         let enabled = enabledModuleNames(for: app)
         return mods.contains { enabled.contains($0) }
     }
@@ -167,8 +205,13 @@ enum AppTweakStore {
     /// 文件夹里可能有多个模块，逐条建链接后只写一次 LCTweakFolder。
     @discardableResult
     static func setFolder(_ folder: String, enabled: Bool, for app: ContainerApp) -> Bool {
+        // 先记意愿：空文件夹也必须能开关，导入插件时再兑现
+        _ = updatePreference { value in
+            var apps = value.perApp[app.folder] ?? [:]
+            apps[folder] = enabled
+            value.perApp[app.folder] = apps
+        }
         let mods = modules(in: folder)
-        guard !mods.isEmpty else { return false }
         let fm = FileManager.default
         let appDir = directory(for: app)
         if enabled { try? fm.createDirectory(at: appDir, withIntermediateDirectories: true) }
@@ -252,10 +295,12 @@ enum AppTweakStore {
 
     /// 全局作用域下文件夹开关是否为开：里面**只要有一个**模块没加 .disabled 就算开。
     /// 与 isFolderEnabled 同理：关单个插件不该联动关掉文件夹开关。
-    /// 空文件夹返回 false，避免开关一个空文件夹给用户"生效了"的错觉。
+    /// 空文件夹用保存的意愿，避免"关不掉、也开不了"。
     static func isFolderGloballyEnabled(_ folder: String) -> Bool {
         let mods = allModules(in: folder)
-        guard !mods.isEmpty else { return false }
+        guard !mods.isEmpty else {
+            return readPreferences().global[folder] ?? false
+        }
         let fm = FileManager.default
         return mods.contains { mod in
             fm.fileExists(atPath: globalRoot.appendingPathComponent(mod).path)
@@ -266,8 +311,8 @@ enum AppTweakStore {
     /// 与单个模块的 setGlobalEnabled 同一套语义，TweakLoader 会自动跳过禁用项。
     @discardableResult
     static func setFolderGlobally(_ folder: String, enabled: Bool) -> Bool {
+        _ = updatePreference { $0.global[folder] = enabled }
         let mods = allModules(in: folder)
-        guard !mods.isEmpty else { return false }
         let fm = FileManager.default
         for mod in mods {
             let base = globalRoot.appendingPathComponent(mod)
@@ -288,6 +333,116 @@ enum AppTweakStore {
         return true
     }
 
+    /// 往某个文件夹导入插件后兑现之前保存的开关意愿。
+    /// 没显式设过开关的文件夹保持插件默认启用；显式关过的文件夹直接把新插件置为禁用，
+    /// 显式按 App 勾选过的文件夹则补建符号链接。这样"先建空文件夹关掉，再导入"也能工作。
+    static func applyFolderPreferences(in folder: String) {
+        let prefs = readPreferences()
+        let mods = allModules(in: folder)
+        let fm = FileManager.default
+        if let wanted = prefs.global[folder] {
+            for mod in mods {
+                let base = globalRoot.appendingPathComponent(mod)
+                let disabled = globalRoot.appendingPathComponent(mod + disabledSuffix)
+                if wanted {
+                    if fm.fileExists(atPath: disabled.path) {
+                        if fm.fileExists(atPath: base.path) { try? fm.removeItem(at: base) }
+                        try? fm.moveItem(at: disabled, to: base)
+                    }
+                } else if fm.fileExists(atPath: base.path) {
+                    if fm.fileExists(atPath: disabled.path) { try? fm.removeItem(at: disabled) }
+                    try? fm.moveItem(at: base, to: disabled)
+                }
+            }
+        }
+        let appStates = prefs.perApp
+        for (appFolder, states) in appStates {
+            guard let wanted = states[folder] else { continue }
+            let appDir = byAppRoot.appendingPathComponent(appFolder, isDirectory: true)
+            if wanted { try? fm.createDirectory(at: appDir, withIntermediateDirectories: true) }
+            for mod in mods {
+                let link = appDir.appendingPathComponent(linkName(for: mod))
+                if wanted {
+                    let source = globalRoot.appendingPathComponent(mod)
+                    guard fm.fileExists(atPath: source.path) else { continue }
+                    if fm.fileExists(atPath: link.path) { try? fm.removeItem(at: link) }
+                    try? fm.createSymbolicLink(at: link, withDestinationURL: source)
+                } else if fm.fileExists(atPath: link.path)
+                            || (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil {
+                    try? fm.removeItem(at: link)
+                }
+            }
+            writeTweakFolder(forAppFolder: appFolder)
+        }
+    }
+
+    /// 只有 App 目录名时重建 LCTweakFolder（applyFolderPreferences / moveModule 用）。
+    private static func writeTweakFolder(forAppFolder appFolder: String) {
+        let appDir = AppPaths.container.appendingPathComponent(appFolder, isDirectory: true)
+        let contents = (try? FileManager.default.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil)) ?? []
+        guard let bundle = contents.first(where: { $0.pathExtension == "app" }) else { return }
+        let plist = bundle.appendingPathComponent("LCAppInfo.plist")
+        var info = (NSDictionary(contentsOf: plist) as? [String: Any]) ?? [:]
+        let links = (try? FileManager.default.contentsOfDirectory(atPath: byAppRoot.appendingPathComponent(appFolder).path)) ?? []
+        let names = links.map { $0.replacingOccurrences(of: "__", with: "/") }
+        if names.isEmpty {
+            info.removeValue(forKey: "LCTweakFolder")
+        } else {
+            info["LCTweakFolder"] = "ByApp/\(appFolder)"
+        }
+        (info as NSDictionary).write(to: plist, atomically: true)
+    }
+
+    /// 把已在库里的插件搬到目标文件夹（不是复制第二份）。
+    /// 用户从文件夹页点「导入」选了一个根目录已有的插件时，真实意图是归类，
+    /// 之前直接拒绝并提示"已经在根目录里，没有重复导入"，文件永远进不了文件夹。
+    /// 搬迁会同步迁移所有 App 指向它的符号链接，勾选状态不会丢。
+    @discardableResult
+    static func moveModule(named fileName: String, toFolder folder: String) -> Bool {
+        let fm = FileManager.default
+        let baseName = fileName.hasSuffix(disabledSuffix)
+            ? String(fileName.dropLast(disabledSuffix.count)) : fileName
+        let oldBase = globalRoot.appendingPathComponent(baseName)
+        let oldDisabled = globalRoot.appendingPathComponent(baseName + disabledSuffix)
+        guard let src = fm.fileExists(atPath: oldBase.path) ? oldBase
+                        : (fm.fileExists(atPath: oldDisabled.path) ? oldDisabled : nil) else { return false }
+
+        let targetDir = folder.isEmpty
+            ? globalRoot
+            : globalRoot.appendingPathComponent(folder, isDirectory: true)
+        try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        let dst = targetDir.appendingPathComponent(src.lastPathComponent)
+        if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+        do {
+            try fm.moveItem(at: src, to: dst)
+        } catch {
+            return false
+        }
+
+        // 链接名带文件夹前缀，跨文件夹搬迁必须换名字；目标路径换成新位置。
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        let cleanName = src.lastPathComponent.hasSuffix(disabledSuffix)
+            ? String(src.lastPathComponent.dropLast(disabledSuffix.count))
+            : src.lastPathComponent
+        let newRelative = prefix + cleanName
+        guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
+        var touched = Set<String>()
+        for appDir in appDirs {
+            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
+            for link in links {
+                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
+                      dest == src.path else { continue }
+                try? fm.removeItem(at: link)
+                let newLink = appDir.appendingPathComponent(linkName(for: newRelative))
+                if fm.fileExists(atPath: newLink.path) { try? fm.removeItem(at: newLink) }
+                try? fm.createSymbolicLink(at: newLink, withDestinationURL: dst)
+                touched.insert(appDir.lastPathComponent)
+            }
+        }
+        for appFolder in touched { writeTweakFolder(forAppFolder: appFolder) }
+        return true
+    }
+
     /// 重命名文件夹：移动目录 + 把所有 App 指向该文件夹内模块的符号链接迁到新路径。
     /// 模块标识以文件夹名为前缀，改名后不迁移的话所有勾选都会变成悬空链接。
     @discardableResult
@@ -301,6 +456,19 @@ enum AppTweakStore {
             try fm.moveItem(at: src, to: dst)
         } catch {
             return false
+        }
+        // 文件夹开关的意愿跟着改名走，否则改名后所有 App 的勾选状态虽然还在，
+        // 文件夹整组开关却回到默认关。
+        _ = updatePreference { prefs in
+            if let value = prefs.global.removeValue(forKey: old) { prefs.global[new] = value }
+            let snapshot = prefs.perApp
+            for (appFolder, states) in snapshot {
+                guard let value = states[old] else { continue }
+                var updated = states
+                updated.removeValue(forKey: old)
+                updated[new] = value
+                prefs.perApp[appFolder] = updated
+            }
         }
         // 迁移符号链接：以链接目标路径为准算出「文件夹内的相对部分」，
         // 再按新文件夹名重建链接名（相对路径把 / 换成 __）。目标里可能带
@@ -336,6 +504,15 @@ enum AppTweakStore {
             try FileManager.default.removeItem(at: dir)
         } catch {
             return false
+        }
+        _ = updatePreference { prefs in
+            prefs.global.removeValue(forKey: folder)
+            let snapshot = prefs.perApp
+            for (appFolder, states) in snapshot {
+                var updated = states
+                updated.removeValue(forKey: folder)
+                prefs.perApp[appFolder] = updated
+            }
         }
         pruneBrokenLinks()
         return true

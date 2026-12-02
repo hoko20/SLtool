@@ -388,7 +388,12 @@ struct SLModulesView: View {
                 Text("文件夹里的所有插件会一起删除，已勾选它们的 App 会自动取消勾选。此操作不可撤销。")
             }
             .sheet(isPresented: Binding(get: { sheetFolder != nil },
-                                        set: { if !$0 { sheetFolder = nil } })) {
+                                        set: { if !$0 { sheetFolder = nil } }),
+                   onDismiss: {
+                // 子页导入/移动插件后，父页的「N 个插件」和开关状态必须跟着刷新。
+                // 之前子页只刷新自己的 items，关回来数量还是 0，看起来像没导入。
+                reload()
+            }) {
                 if let sheetFolder {
                     SLModulesView(folder: sheetFolder)
                 }
@@ -435,7 +440,7 @@ struct SLModulesView: View {
             set: { newValue in
                 guard let app else { return }
                 let ok = AppTweakStore.setFolder(folder, enabled: newValue, for: app)
-                if !ok { error = "操作失败：文件夹「\(folder)」里没有可勾选的插件" }
+                if !ok { error = "操作失败：文件夹「\(folder)」的开关没有写入" }
                 reload()
             }
         )
@@ -447,7 +452,7 @@ struct SLModulesView: View {
             get: { AppTweakStore.isFolderGloballyEnabled(folder) },
             set: { newValue in
                 let ok = AppTweakStore.setFolderGlobally(folder, enabled: newValue)
-                if !ok { error = "操作失败：文件夹「\(folder)」里没有插件" }
+                if !ok { error = "操作失败：文件夹「\(folder)」的开关没有写入" }
                 reload()
             }
         )
@@ -712,15 +717,20 @@ struct SLModulesView: View {
         try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         defer { importFolder = "" }
         var failures: [String] = []
+        var moved: [String] = []
         let targetLabel = importFolder.isEmpty ? "根目录" : importFolder
 
         for url in urls {
             let fileName = url.lastPathComponent
-            // 同一个 dylib 在根目录和文件夹各放一份时：
-            // 全局加载会把它 dlopen 两次，列表里也会出现两行同名，用户根本分不清。
-            // 同一位置允许覆盖（更新模块），换位置就拒绝。
+            // 同名插件已经在别的位置：用户是在文件夹页点 + 选的它，意图是"归类"，
+            // 不是"再复制一份"（重复 dlopen 会让插件加载两次）。原来直接拒绝，
+            // 结果文件夹永远是空的、整组开关也点不动。现在把原文件搬过来并迁移符号链接。
             if let existing = existingLocation(ofModuleNamed: fileName), existing != targetLabel {
-                failures.append("「\(fileName)」已经在\(existing)里，没有重复导入")
+                if AppTweakStore.moveModule(named: fileName, toFolder: importFolder) {
+                    moved.append(fileName)
+                } else {
+                    failures.append("「\(fileName)」从\(existing)移到\(targetLabel)失败")
+                }
                 continue
             }
 
@@ -737,7 +747,12 @@ struct SLModulesView: View {
             }
         }
 
+        // 兑现文件夹开关：之前在空文件夹上关过，新导入的插件必须继承那个状态
+        AppTweakStore.applyFolderPreferences(in: importFolder)
         reload()
+        if !moved.isEmpty {
+            withAnimation { toast = "已将 \(moved.joined(separator: "、")) 移到\(targetLabel)" }
+        }
         if failures.isEmpty {
             await signAll()
         } else {
