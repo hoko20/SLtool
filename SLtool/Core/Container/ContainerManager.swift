@@ -43,6 +43,10 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var tintHex: String? = nil
     /// 自定义排序位置（仅 sortOrder == .custom 时使用）
     var manualIndex: Int? = nil
+    /// 收藏：任何排序方式下都置顶
+    var favorite: Bool? = nil
+    /// 无插件启动：用于判断启动崩溃是不是插件引起的（A/B 开关）
+    var noTweaks: Bool? = nil
 
     // id 不能只用 bundleIdentifier：旧版本/恢复备份可能留下同一 bundleID 的两条记录，
     // ForEach 遇到重复 id 会原地复用行 —— 表现就是「删掉一条它还显示」。
@@ -67,6 +71,8 @@ final class ContainerManager: ObservableObject {
     @Published private(set) var importing = false
     /// 正在导入的文件名，界面上显示「正在导入 xxx」而不是干等
     @Published private(set) var importingName: String?
+    /// 最近一次导入的预检提示（不阻断导入，但要在界面上说得出来）
+    @Published var lastPreflightWarnings: [String] = []
     /// 列表排序方式（与 LiveContainer 的排序菜单一致），选择会持久化
     @Published var sortOrder: ContainerSortOrder = .default {
         didSet {
@@ -135,6 +141,13 @@ final class ContainerManager: ObservableObject {
             ? (target ?? fallbackTarget)
             : nil
 
+        // 解包前先做结构 / 架构 / 系统版本预检。失败在这里抛出，
+        // 不会留下半个解包目录；警告只记录，导入继续。
+        let warnings = try await Task.detached(priority: .utility) {
+            try IPAPreflight.check(url)
+        }.value
+        lastPreflightWarnings = warnings.warnings
+
         // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住
         let record = try await Task.detached(priority: .userInitiated) {
             try ContainerManager.extract(from: url,
@@ -150,6 +163,8 @@ final class ContainerManager: ObservableObject {
             merged.lastOpenedAt = previous.lastOpenedAt
             merged.openCount = previous.openCount
             merged.manualIndex = previous.manualIndex
+            merged.favorite = previous.favorite
+            merged.noTweaks = previous.noTweaks
         }
 
         withAnimation(.snappy(duration: 0.32)) {
@@ -179,6 +194,13 @@ final class ContainerManager: ObservableObject {
         guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
         apps[index].lastOpenedAt = Date()
         apps[index].openCount = (apps[index].openCount ?? 0) + 1
+        save()
+    }
+
+    /// 收藏置顶。收藏只是用户视角的标记，覆盖安装不应清掉它。
+    func toggleFavorite(_ app: ContainerApp) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        apps[index].favorite = app.favorite != true
         save()
     }
 

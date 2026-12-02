@@ -343,6 +343,13 @@ struct ContainerView: View {
                                           guard let app = lastFailureApp else { return }
                                           Task { await performLaunch(app) }
                                       },
+                                      onNoTweaksRetry: lastFailureApp == nil ? nil : {
+                                          self.error = nil
+                                          guard let app = lastFailureApp else { return }
+                                          _ = AppTweakStore.setNoTweaks(true, for: app)
+                                          toast = "已临时关闭 \(app.name) 的全部插件后重试"
+                                          Task { await performLaunch(app) }
+                                      },
                                       onClose: { self.error = nil })
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
@@ -377,6 +384,23 @@ struct ContainerView: View {
                 modulesForApp = app
             } label: {
                 Label("注入插件", systemImage: "building.columns")
+            }
+
+            Button {
+                manager.toggleFavorite(app)
+            } label: {
+                Label(app.favorite == true ? "取消收藏" : "收藏",
+                      systemImage: app.favorite == true ? "star.slash" : "star")
+            }
+
+            Button {
+                let enabled = !AppTweakStore.isNoTweaks(for: app)
+                if AppTweakStore.setNoTweaks(enabled, for: app) {
+                    toast = enabled ? "\(app.name) 已切换为无插件启动" : "\(app.name) 已恢复插件"
+                }
+            } label: {
+                Label(AppTweakStore.isNoTweaks(for: app) ? "恢复插件启动" : "无插件启动",
+                      systemImage: AppTweakStore.isNoTweaks(for: app) ? "building.columns" : "building.columns.slash")
             }
 
             Button {
@@ -918,8 +942,11 @@ struct ContainerView: View {
             error = nil
             model.refreshCacheSize()
             LogStore.shared.info("容器已导入 \(record.name)")
+            let notes = manager.lastPreflightWarnings.isEmpty
+                ? ""
+                : " · 预检：\(manager.lastPreflightWarnings.joined(separator: " "))"
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                toast = policy == .keepBoth ? "已新建副本 \(record.name)" : "已导入 \(record.name)"
+                toast = (policy == .keepBoth ? "已新建副本 \(record.name)" : "已导入 \(record.name)") + notes
             }
 
             // 导入就顺手把闭环检查做完，而不是等用户点运行才知道跑不起来：

@@ -124,6 +124,8 @@ struct SLErrorDialog: View {
     let message: String
     let onDetail: () -> Void
     let onRetry: (() -> Void)?
+    /// 插件 A/B 定位：关掉当前 App 的全部插件后立刻重试
+    let onNoTweaksRetry: (() -> Void)?
     let onClose: () -> Void
 
     var body: some View {
@@ -157,6 +159,17 @@ struct SLErrorDialog: View {
                 if let onRetry {
                     Button(action: onRetry) {
                         Text("再试一次")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.glass)
+                }
+
+                if let onNoTweaksRetry {
+                    Button(action: onNoTweaksRetry) {
+                        Text("关闭插件后再试（排查用）")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(.primary)
                             .frame(maxWidth: .infinity)

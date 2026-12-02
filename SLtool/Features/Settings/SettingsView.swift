@@ -86,6 +86,14 @@ struct SettingsView: View {
                           subtitle: "重装后免登录，可浏览 / 导出 / 导入")
                 }
 
+                NavigationLink {
+                    AccountVaultView()
+                } label: {
+                    SLRow(icon: "key.viewfinder",
+                          title: "多账号保险库",
+                          subtitle: "已保存 \(model.vaultEntries.count) 个 Apple ID，切换免重登")
+                }
+
                 Button {
                     confirmSignOut = true
                 } label: {
@@ -312,6 +320,14 @@ struct SettingsView: View {
                 LogsView()
             } label: {
                 SLRow(icon: "text.alignleft", title: "运行日志", subtitle: "排查安装与登录问题")
+            }
+
+            NavigationLink {
+                ErrorGuideView()
+            } label: {
+                SLRow(icon: "book.closed",
+                      title: "错误对照表",
+                      subtitle: "按错误码定位原因与处理方式")
             }
 
             NavigationLink {

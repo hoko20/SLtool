@@ -94,6 +94,7 @@ struct SignInView: View {
 
     @State private var outcome: Outcome?
     @State private var startedAt: Date?
+    @State private var vaultEntries: [AccountVaultEntry] = []
     enum SheetKind: Identifiable {
         case anisette
         case importer
@@ -114,6 +115,10 @@ struct SignInView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     intro
+
+                    if !vaultEntries.isEmpty {
+                        savedAccountsCard
+                    }
 
                     if vm.twoFactor == nil {
                         credentialsForm
@@ -151,6 +156,10 @@ struct SignInView: View {
                         .disabled(vm.loading)
                 }
             }
+            .onAppear {
+                model.refreshVault()
+                vaultEntries = model.vaultEntries
+            }
             .sheet(item: $activeSheet) { kind in
                 switch kind {
                 case .anisette:
@@ -177,6 +186,39 @@ struct SignInView: View {
             Text("登录成功后密码会存进 iOS 钥匙串，仅用于登录过期时自动续期；可在「账号授权文件」里随时清除。")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
+        }
+    }
+
+    private var savedAccountsCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 9) {
+                Label("保险库里还有这些账号", systemImage: "key.viewfinder")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+                ForEach(vaultEntries.prefix(4)) { entry in
+                    Button {
+                        Task { await switchVault(entry) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.circle")
+                                .font(.system(size: 13))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.appleID)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text("\(entry.teamName) · 会话 \(entry.sessionExpiryText)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.loading)
+                }
+            }
         }
     }
 
@@ -491,6 +533,17 @@ struct SignInView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(color.opacity(0.25), lineWidth: 1)
         )
+    }
+
+    private func switchVault(_ entry: AccountVaultEntry) async {
+        outcome = nil
+        if let message = await model.activateVaultEntry(entry) {
+            outcome = .failure(message)
+            return
+        }
+        outcome = .success("已切换到 \(entry.appleID) · \(entry.teamName)")
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        dismiss()
     }
 
     private func importArchive(_ url: URL) async {

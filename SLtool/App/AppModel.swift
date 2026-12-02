@@ -26,6 +26,8 @@ final class AppModel: ObservableObject {
     }
 
     @Published var account: AccountState?
+    /// 本机多账号保险库（每个 Apple ID 独立凭据）
+    @Published private(set) var vaultEntries: [AccountVaultEntry] = []
     @Published var installed: [InstalledApp] = []
     @Published var settings = Settings()
     @Published var banner: String?
@@ -275,6 +277,9 @@ final class AppModel: ObservableObject {
         quotaUpdatedAt = store.read(Date.self, from: "quota.updatedAt")
 
         refreshCacheSize()
+        refreshVault()
+        // 只在授权状态已确定时排程；首次启动会弹一次通知授权，之后静默重排。
+        Task { await ExpiryNotificationService.reschedule(apps: installed) }
     }
 
     /// 已有证书缓存时，把 p12 密码同步给容器运行时（JITLess 必需）。
@@ -450,6 +455,7 @@ final class AppModel: ObservableObject {
         syncArchive()
         // 记住凭据（Keychain，仅本机）：令牌过期时才能静默续期，用户不会再看到「登录已失效」。
         CredentialVault.save(appleID: account.appleID, password: password)
+        saveCurrentToVault(password: password)
         lastSessionRefresh = Date()
         LogStore.shared.info("当前团队：\(team.name)")
 
@@ -524,6 +530,7 @@ final class AppModel: ObservableObject {
             SLContainerRuntime.clearStaleContainerError()
             certificateReady = true
             certificateError = nil
+            saveCurrentToVault()
             // 新证书可能换了张（门户上旧的被吊销），身份判定必须重算，
             // 否则运行按钮会拿着上一张证书的结论做灰化决定。
             ContainerSigner.invalidateHostIdentityMatch()
@@ -564,6 +571,7 @@ final class AppModel: ObservableObject {
         if let record = CertificateService.shared.stored() {
             SigningPinStore.pin(serial: record.serial, teamID: record.teamID)
         }
+        saveCurrentToVault()
 
         // 内存里的结论、以及每个 guest 的 SLSignMarker 全部作废：
         // 宿主身份变了，旧签名对新进程毫无意义。
@@ -759,6 +767,7 @@ final class AppModel: ObservableObject {
         sessionCheck = .unknown
         persist()
         syncArchive()
+        saveCurrentToVault()
         sessionCheck = .unknown
         LogStore.shared.info("已导入账号授权：\(archive.appleID)，点「校验」确认是否仍有效")
     }
@@ -793,15 +802,98 @@ final class AppModel: ObservableObject {
         account = current
         persist()
         syncArchive()
+        saveCurrentToVault()
+    }
+
+    // MARK: - 多账号保险库
+
+    func refreshVault() {
+        vaultEntries = AccountVault.all()
+    }
+
+    /// 把当前登录态（含 p12 与密码）写进保险库。
+    /// 会话续期、团队切换、证书更新后都要调一次，否则切回来拿到的是旧令牌。
+    func saveCurrentToVault(password: String? = nil) {
+        guard let account else { return }
+        let savedPassword = password ?? CredentialVault.password(for: account.account.appleID)
+        AccountVault.upsert(state: account,
+                            password: savedPassword,
+                            certificate: CertificateService.shared.stored())
+        refreshVault()
+    }
+
+    /// 切换到保险库里的另一个 Apple ID。
+    /// 账号、团队、令牌、Anisette、p12 一次性整体切换；配对文件是设备级的，保持不动。
+    /// - Returns: 失败原因；成功返回 nil。
+    @discardableResult
+    func activateVaultEntry(_ entry: AccountVaultEntry) async -> String? {
+        guard let target = AccountVault.entry(for: entry.appleID) else {
+            return "保险库里找不到 \(entry.appleID) 的凭据，可能已被删除"
+        }
+        // 先给当前账号留一份现场，切过去之后还能切回来
+        saveCurrentToVault()
+
+        cachedOperationAccount = nil
+        lastSessionRefresh = .distantPast
+        renewInFlight?.cancel()
+        renewInFlight = nil
+
+        account = target.state
+        sessionCheck = .unknown
+        certificateReady = false
+        certificateExpiry = nil
+        certificateError = nil
+
+        if let certificate = target.certificate,
+           !certificate.isExpired,
+           certificate.teamID == target.state.team.identifier {
+            CertificateService.shared.restore(certificate)
+        } else {
+            CertificateService.shared.clearCache()
+        }
+        if let password = target.password, !password.isEmpty {
+            CredentialVault.save(appleID: target.appleID, password: password)
+        }
+
+        persist()
+        syncArchive()
+        syncContainerCertificateIfAvailable()
+        ContainerSigner.invalidateHostIdentityMatch()
+        ContainerSigner.invalidateAll()
+        // 多窗口是旧账号上下文里拉起的，切账号后一律收掉，避免混用证书
+        MultiTaskRegistry.shared.terminateAll()
+        refreshVault()
+
+        banner = "已切换到 \(target.appleID) · \(target.state.team.name)"
+        LogStore.shared.info("账号保险库切换：\(target.appleID)")
+        await ExpiryNotificationService.reschedule(apps: installed)
+        return nil
+    }
+
+    @discardableResult
+    func deleteVaultEntry(_ entry: AccountVaultEntry) async -> String? {
+        if account?.account.appleID.lowercased() == entry.appleID.lowercased() {
+            return "当前登录的账号不能从保险库删除，请先切换到别的账号或退出登录"
+        }
+        _ = AccountVault.remove(appleID: entry.appleID)
+        CredentialVault.delete(appleID: entry.appleID)
+        refreshVault()
+        banner = "已从保险库删除 \(entry.appleID)"
+        return nil
     }
 
     func signOut() {
+        // 先把当前账号的完整凭据留在保险库：退出登录只清当前会话，
+        // 下次切回来不该重新输密码、重新申请证书。
+        let signedOutID = account?.account.appleID
+        saveCurrentToVault()
+        if let signedOutID { CredentialVault.delete(appleID: signedOutID) }
+
         account = nil
         cachedOperationAccount = nil
         certificateReady = false
         certificateExpiry = nil
         store.remove("account")
-        CredentialVault.clear()
         lastSessionRefresh = .distantPast
         renewInFlight?.cancel()
         renewInFlight = nil
@@ -815,8 +907,8 @@ final class AppModel: ObservableObject {
         device.reset()
         sessionCheck = .unknown
         pairing = nil
-        banner = "已退出登录，账号、授权文件与配对凭据已清除（安装记录和容器数据保留）"
-        LogStore.shared.info("已退出登录并清除账号、证书、配对与 Anisette 凭据")
+        banner = "已退出当前账号，授权文件与配对凭据已清除；保险库中的其它账号仍可切换"
+        LogStore.shared.info("已退出登录并清除当前会话、证书与配对凭据（账号保险库保留）")
     }
 
     // MARK: - 设备
@@ -862,7 +954,8 @@ final class AppModel: ObservableObject {
                                                 forceUseTeamID: forceUseTeamID)
             }
             upsert(record)
-            banner = "\(record.name) 安装完成"
+            let notes = pipeline.warningText.map { " · 预检：\($0)" } ?? ""
+            banner = "\(record.name) 安装完成\(notes)"
             completeTask()
         } catch let error as SLToolError {
             if case .bundleIDOccupied(let original, let suggested) = error {
@@ -1278,6 +1371,7 @@ final class AppModel: ObservableObject {
         cachedOperationAccount = (updated, Date())
         persist()
         syncArchive()
+        saveCurrentToVault()
         sessionCheck = .valid
         return updated
     }
@@ -1660,6 +1754,7 @@ final class AppModel: ObservableObject {
         }
         persist()
         refreshCacheSize()
+        Task { await ExpiryNotificationService.reschedule(apps: installed) }
     }
 
     // MARK: - 维护

@@ -42,6 +42,12 @@ final class CertificateService {
         Store.shared.read(CertificateRecord.self, from: storeKey)
     }
 
+    /// 切换 Apple ID 时把该账号自己的 p12 换回来。
+    /// 证书是按团队签发的，拿 A 的证书去签 B 的应用一定失败，必须整体切换。
+    func restore(_ record: CertificateRecord) {
+        Store.shared.write(record, to: storeKey)
+    }
+
     func keyStore(from record: CertificateRecord) throws -> KeyStore {
         try KeyStore(p12Data: record.p12, password: record.password)
     }

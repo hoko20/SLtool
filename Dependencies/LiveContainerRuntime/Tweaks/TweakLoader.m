@@ -91,7 +91,17 @@ void SLLoadGuestTweaks(void) {
     if (!tweakFolderC) return;
     NSString *globalTweakFolder = @(tweakFolderC);
     unsetenv("LC_GLOBAL_TWEAKS_FOLDER");
-    
+
+    // 单 App 无插件模式：用于 A/B 定位"插件加载成功但 hook 后崩溃"的问题。
+    // 必须早于任何 dlopen；同时清掉上一轮的失败清单，否则插件页会继续标红。
+    if ([NSUserDefaults.guestAppInfo[@"SLToolDisableTweaks"] boolValue]) {
+        NSString *errorLogPath = [globalTweakFolder stringByAppendingPathComponent:SLLoadErrorFileName];
+        if (errorLogPath.length > 0) {
+            [[NSFileManager defaultManager] removeItemAtPath:errorLogPath error:nil];
+        }
+        NSLog(@"[SLtool] no-tweaks mode for %@, skip all plugins", NSUserDefaults.guestAppInfo[@"LCDataUUID"] ?: @"guest");
+        return;
+    }
 
     NSMutableArray *errors = [NSMutableArray new];
     

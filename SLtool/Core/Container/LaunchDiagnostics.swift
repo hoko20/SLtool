@@ -28,6 +28,7 @@ enum LaunchDiagnostics {
             lines.append("name=\(app.name) version=\(app.version) build=\(app.buildVersion)")
             lines.append("bundle=\(app.bundleIdentifier) folder=\(app.folder)")
             lines.append("size=\(app.sizeText) importedAt=\(stamp(app.importedAt))")
+            lines.append("noTweaks=\(AppTweakStore.isNoTweaks(for: app) ? 1 : 0) favorite=\(app.favorite == true ? 1 : 0)")
         } else {
             lines.append("(未指定)")
         }

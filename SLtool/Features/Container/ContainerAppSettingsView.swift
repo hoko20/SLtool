@@ -15,6 +15,7 @@ struct ContainerAppSettingsView: View {
     @State private var confirmUninstall = false
     @State private var showModules = false
     @State private var enabledModulesCount = 0
+    @State private var noTweaks = false
     @State private var error: String?
 
     private var identity: (matched: Bool, source: String)? {
@@ -108,6 +109,28 @@ struct ContainerAppSettingsView: View {
                     Text("这里勾选的插件只对当前应用生效，不影响其它容器应用。")
                 }
 
+                Section {
+                    Toggle(isOn: Binding(get: { noTweaks },
+                                         set: { value in
+                                             noTweaks = value
+                                             if !AppTweakStore.setNoTweaks(value, for: app) {
+                                                 error = "无法写入这个应用的 LCAppInfo.plist"
+                                             }
+                                         })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("无插件启动")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("启动时完全不加载插件，也不删掉已勾选的插件。应用仍崩溃即可排除插件问题；不崩则说明某个插件有副作用。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+                } header: {
+                    Text("故障排查")
+                }
+
                 Section("签名") {
                     if let identity {
                         infoRow("容器证书", identity.source)
@@ -164,6 +187,7 @@ struct ContainerAppSettingsView: View {
             }
             .onAppear {
                 enabledModulesCount = AppTweakStore.enabledModuleNames(for: app).count
+                noTweaks = AppTweakStore.isNoTweaks(for: app)
             }
             .confirmationDialog("清空 \(app.name) 的数据？",
                                 isPresented: $confirmClearData,

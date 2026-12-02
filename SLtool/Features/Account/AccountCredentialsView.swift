@@ -114,8 +114,10 @@ struct AccountCredentialsView: View {
                 if let appleID = model.account?.account.appleID,
                    CredentialVault.hasSavedCredential(for: appleID) {
                     Button {
-                        CredentialVault.clear()
-                        model.banner = "已清除本机保存的密码；之后登录过期需要手动重新登录"
+                        CredentialVault.delete(appleID: appleID)
+                        AccountVault.setPassword("", for: appleID)
+                        model.saveCurrentToVault(password: "")
+                        model.banner = "已清除当前账号保存的密码；之后登录过期需要手动重新登录"
                     } label: {
                         SLRow(icon: "key.slash",
                               tint: SLTheme.warning,

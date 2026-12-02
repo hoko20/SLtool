@@ -34,6 +34,36 @@ enum AppTweakStore {
         byAppRoot.appendingPathComponent(app.folder, isDirectory: true)
     }
 
+    private static func appBundle(for app: ContainerApp) -> URL? {
+        let appDir = AppPaths.container.appendingPathComponent(app.folder, isDirectory: true)
+        let contents = (try? FileManager.default.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil)) ?? []
+        return contents.first(where: { $0.pathExtension == "app" })
+    }
+
+    /// 无插件启动：只写一个 plist 标记，TweakLoader 在加载任何 dylib 之前读取它。
+    /// 不删用户的勾选，关掉开关后原来的插件组合原样恢复。
+    static func isNoTweaks(for app: ContainerApp) -> Bool {
+        guard let plist = appBundle(for: app)?.appendingPathComponent("LCAppInfo.plist"),
+              let dict = NSDictionary(contentsOf: plist) as? [String: Any] else { return false }
+        return dict["SLToolDisableTweaks"] as? Bool == true
+    }
+
+    @discardableResult
+    static func setNoTweaks(_ enabled: Bool, for app: ContainerApp) -> Bool {
+        guard let plist = appBundle(for: app)?.appendingPathComponent("LCAppInfo.plist") else { return false }
+        var info = (NSDictionary(contentsOf: plist) as? [String: Any]) ?? [:]
+        if enabled {
+            info["SLToolDisableTweaks"] = true
+        } else {
+            info.removeValue(forKey: "SLToolDisableTweaks")
+        }
+        let ok = (info as NSDictionary).write(to: plist, atomically: true)
+        if ok {
+            LogStore.shared.info("\(app.name) 无插件启动：\(enabled ? "开" : "关")")
+        }
+        return ok
+    }
+
     /// 这个 App 已勾选的模块标识集合（相对 Tweaks 的路径）
     static func enabledModuleNames(for app: ContainerApp) -> Set<String> {
         let fm = FileManager.default

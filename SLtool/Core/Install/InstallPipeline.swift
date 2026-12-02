@@ -52,6 +52,8 @@ final class InstallPipeline: ObservableObject {
     @Published private(set) var detail: String = ""
     @Published private(set) var running = false
     @Published var errorText: String?
+    /// 安装预检发现的"不阻断但值得知道"的问题（例如容器套容器）
+    @Published private(set) var warningText: String?
 
     private init() {}
 
@@ -85,6 +87,16 @@ final class InstallPipeline: ObservableObject {
         let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
         try await PipelineIO.copy(from: sourceURL, to: cacheURL)
         do {
+            // 解包之前先把"明显坏包"挡住。预检只读 ZIP 目录与 Mach-O 头，
+            // 不做整包解压，几十 MB 的 IPA 也只多花零点几秒。
+            let preflight = try await Task.detached(priority: .utility) {
+                try IPAPreflight.check(cacheURL)
+            }.value
+            if !preflight.warnings.isEmpty {
+                let text = preflight.warnings.joined(separator: " ")
+                warningText = text
+                LogStore.shared.warn("IPA 预检提示：\(text)")
+            }
             return try await perform(ipaURL: cacheURL,
                                      cacheName: cacheName,
                                      account: account,
@@ -286,6 +298,7 @@ final class InstallPipeline: ObservableObject {
         running = true
         completed = []
         errorText = nil
+        warningText = nil
         defer {
             running = false
             step = nil

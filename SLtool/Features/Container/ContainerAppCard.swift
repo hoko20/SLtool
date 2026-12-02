@@ -70,6 +70,19 @@ struct ContainerAppCard: View {
                 }
             }
 
+            VStack(spacing: 5) {
+                if app.favorite == true {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.yellow)
+                }
+                if AppTweakStore.isNoTweaks(for: app) {
+                    Image(systemName: "building.columns.slash")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SLTheme.warning)
+                }
+            }
+
             Spacer(minLength: 2)
             launchButton
         }

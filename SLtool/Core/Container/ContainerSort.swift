@@ -38,36 +38,43 @@ enum ContainerSortOrder: String, CaseIterable, Identifiable {
     var allowsManualMove: Bool { self == .custom }
 
     func apply(to apps: [ContainerApp]) -> [ContainerApp] {
+        let sorted: [ContainerApp]
         switch self {
         case .default:
             // 与导入顺序一致：最近导入的排前面
-            return apps
+            sorted = apps
         case .nameAscending:
-            return apps.sorted {
+            sorted = apps.sorted {
                 $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
         case .nameDescending:
-            return apps.sorted {
+            sorted = apps.sorted {
                 $0.name.localizedStandardCompare($1.name) == .orderedDescending
             }
         case .lastOpened:
             // 从没打开过的排最后（用导入时间兜底，避免顺序随机跳动）
-            return apps.sorted {
+            sorted = apps.sorted {
                 let lhs = $0.lastOpenedAt ?? .distantPast
                 let rhs = $1.lastOpenedAt ?? .distantPast
                 if lhs == rhs { return $0.importedAt > $1.importedAt }
                 return lhs > rhs
             }
         case .installTime:
-            return apps.sorted { $0.importedAt > $1.importedAt }
+            sorted = apps.sorted { $0.importedAt > $1.importedAt }
         case .custom:
             // 没被手动摆过的记录排在后面，按导入时间稳定兜底
-            return apps.sorted {
+            sorted = apps.sorted {
                 let lhs = $0.manualIndex ?? Int.max
                 let rhs = $1.manualIndex ?? Int.max
                 if lhs == rhs { return $0.importedAt > $1.importedAt }
                 return lhs < rhs
             }
         }
+
+        // 收藏是独立的置顶层，不参与排序规则本身：
+        // 用户在任何排序下都能一眼看到常用应用，切排序也不会把收藏打散。
+        let favorites = sorted.filter { $0.favorite == true }
+        let rest = sorted.filter { $0.favorite != true }
+        return favorites + rest
     }
 }

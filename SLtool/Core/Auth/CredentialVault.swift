@@ -47,6 +47,11 @@ enum CredentialVault {
     }
 
     static func password(for appleID: String) -> String? {
+        // 多账号保险库优先：切换账号后静默续期必须拿当前账号自己的密码，
+        // 不能拿"Keychain 里随便哪一条"去登录。
+        if let saved = AccountVault.entry(for: appleID)?.password, !saved.isEmpty {
+            return saved
+        }
         var query = baseQuery(appleID)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -87,6 +92,12 @@ enum CredentialVault {
 
     static func hasSavedCredential(for appleID: String? = nil) -> Bool {
         load(preferredAppleID: appleID) != nil
+    }
+
+    /// 删除单个账号的旧式密码项。退出登录时只清当前账号，
+    /// 保险库里其它账号的凭据要保留，否则切账号还得重新输密码。
+    static func delete(appleID: String) {
+        SecItemDelete(baseQuery(appleID) as CFDictionary)
     }
 
     static func clear() {
