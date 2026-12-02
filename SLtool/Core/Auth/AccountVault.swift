@@ -38,6 +38,9 @@ struct AccountVaultEntry: Codable, Identifiable {
 
 enum AccountVault {
     private static let service = "com.hoko20.SLtool.account.vault"
+    /// 安装标记：和账号数据分开存，用来识别「App 被卸载后重装」。
+    /// Keychain 不随卸载清理，沙盒 UserDefaults 会；两边不一致就说明是重装。
+    private static let installService = "com.hoko20.SLtool.install"
 
     private static func normalized(_ appleID: String) -> String {
         appleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -78,6 +81,49 @@ enum AccountVault {
         let blobs = item as? [Data] ?? []
         return blobs.compactMap { try? decoder.decode(AccountVaultEntry.self, from: $0) }
             .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    // MARK: - 安装标记
+
+    static func installID() -> String? {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: installService,
+            kSecAttrAccount as String: "install",
+            kSecAttrSynchronizable as String: false,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+
+    static func setInstallID(_ id: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: installService,
+            kSecAttrAccount as String: "install",
+            kSecAttrSynchronizable as String: false
+        ]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = Data(id.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    /// 清空保险库里的全部账号（重装时调用）
+    static func clearAll() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrSynchronizable as String: false
+        ]
+        SecItemDelete(query as CFDictionary)
+        LogStore.shared.info("已清理上一个安装残留的账号保险库")
     }
 
     static func entry(for appleID: String?) -> AccountVaultEntry? {

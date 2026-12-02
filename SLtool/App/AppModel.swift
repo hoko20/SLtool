@@ -92,6 +92,9 @@ final class AppModel: ObservableObject {
     private let device = DeviceService.shared
 
     private init() {
+        // 必须先于 load()：重装后 Keychain 里还留着上个安装的账号，
+        // 这里先按安装 ID 判断并清掉，界面才不会显示旧保险库账号。
+        InstallIdentity.reconcileKeychain()
         load()
         observePipeline()
         observeMemoryPressure()

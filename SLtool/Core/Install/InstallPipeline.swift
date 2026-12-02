@@ -384,9 +384,14 @@ final class InstallPipeline: ObservableObject {
             let udid = try await DeviceService.shared.connect(pairing: pairing, settings: settings)
 
             // 3. 证书（重签时强制换新，普通刷新本地有就不联网）
+            // 续签/重签只换描述文件，不再强制换证书。
+            // 以前 forceRenewProfiles 会把本地那张证书吊销再申请一张：
+            // 免费账号证书名额只有两张，频繁续签很快触发
+            // "Maximum number of certificates reached"，还会让已安装应用的签名身份漂移。
+            // 证书过期/被吊销时 ensure() 自己会发现并重建，不需要每次强制。
             let certificate = try await CertificateService.shared.ensure(team: account.team,
                                                                         session: account.session,
-                                                                        forceNew: forceRenewProfiles)
+                                                                        forceNew: false)
             let keyStore = try CertificateService.shared.keyStore(from: certificate)
 
             // 4. 描述文件：能复用本机缓存就完全不联网（重签时强制重新申请）

@@ -1,5 +1,53 @@
 import Foundation
+import Security
 import SideSign
+
+/// 证书的本机 Keychain 备份。
+///
+/// `CertificateRecord` 里有 p12 和密码，原来只存在 UserDefaults（Store）里。
+/// iOS 卸载 App 会清沙盒，但 Keychain 会保留；重装后本地记录没了，就会去
+/// Apple 再申请一张 —— 免费账号证书名额很快就满（Maximum number of
+/// certificates reached）。把记录同时写进 Keychain，重装后能直接复用原证书，
+/// 不再频繁申请/吊销。
+private enum CertificateVault {
+    private static let service = "com.hoko20.SLtool.certificate"
+    private static let account = "default"
+
+    private static var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    static func save(_ record: CertificateRecord) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status != errSecSuccess {
+            LogStore.shared.warn("证书 Keychain 备份失败：OSStatus \(status)")
+        }
+    }
+
+    static func load() -> CertificateRecord? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(CertificateRecord.self, from: data)
+    }
+
+    static func clear() {
+        SecItemDelete(query as CFDictionary)
+    }
+}
 
 /// 证书创建、复用、吊销。
 final class CertificateService {
@@ -9,7 +57,7 @@ final class CertificateService {
     private let storeKey = "certificate"
 
     func cached(for teamID: String) -> CertificateRecord? {
-        guard let record = Store.shared.read(CertificateRecord.self, from: storeKey) else { return nil }
+        guard let record = stored() else { return nil }
         guard record.teamID == teamID, !record.isExpired else { return nil }
         return record
     }
@@ -39,13 +87,22 @@ final class CertificateService {
     }
 
     func stored() -> CertificateRecord? {
-        Store.shared.read(CertificateRecord.self, from: storeKey)
+        if let record = Store.shared.read(CertificateRecord.self, from: storeKey) {
+            return record
+        }
+        // 重装后 UserDefaults 被清空，但 Keychain 里的备份还在：恢复到 Store，
+        // 后续 ensure() 会直接复用，不再向 Apple 申请新证书。
+        guard let record = CertificateVault.load() else { return nil }
+        Store.shared.write(record, to: storeKey)
+        LogStore.shared.info("已从 Keychain 恢复容器证书 \(record.serial)")
+        return record
     }
 
     /// 切换 Apple ID 时把该账号自己的 p12 换回来。
     /// 证书是按团队签发的，拿 A 的证书去签 B 的应用一定失败，必须整体切换。
     func restore(_ record: CertificateRecord) {
         Store.shared.write(record, to: storeKey)
+        CertificateVault.save(record)
     }
 
     func keyStore(from record: CertificateRecord) throws -> KeyStore {
@@ -103,10 +160,40 @@ final class CertificateService {
         }
 
         LogStore.shared.info("申请新证书…")
-        let keyStore = try await portal.addCertificate(machineName: "SLtool",
+        let keyStore: KeyStore
+        do {
+            keyStore = try await portal.addCertificate(machineName: "SLtool",
                                                        type: .development,
                                                        to: team,
                                                        session: session)
+        } catch {
+            guard Self.isTooManyCertificates(error) else { throw error }
+            // 免费账号最多两张 iOS Development 证书。重装/换工具后本地记录没了，
+            // 门户里那张 SLtool 证书的 machineName 可能为空，前面的自动吊销没命中，
+            // 于是这里直接报 "Maximum number of certificates reached"。
+            // 再查一次列表，优先撤销 SLtool 创建的那张，然后重试一次。
+            let list = try await portal.fetchCertificates(for: team, session: session)
+            let ours = list.first {
+                ($0.machineName ?? "").localizedCaseInsensitiveContains("SLtool")
+                    || $0.name.localizedCaseInsensitiveContains("SLtool")
+            }
+            // 只有一张时基本可以确定是之前 SLtool/本机留下的；多张时不要盲删，
+            // 避免把用户 Xcode 用的证书一起废掉。
+            let victim = ours ?? (list.count == 1 ? list.first : nil)
+            guard let victim else {
+                throw SLToolError.message("""
+                Apple 拒绝新建证书：当前账号的 iOS Development 证书名额已满。
+                检测到 \(list.count) 张证书，无法确定哪一张属于 SLtool，已停止自动撤销以免误删 Xcode 证书。
+                到 developer.apple.com → Certificates 删除一张不用的开发证书后重试即可。
+                """)
+            }
+            LogStore.shared.warn("证书名额已满，撤销 \(victim.name)（\(victim.serialNumberHex)）后重试")
+            _ = try? await portal.revokeCertificate(victim, for: team, session: session)
+            keyStore = try await portal.addCertificate(machineName: "SLtool",
+                                                       type: .development,
+                                                       to: team,
+                                                       session: session)
+        }
 
         let password = Self.randomPassword()
         let p12 = try keyStore.exportP12(password: password)
@@ -137,12 +224,29 @@ final class CertificateService {
                                        p12: p12,
                                        password: password)
         Store.shared.write(record, to: storeKey)
+        // Keychain 备份：重装 App 后还能复用这张证书，不再占用新名额
+        CertificateVault.save(record)
         LogStore.shared.info("证书已保存 \(record.serial)")
         return record
     }
 
     func clearCache() {
         Store.shared.remove(storeKey)
+        CertificateVault.clear()
+    }
+
+    /// Apple 的「证书名额已满」在两种语言/两种接口下文本不同，
+    /// 也可能是 `DeveloperPortalError.tooManyCertificates`。
+    private static func isTooManyCertificates(_ error: Error) -> Bool {
+        if let portalError = error as? DeveloperPortalError,
+           case .tooManyCertificates = portalError {
+            return true
+        }
+        let text = error.localizedDescription.lowercased()
+        return text.contains("maximum number of certificates")
+            || text.contains("maximum certificates")
+            || text.contains("证书数量已达上限")
+            || text.contains("证书名额")
     }
 
     private static func randomPassword() -> String {
