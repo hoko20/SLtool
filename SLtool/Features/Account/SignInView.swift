@@ -10,10 +10,34 @@ final class SignInViewModel: ObservableObject {
     @Published var code = ""
 
     private var continuation: CheckedContinuation<TwoFactorResponse, Error>?
+    /// 本轮登录是否已经自动切过一次受信任设备（切过一次就不再自动，避免死循环）
+    @Published var didAutoRequestTrustedDevice = false
+
+    /// 登录时优先走「受信任设备」验证。默认开启。
+    /// 很多账号默认是短信，而验证码经常收不到 —— 用户只能先发一条短信、等不到、
+    /// 再切回设备批准，白跑一次往返。这里在出现"选择验证方式"时直接要求设备批准。
+    static var preferTrustedDevice: Bool {
+        (UserDefaults.standard.object(forKey: "signin.preferTrustedDevice") as? Bool) ?? true
+    }
 
     var verification: DeveloperPortal.VerificationHandler {
         { [weak self] request in
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TwoFactorResponse, Error>) in
+            // 自动优先受信任设备：只对"选择验证方式"这一种请求生效，
+            // 且整个登录过程只做一次。设备不可用时服务端会带着 error 回到
+            // 短信/语音选项，那时交给用户自己点。
+            let shouldAuto = await MainActor.run { () -> Bool in
+                guard case .selectDeliveryMethod = request else { return false }
+                guard Self.preferTrustedDevice else { return false }
+                guard let self, !self.didAutoRequestTrustedDevice else { return false }
+                self.didAutoRequestTrustedDevice = true
+                self.twoFactor = request
+                self.code = ""
+                return true
+            }
+            if shouldAuto {
+                return .requestTrustedDevice
+            }
+            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TwoFactorResponse, Error>) in
                 Task { @MainActor in
                     guard let self else {
                         continuation.resume(throwing: SLToolError.message("登录页面已关闭，验证中断"))
@@ -420,7 +444,10 @@ struct SignInView: View {
         switch request {
         case .trustedDevice: return "已在受信任设备上弹出确认，请批准后继续。"
         case .sms, .voice: return "验证码已发送，请输入 6 位验证码。"
-        case .selectDeliveryMethod: return "请选择验证方式，或直接输入设备上显示的验证码。"
+        case .selectDeliveryMethod:
+            return vm.didAutoRequestTrustedDevice
+                ? "已请求受信任设备批准，请在那台设备上确认；也可以改用下面的其他方式。"
+                : "请选择验证方式，或直接输入设备上显示的验证码。"
         }
     }
 
