@@ -5,6 +5,7 @@
 #import <objc/message.h>
 #import <signal.h>
 #import <stdarg.h>
+#import <sys/stat.h>
 #import <sys/types.h>
 
 #import "LivePlugInSupport/LivePlugInServer.h"
@@ -499,6 +500,24 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:
                              [bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
 
+    // 与普通启动保持同一个「副本键」：容器目录名（folder），不是 bundle id。
+    // LiveProcess 的降级路径（NSExtension -> LiveProcessMain -> LiveContainerMain）
+    // 会用 selected 去 ~/Documents/Applications/<selected> 找应用包；
+    // 同一 bundle id 有两份副本时，用 bundle id 会永远进到同一个包。
+    NSString *selectedKey = bundleURL.URLByDeletingLastPathComponent.lastPathComponent;
+    if (selectedKey.length == 0) selectedKey = guest.bundleIdentifier ?: @"";
+
+    // 降级路径需要这条符号链接。普通启动由 prepareGuestAtPath 建，
+    // 但用户可能一导入就直接点「在新窗口打开」，那时还没走过普通启动。
+    NSString *applications = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Applications"];
+    [fm createDirectoryAtPath:applications withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *linkPath = [applications stringByAppendingPathComponent:selectedKey];
+    struct stat linkStat;
+    if (lstat(linkPath.fileSystemRepresentation, &linkStat) == 0) {
+        [fm removeItemAtPath:linkPath error:nil];
+    }
+    [fm createSymbolicLinkAtPath:linkPath withDestinationPath:bundleURL.path error:nil];
+
     // 从自己的 entitlements 读**签名后真实生效**的 group。
     // 写死 group.com.hoko20.SLtool 在换了团队/账号后会直接失配，
     // 而免费账号的真实值一定是 group.<TeamID>.xxx。
@@ -523,7 +542,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"appGroupPath": appGroupPath,
         @"parentContainerPath": NSHomeDirectory(),
         @"lcHomePath": NSHomeDirectory(),
-        @"selected": guest.bundleIdentifier ?: @"",
+        @"selected": selectedKey ?: @"",
         @"selectedContainer": dataUUID ?: @"",
         @"hostUrlScheme": @"",
     };

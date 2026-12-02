@@ -826,6 +826,15 @@ struct ContainerView: View {
             presentError("找不到 \(app.name) 的数据容器")
             return
         }
+        // 多窗口是把 guest 主程序直接 dlopen 进 appex，没有宿主启动路径那套
+        // dylibify + 重签兜底。没跑过普通启动的包还是 MH_EXECUTE / 旧签名，
+        // 硬拉只会得到一个空转进程。先要求完成一次普通启动。
+        let appInfo = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any]
+        let patchRevision = appInfo?["LCPatchRevision"] as? Int ?? 0
+        guard patchRevision >= 7, SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
+            presentError("\(app.name) 还没完成容器化签名。请先点一次「启动」，正常进入后再用「在新窗口打开」。")
+            return
+        }
         let launcher = LiveProcessLauncher()
         multiTaskLaunchers.append(launcher)
         withAnimation { multiTaskLaunching = app.name }
