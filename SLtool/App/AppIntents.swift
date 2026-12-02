@@ -156,7 +156,9 @@ struct MaintainSigningIntent: AppIntent, ForegroundContinuableIntent {
             return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
         let text = await box.text()
-        return .result(dialog: IntentDialog(text))
+        // IntentDialog 只吃 LocalizedStringResource 字面量，String 变量必须走插值，
+        // 直接传变量会触发 "missing argument label 'stringLiteral:'" 编译错误。
+        return .result(dialog: IntentDialog("\(text)"))
     }
 }
 
