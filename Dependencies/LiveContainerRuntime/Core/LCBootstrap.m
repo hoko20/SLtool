@@ -311,6 +311,11 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     NUDGuestHooksInit();
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
     NSURLSCGuestHooksInit();
+    // UIKitGuestHooksInit 是 constructor，在 appex 进程启动时就跑过了，那时
+    // lcGuestAppId 还是空，会直接 return。这里补一次显式初始化，否则 LiveProcess
+    // 模式下窗口/scene 修正和「界面已出现」标记都不会装上：
+    // 表现就是进程有 PID、屏幕上却没有应用。
+    UIKitGuestHooksInit();
     GuestExtensionHooksInit();
 
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
