@@ -25,7 +25,7 @@ enum IPAPreflight {
     private static let maxInfoPlist: Int = 4 * 1024 * 1024
     private static let headerBytes = 16 * 1024
 
-    private enum StopExtraction: Error {}
+    private enum StopExtraction: Error { case reached }
 
     static func check(_ url: URL) throws -> IPAPreflightResult {
         let accessed = url.startAccessingSecurityScopedResource()
@@ -98,7 +98,7 @@ enum IPAPreflight {
         var plistData = Data()
         do {
             try archive.extract(infoEntry) { chunk in
-                guard plistData.count < maxInfoPlist else { throw StopExtraction() }
+                guard plistData.count < maxInfoPlist else { throw StopExtraction.reached }
                 plistData.append(chunk)
             }
         } catch is StopExtraction {
@@ -132,9 +132,9 @@ enum IPAPreflight {
         var header = Data()
         do {
             try archive.extract(execEntry) { chunk in
-                guard header.count < headerBytes else { throw StopExtraction() }
+                guard header.count < headerBytes else { throw StopExtraction.reached }
                 header.append(chunk.prefix(headerBytes - header.count))
-                if header.count >= headerBytes { throw StopExtraction() }
+                if header.count >= headerBytes { throw StopExtraction.reached }
             }
         } catch is StopExtraction {
             // 预期内的提前停止
