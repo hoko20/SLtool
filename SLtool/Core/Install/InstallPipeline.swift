@@ -321,7 +321,11 @@ final class InstallPipeline: ObservableObject {
             }
             let appURL = try findApp(in: unpacked)
 
-            if settings.stripExtensions {
+            // 自身签名绝不能剥离扩展：PlugIns/LiveProcess.appex 是多任务组件，
+            // 剥掉之后「在新窗口打开」永远报"当前安装包里没有多任务组件"，
+            // 而且每次续签自身都会再剥一次 —— 一旦剥掉就再也补不回来
+            // （packCurrentBundle 打包的就是当前已经缺 appex 的 bundle）。
+            if settings.stripExtensions && !isSelfSign {
                 let removed = Self.stripExtensions(at: appURL)
                 if removed > 0 {
                     LogStore.shared.info("已移除 \(removed) 个应用扩展以节省 App ID")

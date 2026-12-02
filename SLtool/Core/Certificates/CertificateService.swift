@@ -116,11 +116,18 @@ final class CertificateService {
         if portalID.isEmpty {
             LogStore.shared.warn("新证书没拿到门户 ID，描述文件可能申请失败")
         }
+        // 用证书里真实的 notAfter，而不是"现在 + 364 天"推算。
+        // 推算值会和门户/证书实际有效期差出几小时到一天，界面上看起来就是"日期不对"。
+        // 解析失败（distantPast）时才退回旧算法兜底。
+        let realExpiry = keyStore.certificate.expiryDate
+        let expiry = realExpiry > Date()
+            ? realExpiry
+            : (Calendar.current.date(byAdding: .day, value: 364, to: Date()) ?? Date())
         let record = CertificateRecord(teamID: team.identifier,
                                        serial: keyStore.certificate.serialNumberHex,
                                        portalID: portalID,
                                        machineName: "SLtool",
-                                       expiry: Calendar.current.date(byAdding: .day, value: 364, to: Date()) ?? Date(),
+                                       expiry: expiry,
                                        p12: p12,
                                        password: password)
         Store.shared.write(record, to: storeKey)

@@ -947,7 +947,12 @@ final class AppModel: ObservableObject {
     var certificateExpiryText: String {
         guard let date = certificateExpiry else { return "未创建" }
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
+        // 不指定 locale/calendar，佛历或和历设备上年份会整体偏掉；
+        // 带上时分秒也便于用户核对证书到底哪天哪刻到期。
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter.string(from: date)
     }
 

@@ -603,7 +603,10 @@ private extension MyAppsView {
         case .selfRefresh:
             return model.installed.first(where: { $0.isCurrentApp })?.icon
         case .refresh(let target), .resign(let target), .reinstall(let target):
-            return target.icon
+            // 优先用任务快照里的图标；快照可能是早期构造的（icon 还没回填），
+            // 再按标识回列表里取一次实时记录，避免任务卡掉回灰色占位。
+            if let icon = target.icon { return icon }
+            return model.installed.first(where: { $0.bundleIdentifier == target.bundleIdentifier })?.icon
         case .install:
             return nil
         }
@@ -729,7 +732,12 @@ private struct AppCard: View {
 
     private static let expiryFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
+        // 显式钉住日历与时区：否则佛历/和历设备上年份会错，
+        // 只显示日期也容易和"剩余天数"对不上（截止到当天具体几点看不出来）。
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .current
+        formatter.dateFormat = "MM-dd HH:mm"
         return formatter
     }()
 
@@ -845,7 +853,9 @@ private struct AppCard: View {
                             .font(.system(size: 9, weight: .semibold))
                         Text("到期 \(Self.expiryDateText(app.expiresAt))")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        Text("· 剩 \(app.daysLeft) 天")
+                        Text(app.daysLeft >= 2
+                             ? "· 剩 \(app.daysLeft) 天"
+                             : "· 剩 \(app.hoursLeft) 小时")
                             .font(.system(size: 10, weight: .medium))
                     }
                     .foregroundStyle(app.daysLeft <= 2 ? urgentColor : Color.secondary.opacity(0.75))
@@ -862,7 +872,7 @@ private struct AppCard: View {
             }
 
             HStack(spacing: 8) {
-                Text("剩余 \(app.daysLeft) 天")
+                Text(app.daysLeft >= 2 ? "剩余 \(app.daysLeft) 天" : "剩余 \(app.hoursLeft) 小时")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(expiryColor)
                     .frame(width: 62, alignment: .leading)

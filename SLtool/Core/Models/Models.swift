@@ -78,6 +78,15 @@ struct InstalledApp: Codable, Identifiable, Hashable {
         return Int(ceil(seconds / 86_400))
     }
 
+    /// 剩余小时数（向上取整）。
+    /// 最后一天只显示"剩 1 天"太粗糙 —— 用户看不出是 23 小时还是 1 小时，
+    /// 而这个区间恰恰是最需要留意的时候。
+    var hoursLeft: Int {
+        let seconds = expiresAt.timeIntervalSinceNow
+        guard seconds > 0 else { return 0 }
+        return Int(ceil(seconds / 3_600))
+    }
+
     var isExpiringSoon: Bool { daysLeft <= 2 }
 
     var isCurrentApp: Bool { isSelf == true }
