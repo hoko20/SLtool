@@ -242,11 +242,54 @@ struct SettingsView: View {
                 .padding(.vertical, 2)
             }
             .tint(SLTheme.accent)
+
+            // 正在跑的多窗口：能看见、能单独结束。没有这一块，
+            // 用户开了窗口之后既不知道占了多少，也没有地方关。
+            if model.settings.multiTaskEnabled, !runningMultiTasks.isEmpty {
+                ForEach(runningMultiTasks) { entry in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.name)
+                                .font(.system(size: 13, weight: .medium))
+                            Text("pid \(entry.pid) · 已运行 \(Self.durationText(entry.startedAt))")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button("结束") {
+                            MultiTaskRegistry.shared.terminate(entry)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SLTheme.danger)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Button(role: .destructive) {
+                    MultiTaskRegistry.shared.terminateAll()
+                } label: {
+                    Text("结束全部窗口")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(SLTheme.danger)
+                }
+            }
         } header: {
             Text("容器")
         } footer: {
-            Text("多窗口需要安装包里带 LiveProcess 组件；从旧版本升级上来的包可能已被剥离，重装一次即可恢复。")
+            Text("多窗口会为每个窗口常驻一份完整运行时（200MB 起），切后台只是挂起、内存不释放；内存紧张时系统会直接杀掉，进度可能丢失。这里最多同时开 \(MultiTaskRegistry.maxConcurrent) 个。")
         }
+    }
+
+    private var runningMultiTasks: [MultiTaskRegistry.Entry] {
+        model.settings.multiTaskEnabled ? MultiTaskRegistry.shared.liveEntries() : []
+    }
+
+    private static func durationText(_ since: Date) -> String {
+        let minutes = max(0, Int(Date().timeIntervalSince(since) / 60))
+        if minutes < 1 { return "不到 1 分钟" }
+        if minutes < 60 { return "\(minutes) 分钟" }
+        return "\(minutes / 60) 小时 \(minutes % 60) 分钟"
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<Settings, T>) -> Binding<T> {

@@ -767,6 +767,12 @@ struct ContainerView: View {
             presentError("当前安装包里没有多任务组件（PlugIns/LiveProcess.appex）。需要 0.6.89 及以后的版本，并且是用这个包重新安装过的。")
             return
         }
+        // 启动前先卡上限：每个窗口都是一份完整 guest 运行时，
+        // 让它无限开下去一定会被系统按内存压力直接杀掉。
+        guard MultiTaskRegistry.shared.liveEntries().count < MultiTaskRegistry.maxConcurrent else {
+            presentError("最多同时开 \(MultiTaskRegistry.maxConcurrent) 个窗口。请先到「设置 - 容器 - 多窗口」结束一个。")
+            return
+        }
         guard let bundle = manager.appBundleURL(for: app) else {
             presentError("找不到 \(app.name) 的应用包")
             return
@@ -785,7 +791,14 @@ struct ContainerView: View {
                 presentError("多任务启动失败：\(error.localizedDescription)")
                 multiTaskLaunchers.removeAll { $0 === launcher }
             } else {
-                LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
+                do {
+                    try MultiTaskRegistry.shared.register(bundleID: app.id, name: app.name, pid: pid)
+                    LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
+                } catch {
+                    // 登记失败（已达上限）：刚起的这个进程没人管了，立刻收掉
+                    kill(pid, SIGKILL)
+                    presentError(error.localizedDescription)
+                }
             }
         }
     }

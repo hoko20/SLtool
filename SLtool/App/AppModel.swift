@@ -92,6 +92,26 @@ final class AppModel: ObservableObject {
     private init() {
         load()
         observePipeline()
+        observeMemoryPressure()
+    }
+
+    /// 内存警告时立即结束所有多窗口进程。
+    ///
+    /// 多窗口的每个进程都是一份完整 guest 运行时，系统挂起它并不释放内存；
+    /// 真到内存紧张时 iOS 会直接按 jetsam 杀掉，用户进度说没就没。
+    /// 与其等系统乱杀，不如我们在收到警告时主动把窗口收掉 ——
+    /// 至少结束后是"你手动重开一次"，而不是"莫名其妙闪退丢进度"。
+    private func observeMemoryPressure() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil,
+                                               queue: .main) { _ in
+            Task { @MainActor in
+                let count = MultiTaskRegistry.shared.liveEntries().count
+                guard count > 0 else { return }
+                LogStore.shared.warn("收到内存警告，结束 \(count) 个多窗口进程释放内存")
+                MultiTaskRegistry.shared.terminateAll()
+            }
+        }
     }
 
     private func observePipeline() {
