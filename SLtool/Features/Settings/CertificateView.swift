@@ -32,6 +32,10 @@ struct CertificateView: View {
     @State private var showPasswordSheet = false
     @State private var confirmRemove = false
     @State private var pendingMismatch: ImportedCertificate?
+    /// 导入的证书跟本机已有证书是同一张：不用导入，直接用它重签宿主即可对齐
+    @State private var pendingSameAsLocal: ImportedCertificate?
+    /// 导出后弹系统分享面板，用户可直接「存储到文件」，不必去沙盒里翻
+    @State private var showShareSheet = false
     @State private var error: String?
     @State private var toast: String?
     /// 正在用自建证书重签并覆盖安装 SLtool 本体
@@ -61,7 +65,8 @@ struct CertificateView: View {
         .overlay(alignment: .top) { toastView }
         .overlay { confirmOverlay }
         .sheet(isPresented: $showPicker) {
-            DocumentPicker(types: [.data], asCopy: true) { url in
+            // 同时接受 .p12 和 zip（SLtool 自己导出的证书包）
+            DocumentPicker(types: [.zip, .data], asCopy: true) { url in
                 showPicker = false
                 load(url)
             }
@@ -71,6 +76,12 @@ struct CertificateView: View {
             passwordSheet
                 .presentationDetents([.height(280)])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let exportedBundle {
+                ActivityShareSheet(items: [exportedBundle])
+                    .ignoresSafeArea()
+            }
         }
         .onAppear {
             imported = ImportedCertificateStore.load()
@@ -99,16 +110,34 @@ struct CertificateView: View {
                     if let imported, !activeMatched {
                         infoRow("导入证书", imported.isExpired
                                 ? "已过期（\(imported.expiryText)）"
-                                : "不在宿主签名中")
+                                : "与宿主不一致")
                     }
                 }
 
                 Text(activeMatched
                      ? "容器应用与宿主处于同一签名身份。若运行仍然闪退，说明问题不在证书，去看 APP 页那张失败报告。"
-                     : "内核只认「签宿主的那一张」。点下面的「用自建证书重签并重装 SLtool」，装完重启，宿主就会换成 SLtool 自己的证书，容器应用随之同身份，不需要任何安装器。")
+                     : "重装后宿主是被安装器签的，跟本机证书团队相同但不是同一张，所以内核不认。"
+                       + "不用向 Apple 重新申请证书：点下面的「用本机证书重签并重装 SLtool」，"
+                       + "用现有这张把宿主换成同一身份，重启后即可。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if !activeMatched {
+                    Button {
+                        Task { await resignSelf() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            Text(resigningSelf ? "正在重签…" : "一键对齐：用本机证书重签 SLtool（不申请新证书）")
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(resigningSelf || !model.signedIn)
+                }
             }
         }
     }
@@ -289,7 +318,10 @@ struct CertificateView: View {
             try fm.zipItem(at: work, to: output, shouldKeepParent: false)
 
             exportedBundle = output
-            withAnimation { toast = "证书包已导出，可在「文件」中找到" }
+            // 直接弹系统分享面板：用户可「存储到文件」或发给安装器，
+            // 不必再去「文件」App 里翻沙盒目录（之前只弹一句 toast，多数人找不到）。
+            showShareSheet = true
+            withAnimation { toast = "已导出 \(name)，可直接存储到「文件」" }
             LogStore.shared.info("已导出证书包：\(name)")
         } catch {
             self.error = "导出失败：\(error.localizedDescription)"
@@ -472,7 +504,7 @@ struct CertificateView: View {
     private var importedCard: some View {
         SLCard {
             VStack(alignment: .leading, spacing: 12) {
-                SLSectionTitle(text: "手动导入 .p12")
+                SLSectionTitle(text: "手动导入证书")
 
                 if let imported {
                     VStack(alignment: .leading, spacing: 6) {
@@ -482,7 +514,7 @@ struct CertificateView: View {
                         infoRow("有效期至", imported.expiryText)
                     }
                 } else {
-                    Text("如果你手里有「签 SLtool 本体那张证书」的 .p12，也可以直接导进来。")
+                    Text("有「签 SLtool 本体那张证书」的 .p12，或 SLtool 导出的证书包 zip，都能直接导进来（zip 会自动读取里面的密码）。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -491,7 +523,7 @@ struct CertificateView: View {
                 Button {
                     showPicker = true
                 } label: {
-                    Text(imported == nil ? "选择 .p12 文件" : "更换 .p12")
+                    Text(imported == nil ? "选择 .p12 或证书包 zip" : "更换证书")
                         .font(.system(size: 12.5, weight: .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -597,6 +629,18 @@ struct CertificateView: View {
             } onCancel: {
                 confirmRemove = false
             }
+        } else if let pendingSameAsLocal {
+            SLConfirmDialog(title: "这张就是本机已有的证书",
+                            message: "序列号 \(String(pendingSameAsLocal.serial.prefix(12)))… 与「本机开发证书」相同，重复导入不会改变身份。\n\n"
+                                + "宿主是重装时被安装器签的，跟这张证书团队相同但不是同一张。真正要做的是用这张证书重签一次 SLtool 本体——不用向 Apple 申请新证书。",
+                            confirmTitle: "用它重签宿主",
+                            confirmRole: .primary) {
+                apply(pendingSameAsLocal)
+                self.pendingSameAsLocal = nil
+                Task { await resignSelf() }
+            } onCancel: {
+                self.pendingSameAsLocal = nil
+            }
         } else if let pendingMismatch {
             SLConfirmDialog(title: "这张证书不是签 SLtool 的那张",
                             message: "它属于团队 \(pendingMismatch.teamID)，但没有出现在 SLtool 本体的签名里。\n\n内核只认「签宿主的那一张」，用它会继续在启动时被系统终止。",
@@ -631,6 +675,12 @@ struct CertificateView: View {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
+            // 证书包 zip：解开后自动取 certificate.p12 + password.txt，
+            // 不用先解压再手动选 p12、更不用猜密码（之前把 zip 当 p12 直接解析，必然失败且没反应）。
+            if url.pathExtension.lowercased() == "zip" || data.starts(with: [0x50, 0x4B, 0x03, 0x04]) {
+                try loadBundle(data, name: url.lastPathComponent)
+                return
+            }
             pendingData = data
             pendingName = url.lastPathComponent
             password = ""
@@ -638,6 +688,33 @@ struct CertificateView: View {
         } catch {
             withAnimation { self.error = "读取文件失败：\(error.localizedDescription)" }
         }
+    }
+
+    /// 解开 SLtool 导出的证书包，把里面的 p12 和密码喂给同一个导入流程。
+    private func loadBundle(_ data: Data, name: String) throws {
+        let fm = FileManager.default
+        let work = AppPaths.work.appendingPathComponent("cert-bundle-in-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: work) }
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        let zip = work.appendingPathComponent("bundle.zip")
+        try data.write(to: zip)
+        try fm.unzipItem(at: zip, to: work)
+
+        // 新版包叫 certificate.p12 / password.txt，旧包可能叫 imported.p12
+        let p12Name = ["certificate.p12", "imported.p12"].first {
+            fm.fileExists(atPath: work.appendingPathComponent($0).path)
+        }
+        guard let p12Name else {
+            throw SLToolError.message("这个 zip 里没有 certificate.p12，不是 SLtool 导出的证书包")
+        }
+        pendingData = try Data(contentsOf: work.appendingPathComponent(p12Name))
+        pendingName = "\(name) / \(p12Name)"
+        if let pass = try? String(contentsOf: work.appendingPathComponent("password.txt"), encoding: .utf8) {
+            password = pass.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            password = ""
+        }
+        showPasswordSheet = true
     }
 
     private func performImport() {
@@ -652,6 +729,12 @@ struct CertificateView: View {
 
             if HostIdentity.matches(certificate) {
                 apply(certificate)
+            } else if let local = CertificateService.shared.stored(),
+                      CertificateService.normalizedSerial(local.serial)
+                          == CertificateService.normalizedSerial(certificate.serial) {
+                // 用户导入的正是本机自己导出的那张：重复导入没意义，
+                // 直接告诉他该做的是重签宿主，而不是再申请一张。
+                pendingSameAsLocal = certificate
             } else {
                 // 团队对得上、但证书不是签本体那张：内核照样不认，得让用户确认
                 pendingMismatch = certificate
