@@ -57,11 +57,30 @@ final class InstallPipeline: ObservableObject {
 
     // MARK: - 对外入口
 
+    /// 入口互斥。
+    ///
+    /// `running` 只服务界面展示，它要等 perform 走到才置位；而 install() 在复制
+    /// 大 IPA 的那几十秒里 isBusy 仍是 false，界面上所有 disabled(model.isBusy)
+    /// 都是放行的。两个任务并行会读写同一份 staging 目录，失败分支还会把
+    /// 另一个任务正在用的目录整棵删掉。这里在入口处就占住。
+    private var entryBusy = false
+
+    private func beginEntry() throws {
+        guard !entryBusy else {
+            throw SLToolError.message("已有安装或刷新任务在进行，请等它结束再试")
+        }
+        entryBusy = true
+    }
+
+    private func endEntry() { entryBusy = false }
+
     func install(ipa sourceURL: URL,
                  account: AccountState,
                  pairing: PairingFile,
                  settings: Settings,
                  forceUseTeamID: Bool = false) async throws -> InstalledApp {
+        try beginEntry()
+        defer { endEntry() }
         let cacheName = "\(UUID().uuidString).ipa"
         let cacheURL = AppPaths.ipaCache.appendingPathComponent(cacheName)
         try await PipelineIO.copy(from: sourceURL, to: cacheURL)
@@ -85,6 +104,8 @@ final class InstallPipeline: ObservableObject {
                  settings: Settings,
                  forceRenewProfiles: Bool = false,
                  reuseStaging: Bool = true) async throws -> InstalledApp {
+        try beginEntry()
+        defer { endEntry() }
         guard !app.ipaFile.isEmpty else {
             throw SLToolError.message("这条记录没有缓存的 IPA，请重新选择文件安装")
         }
@@ -117,6 +138,8 @@ final class InstallPipeline: ObservableObject {
                      settings: Settings,
                      previous: InstalledApp?,
                      forceRenewProfiles: Bool = false) async throws -> InstalledApp {
+        try beginEntry()
+        defer { endEntry() }
         let workspace = AppPaths.work.appendingPathComponent("self-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -124,7 +147,13 @@ final class InstallPipeline: ObservableObject {
         let sourceIPA: URL
         let updateURL = settings.selfUpdateURL.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let url = URL(string: updateURL), !updateURL.isEmpty {
+        if !updateURL.isEmpty {
+            // 只允许 https：这个地址会下载一个随后被本机证书重签并覆盖安装的包，
+            // 明文 http 等于把"装什么"交给链路上的任何人。Info.plist 里
+            // NSAllowsArbitraryLoads 是开着的，光靠系统 ATS 拦不住。
+            guard let url = URL(string: updateURL), url.scheme?.lowercased() == "https" else {
+                throw SLToolError.message("「自身更新地址」必须是 https 链接，当前填的是：\(updateURL)")
+            }
             advance(.unpack, "正在下载最新 SLtool…")
             sourceIPA = try await download(from: url, to: workspace)
             advance(.unpack, "校验下载包…")
@@ -200,8 +229,15 @@ final class InstallPipeline: ObservableObject {
         let current = Bundle.main.bundleIdentifier ?? Settings.selfBaseBundleID
         // CI 产物始终是基础 ID；本机可能是「团队前缀.基础 ID」或历史遗留的「基础 ID.后缀」。
         let baseID = Settings.selfBaseBundleID
-        // 只要包含 com.hoko20.SLtool 这段就认定是自身（兼容任意团队前缀/历史后缀）
-        let isSelf = bundleID.contains(baseID) && current.contains(baseID)
+        // 必须按「点分段」精确匹配，不能用 contains 子串：
+        // 子串判断会放过 com.evil.com.hoko20.SLtool、xcom.hoko20.SLtool 这类伪装包，
+        // 而下载包会被用本机证书重签并覆盖安装，等于把配对/会话交出去。
+        func isSelfIdentifier(_ ident: String) -> Bool {
+            ident == baseID
+                || ident.hasPrefix(baseID + ".")      // 基础 ID.后缀（历史写法）
+                || ident.hasSuffix("." + baseID)      // 团队前缀.基础 ID
+        }
+        let isSelf = isSelfIdentifier(bundleID) && isSelfIdentifier(current)
         guard isSelf else {
             throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)，当前安装为 \(current)）")
         }
@@ -242,6 +278,10 @@ final class InstallPipeline: ObservableObject {
             useTeamID = settings.selfSignUsesTeamID || forceUseTeamID
         } else {
             useTeamID = settings.importUsesTeamID || forceUseTeamID
+        }
+        // 兜底：入口锁已经挡住并发，这里再拦一次绕过入口直接调 perform 的路径
+        guard !running else {
+            throw SLToolError.message("已有任务正在执行，请稍候")
         }
         running = true
         completed = []
@@ -725,22 +765,27 @@ final class InstallPipeline: ObservableObject {
                                          expectedBundleID: String,
                                          udid: String,
                                          certificateSerial: String) -> [ProvisioningProfile]? {
-        func valid(_ data: Data?) -> ProvisioningProfile? {
+        // expected 必须逐份传自己的包名。
+        // 以前闭包固定用主 app 的 expectedBundleID 校验，而扩展的描述文件里
+        // bundleIdentifier 永远是扩展自己的 ID，不可能相等 —— 于是只要 IPA 带扩展，
+        // 这个函数必然返回 nil，"命中本地描述文件、本次刷新不联网"成了死代码，
+        // 每天刷新都要重新列/下载/删除/新建 profile，正是 1100 限流的主要来源。
+        func valid(_ data: Data?, expected: String) -> ProvisioningProfile? {
             guard let data, let profile = try? ProvisioningProfile(data: data) else { return nil }
             guard profile.expirationDate > Date().addingTimeInterval(3600) else { return nil }
             guard profile.deviceIDs.contains(udid) else { return nil }
             // 前缀变了就必须重新申请，否则签名身份与包名不符会被 installd 拒绝
-            guard profile.bundleIdentifier == expectedBundleID else { return nil }
+            guard profile.bundleIdentifier == expected else { return nil }
             guard profile.certificates.contains(where: { $0.serialNumberHex == certificateSerial }) else { return nil }
             return profile
         }
 
-        guard let main = valid(previous.profileData) else { return nil }
+        guard let main = valid(previous.profileData, expected: expectedBundleID) else { return nil }
         var result = [main]
 
         for ext in bundle.appExtensions {
             guard let data = previous.extensionProfiles?[ext.bundleIdentifier],
-                  let profile = valid(data) else { return nil }
+                  let profile = valid(data, expected: ext.bundleIdentifier) else { return nil }
             result.append(profile)
         }
         return result

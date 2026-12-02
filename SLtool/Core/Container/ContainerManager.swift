@@ -209,7 +209,28 @@ final class ContainerManager: ObservableObject {
 
     /// guest 的数据容器（Documents/Preferences/tmp 都在这里）。
     /// 取不到 UUID 时现读一次 LCAppInfo.plist —— 老记录可能没写进 JSON。
+    /// 只查不建：判断"有没有数据容器"必须用这个。
+    /// `dataDirectory(for:)` 会顺手把目录建出来，拿它做判断的话
+    /// "还没启动过"永远不成立，清空一个空目录还会报"已清空 0 项"。
+    func existingDataDirectory(for app: ContainerApp) -> URL? {
+        guard let uuid = dataUUID(for: app) else { return nil }
+        let dir = dataRoot.appendingPathComponent(uuid, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: dir.path) else { return nil }
+        return dir
+    }
+
+    /// guest 的数据容器（Documents/Preferences/tmp 都在这里）。
+    /// 取不到 UUID 时现读一次 LCAppInfo.plist —— 老记录可能没写进 JSON。
     func dataDirectory(for app: ContainerApp) -> URL? {
+        guard let uuid = dataUUID(for: app) else { return nil }
+        let dir = dataRoot.appendingPathComponent(uuid, isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func dataUUID(for app: ContainerApp) -> String? {
         var uuid = app.dataUUID
         if uuid?.isEmpty ?? true,
            let bundle = appBundleURL(for: app),
@@ -218,25 +239,46 @@ final class ContainerManager: ObservableObject {
             uuid = stored
         }
         guard let uuid, !uuid.isEmpty else { return nil }
-        let dir = dataRoot.appendingPathComponent(uuid, isDirectory: true)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        return dir
+        return uuid
     }
 
     /// 清空某个应用的数据容器（相当于「清除应用数据」）。
-    /// 只删这一个目录，删完立刻重建：guest 下次启动时目录必须存在。
-    func clearApplicationData(_ app: ContainerApp) throws {
-        guard let dir = dataDirectory(for: app) else {
+    ///
+    /// 删除放到后台：解包后的容器动辄几万个文件，在 @MainActor 上逐项删
+    /// 会把界面冻住十几秒，甚至被 watchdog 直接杀进程。
+    /// 同时统计失败项 —— 以前全是 `try?`，全部删失败也会报"已清空 N 项"，
+    /// 用户看到成功、重开数据还在。
+    func clearApplicationData(_ app: ContainerApp) async throws {
+        guard let dir = existingDataDirectory(for: app) else {
             throw SLToolError.message("这个应用还没有数据容器（还没在容器里启动过）")
         }
         let fm = FileManager.default
         let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for item in items {
-            try? fm.removeItem(at: item)
+        guard !items.isEmpty else {
+            LogStore.shared.info("\(app.name) 的数据容器本来就是空的")
+            return
         }
-        LogStore.shared.info("已清空 \(app.name) 的容器数据（\(items.count) 项）")
+        let name = app.name
+
+        let outcome = await Task.detached(priority: .utility) { () -> (ok: Int, failed: Int) in
+            var ok = 0, failed = 0
+            for item in items {
+                do {
+                    try fm.removeItem(at: item)
+                    ok += 1
+                } catch {
+                    failed += 1
+                }
+            }
+            return (ok, failed)
+        }.value
+
+        if outcome.failed == 0 {
+            LogStore.shared.info("已清空 \(name) 的容器数据（\(outcome.ok) 项）")
+        } else {
+            LogStore.shared.warn("清空 \(name) 容器数据：成功 \(outcome.ok) 项，失败 \(outcome.failed) 项")
+            throw SLToolError.message("有 \(outcome.failed) 项删不掉（可能有只读或不可变标记），已删除 \(outcome.ok) 项。可重开应用后再试一次。")
+        }
     }
 
     /// 只读 IPA 里的 Info.plist，先判断要不要弹出「已存在」的选择框。

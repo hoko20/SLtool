@@ -52,6 +52,8 @@ final class AppModel: ObservableObject {
     private var lastCertificateAttempt = Date.distantPast
     /// 本地缓存占用（后台统计后缓存，避免每帧遍历目录）
     @Published private(set) var cacheBytes: Int64 = 0
+    /// 后台统计好的逐项大小。缓存页只读这里，不再在 body 里扫目录。
+    @Published private(set) var cacheItemSizes: [CacheItem: Int64] = [:]
 
     private var cancellables = Set<AnyCancellable>()
     /// 由「用 SLtool 打开」传进来的 IPA
@@ -1608,14 +1610,38 @@ final class AppModel: ObservableObject {
     /// 之前只统计 IPA 缓存 + 暂存，纯本体运行时这两个目录都是空的，
     /// 于是「本地缓存」永远显示 0 KB。
     func refreshCacheSize() {
+        let items = CacheItem.allCases
         Task.detached(priority: .utility) {
-            let urls = [AppPaths.ipaCache,
-                        AppPaths.staging,
-                        AppPaths.work,
-                        AppPaths.container,
-                        AppPaths.caches]
-            let bytes = urls.reduce(Int64(0)) { $0 + AppPaths.sizeOfDirectory($1) }
-            await MainActor.run { self.cacheBytes = bytes }
+            var sizes: [CacheItem: Int64] = [:]
+            for item in items {
+                sizes[item] = AppModel.measure(item)
+            }
+            let total = items.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) }
+            await MainActor.run {
+                self.cacheItemSizes = sizes
+                self.cacheBytes = total
+            }
+        }
+    }
+
+    /// 真正的目录统计，放在非隔离上下文里跑。
+    /// `sizeOfDirectory` 是递归 enumerator：一个几 GB 的容器要遍历几万个文件，
+    /// 在主线程上跑一次就是肉眼可见的卡顿，而缓存页一次渲染会问十几遍。
+    nonisolated static func measure(_ item: CacheItem) -> Int64 {
+        func fileSize(_ url: URL) -> Int64 {
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return 0 }
+            return Int64(size)
+        }
+        switch item {
+        case .ipa: return AppPaths.sizeOfDirectory(AppPaths.ipaCache)
+        case .container: return AppPaths.sizeOfDirectory(AppPaths.container)
+        case .staging: return AppPaths.sizeOfDirectory(AppPaths.staging)
+        case .work: return AppPaths.sizeOfDirectory(AppPaths.work)
+        case .logs: return fileSize(AppPaths.support.appendingPathComponent("log.json"))
+        case .anisette: return fileSize(Store.shared.url(for: "anisette"))
+        case .anisetteServers: return fileSize(Store.shared.url(for: "anisette.servers"))
+        case .certificate: return fileSize(Store.shared.url(for: "certificate"))
+        case .pairing: return fileSize(Store.shared.url(for: "pairing"))
         }
     }
 
@@ -1679,22 +1705,12 @@ final class AppModel: ObservableObject {
     }
 
     /// 单项大小（字节）
+    /// 只读后台算好的值。
+    /// 以前这里直接递归扫目录，而缓存页 body 里对 totalBytes / selectedBytes
+    /// 和每一行都会调它 —— 一次渲染十几遍几 GB 的目录，打开就卡死，
+    /// 而 `refreshCacheSize()` 在后台算好的结果反而被绕过。
     func cacheSize(of item: CacheItem) -> Int64 {
-        func fileSize(_ url: URL) -> Int64 {
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return 0 }
-            return Int64(size)
-        }
-        switch item {
-        case .ipa: return AppPaths.sizeOfDirectory(AppPaths.ipaCache)
-        case .container: return AppPaths.sizeOfDirectory(AppPaths.container)
-        case .staging: return AppPaths.sizeOfDirectory(AppPaths.staging)
-        case .work: return AppPaths.sizeOfDirectory(AppPaths.work)
-        case .logs: return fileSize(AppPaths.support.appendingPathComponent("log.json"))
-        case .anisette: return fileSize(Store.shared.url(for: "anisette"))
-        case .anisetteServers: return fileSize(Store.shared.url(for: "anisette.servers"))
-        case .certificate: return fileSize(Store.shared.url(for: "certificate"))
-        case .pairing: return fileSize(Store.shared.url(for: "pairing"))
-        }
+        cacheItemSizes[item] ?? 0
     }
 
     /// 清理单个缓存项，返回展示文案

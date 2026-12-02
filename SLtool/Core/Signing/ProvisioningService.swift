@@ -101,20 +101,36 @@ final class ProvisioningService {
     /// 免费账号每年只能注册有限设备，注册后要确认真的存在。
     /// 这是设备注册的唯一入口：描述文件申请内部会调用，流水线不再重复请求。
     func ensureDevice(udid: String, team: Team, session: Session) async throws -> String {
-        var devices = (try? await portal.fetchDevices(for: team, session: session)) ?? []
+        // 这三个请求都不能用 `try? ... ?? []`：拉不到列表会被当成"设备不在团队里"，
+        // 接着报"名额可能已满"，把网络故障说成账号满额，排查方向完全跑偏。
+        var devices: [Device]
+        do {
+            devices = try await portal.fetchDevices(for: team, session: session)
+        } catch {
+            throw SLToolError.message("读取设备列表失败：\(error.localizedDescription)")
+        }
         if devices.contains(where: { $0.identifier == udid }) {
             return udid
         }
 
         LogStore.shared.info("设备未在团队中，尝试注册 \(udid)")
-        _ = try? await portal.registerDevice(name: "SLtool Device",
-                                             identifier: udid,
-                                             type: .iPhone,
-                                             team: team,
-                                             session: session)
-        devices = (try? await portal.fetchDevices(for: team, session: session)) ?? []
+        do {
+            _ = try await portal.registerDevice(name: "SLtool Device",
+                                                identifier: udid,
+                                                type: .iPhone,
+                                                team: team,
+                                                session: session)
+        } catch {
+            throw SLToolError.message("注册设备失败：\(error.localizedDescription)")
+        }
+
+        do {
+            devices = try await portal.fetchDevices(for: team, session: session)
+        } catch {
+            throw SLToolError.message("设备已提交注册，但回读列表失败：\(error.localizedDescription)。请稍后重试")
+        }
         guard devices.contains(where: { $0.identifier == udid }) else {
-            throw SLToolError.message("设备注册失败：这个账号的设备名额可能已满（免费账号每年 10 台），换账号或删掉旧设备后重试")
+            throw SLToolError.message("设备注册后仍未出现在列表里：这个账号的设备名额可能已满（免费账号每年 10 台），换账号或删掉旧设备后重试")
         }
         return udid
     }
@@ -128,8 +144,10 @@ final class ProvisioningService {
                 break
             }
         }
-        let text = error.localizedDescription
-        return text.contains("9401") || text.localizedCaseInsensitiveContains("is not available")
+        // 只认 Apple 明确返回的 9401 错误码。
+        // 以前还匹配 "is not available" —— Apple 的 503 / 维护提示里同样有这串字，
+        // 一次服务端抖动就会被当成"包名被占用"，进而给用户改包名、白烧一个 App ID。
+        return error.localizedDescription.contains("9401")
     }
 
     /// 描述文件必须包含当前证书，否则重签会失败。

@@ -360,9 +360,11 @@ struct SLModulesView: View {
         }
     }
 
-    /// 某个文件夹里的模块数（AppTweakStore 的实现会跳过 .disabled 和 ByApp）
+    /// 某个文件夹里的模块数。
+    /// 直接从已经加载好的 items 数，不再走一遍目录枚举 ——
+    /// 这个方法在 body 里逐行调用，每次递归扫目录会让列表滚动明显掉帧。
     private func moduleCount(in folder: String) -> Int {
-        AppTweakStore.modules(in: folder).count
+        items.reduce(0) { $0 + ($1.relativePath.hasPrefix(folder + "/") ? 1 : 0) }
     }
 
     private var moduleTypes: [UTType] {

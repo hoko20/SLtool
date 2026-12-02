@@ -169,11 +169,14 @@ struct ContainerAppSettingsView: View {
                                 isPresented: $confirmClearData,
                                 titleVisibility: .visible) {
                 Button("清空", role: .destructive) {
-                    do {
-                        try manager.clearApplicationData(app)
-                        withAnimation { toast = "数据已清空" }
-                    } catch {
-                        self.error = error.localizedDescription
+                    // 删除在后台跑，这里必须异步等结果，否则界面会冻住十几秒
+                    Task {
+                        do {
+                            try await manager.clearApplicationData(app)
+                            withAnimation { toast = "数据已清空" }
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
                     }
                 }
                 Button("取消", role: .cancel) {}
