@@ -775,15 +775,31 @@ final class AppModel: ObservableObject {
     /// 用云端账号信息校验令牌是否还有效。
     /// 手动点「校验」时走完整续期：令牌过期会先用本机凭据静默重登，再报最终结果。
     func verifySession() async {
-        guard account != nil else {
+        guard let current = account else {
             sessionCheck = .invalid("未登录")
             return
         }
         sessionCheck = .checking
         do {
-            _ = try await renewedAccount(force: true)
+            // 这是用户主动点「校验」，必须真的问一次 Apple，不能只换 anisette。
+            let result = try await AuthService.shared.verify(account: current.account,
+                                                             session: current.session,
+                                                             settings: settings)
+            _ = applySession(account: result.account, session: result.session, base: current)
             sessionCheck = .valid
         } catch {
+            // 校验失败且确认是 1100：先尝试静默重登；没有凭据才把状态标成失效
+            if AuthService.isSessionExpired(error) {
+                do {
+                    _ = try await silentReauthenticate(current, reason: "手动校验返回 1100")
+                    sessionCheck = .valid
+                    return
+                } catch {
+                    sessionCheck = .invalid(error.localizedDescription)
+                    LogStore.shared.warn("账号授权校验失败：\(error.localizedDescription)")
+                    return
+                }
+            }
             sessionCheck = .invalid(error.localizedDescription)
             LogStore.shared.warn("账号授权校验失败：\(error.localizedDescription)")
         }
@@ -1247,6 +1263,11 @@ final class AppModel: ObservableObject {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { throw SLToolError.notSignedIn }
+            // force = 业务请求已经明确吃到 1100，此时不要再"先校验一次"，
+            // 直接拿本机凭据重登；没有凭据就抛操作级错误。
+            if force {
+                return try await self.silentReauthenticate(current, reason: "业务请求返回 1100")
+            }
             return try await self.performSessionRefresh(current)
         }
         renewInFlight = task
@@ -1281,8 +1302,15 @@ final class AppModel: ObservableObject {
                 // 第二次仍然 1100：此时才把"需要重新登录"交给用户，
                 // 之前的失败不再重复展示，避免两层错误信息互相矛盾。
                 if AuthService.isSessionExpired(error) {
-                    sessionCheck = .invalid(error.localizedDescription)
-                    throw SLToolError.message("Apple 连续判定会话过期（1100）。已尝试静默重登仍未通过，请到登录页重新登录一次（凭据会记在本机，下次可自动续期）")
+                    // 不把全局状态打成「登录失效」：账号还在、证书和记录都在，
+                    // 只是这一次操作需要重新验证。界面继续显示已登录，避免
+                    // 每次刷新都像账号掉线。
+                    sessionCheck = .unknown
+                    throw SLToolError.message("""
+                    Apple 判定这次操作需要重新验证（1100）。账号和安装记录都还在；
+                    到「我的应用 → 账号授权文件」点「校验」，或重新登录一次即可。
+                    登录后会记住凭据，之后可自动续期。
+                    """)
                 }
                 throw error
             }
@@ -1323,42 +1351,61 @@ final class AppModel: ObservableObject {
         return updated
     }
 
-    /// 真正的续期动作：校验 → 过期就静默重登 → 都失败才让用户重新登录
+    /// 平时的续期：**只换 Anisette，不把令牌送去 Apple 校验**。
+    ///
+    /// 旧实现每次先 `fetchAccount` 校验一次。这个校验本身就是 1100 的最大来源：
+    /// Apple 对 anisette 时间戳很敏感，同一令牌反复送检，很容易被判
+    /// "session has expired"；而这时令牌其实还能调开发者接口。用户看到的就是
+    /// 「老是提示登录失效，再点一次又好了」。
+    ///
+    /// 现在只在**明确知道**令牌过期（session.isExpired）时才重登；其余情况
+    /// 只换一份新 anisette 就直接用，让真正的业务请求决定会话是否有效。
+    /// 业务请求真吃到 1100 时，`runWithRenewedSession` 会走 force 路径静默重登。
     private func performSessionRefresh(_ current: AccountState) async throws -> AccountState {
+        if current.session.isExpired {
+            return try await silentReauthenticate(current, reason: "令牌已过期")
+        }
         do {
-            let result = try await AuthService.shared.verify(account: current.account,
-                                                             session: current.session,
-                                                             settings: settings)
-            return applySession(account: result.account, session: result.session, base: current)
+            let renewed = try await AuthService.shared.freshen(current.session, settings: settings)
+            var updated = current
+            updated.session = renewed
+            self.account = updated
+            self.persist()
+            self.cachedOperationAccount = (updated, Date())
+            return updated
         } catch {
-            // 令牌过期：本机存了密码就静默重登一次，用户不会被打断
-            if AuthService.isSessionExpired(error),
-               let saved = CredentialVault.load(preferredAppleID: current.account.appleID) {
-                do {
-                    let renewed = try await AuthService.shared.silentRenew(appleID: saved.appleID,
-                                                                           password: saved.password,
-                                                                           settings: settings)
-                    var base = current
-                    base.account = renewed.account
-                    // 团队 ID 不会因为重登变化，团队列表沿用，省一次请求
-                    let updated = applySession(account: renewed.account, session: renewed.session, base: base)
-                    LogStore.shared.info("登录已自动续期，无需重新登录")
-                    return updated
-                } catch {
-                    LogStore.shared.warn("自动续期失败：\(error.localizedDescription)")
-                    throw SLToolError.message("登录已过期，自动续期未成功：\(error.localizedDescription)。请到登录页重新登录一次（这次会记住凭据，之后可自动续期）")
-                }
-            }
+            // Anisette 节点不可达不是登录失效：保留原会话，等真实操作去判断
+            LogStore.shared.warn("换 Anisette 失败，沿用原会话：\(error.localizedDescription)")
+            return current
+        }
+    }
 
-            let message = error.localizedDescription
-            if AuthService.isSessionExpired(error) {
-                sessionCheck = .invalid(message)
-                throw SLToolError.message("登录已过期（1100），且本机没有保存凭据可用于自动续期。请到登录页重新登录一次")
-            }
-            // 网络超时 / Anisette 服务不可达 / Apple 5xx 都不是「登录失效」。
-            // 之前这里无条件把 sessionCheck 打成 invalid，界面就一直挂着「验证未通过」，
-            // 用户以为账号掉了，其实下一次请求就正常。状态只在真正的 1100 时才变。
-            throw SLToolError.message("登录状态暂时无法确认：\(message)")
+    /// 用本机保存的密码静默重登。没有凭据时抛一个**操作级**错误，
+    /// 不把全局 `sessionCheck` 打成失效——账号、证书、安装记录都还在，
+    /// 只是这一次需要用户重新验证。
+    private func silentReauthenticate(_ current: AccountState, reason: String) async throws -> AccountState {
+        guard let saved = CredentialVault.load(preferredAppleID: current.account.appleID) else {
+            throw SLToolError.message("""
+            这次的 Apple 操作被判定会话过期（1100），需要重新验证一次 Apple ID。
+            账号和已安装的应用都不会丢；到「我的应用 → 账号授权文件」点「校验」，或退出后重新登录一次即可。
+            登录成功后密码会保存在本机，之后过期会自动续期，不会再反复提示。
+            """)
+        }
+        do {
+            let renewed = try await AuthService.shared.silentRenew(appleID: saved.appleID,
+                                                                   password: saved.password,
+                                                                   settings: settings)
+            var base = current
+            base.account = renewed.account
+            let updated = applySession(account: renewed.account, session: renewed.session, base: base)
+            LogStore.shared.info("登录已自动续期（\(reason)），无需重新登录")
+            return updated
+        } catch {
+            LogStore.shared.warn("自动续期失败：\(error.localizedDescription)")
+            throw SLToolError.message("""
+            登录会话已过期，自动续期未成功：\(error.localizedDescription)。
+            账号和安装记录都还在；到登录页重新登录一次即可（这次会记住凭据，之后可自动续期）。
+            """)
         }
     }
 

@@ -269,8 +269,11 @@ enum AppTweakStore {
     /// 用 anySatisfy 后，关单个插件不会误关文件夹，关掉最后一个才变关。
     static func isFolderEnabled(_ folder: String, for app: ContainerApp) -> Bool {
         let mods = modules(in: folder)
-        // 空文件夹没有符号链接可查，用保存的开关意愿，避免开关永远关着、点了还报错
         guard !mods.isEmpty else {
+            // 文件夹里确实有文件、但全部被全局关闭：不能拿"意愿"冒充已启用，
+            // 否则界面显示开关是开的、插件却一个都没加载。
+            if !allModules(in: folder).isEmpty { return false }
+            // 真正的空文件夹：用保存的开关意愿，避免开关永远关着、点了还报错
             return readPreferences().perApp[app.folder]?[folder] ?? false
         }
         let enabled = enabledModuleNames(for: app)
@@ -356,14 +359,20 @@ enum AppTweakStore {
         guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return [] }
         var result: [String] = []
         for name in names {
-            if name == "ByApp" || name.hasSuffix(disabledSuffix) { continue }
+            if name == "ByApp" { continue }
+            // 这里**不能**跳过 .disabled：文件夹整组关闭时，所有模块都会带上
+            // 这个后缀；跳过就等于"文件夹是空的"，再点打开会拿到空数组、
+            // 什么也不做——界面开关亮了，实际没启用（用户看到的灰色文件夹）。
+            let isDisabled = name.hasSuffix(disabledSuffix)
+            let baseName = isDisabled
+                ? String(name.dropLast(disabledSuffix.count)) : name
             let url = dir.appendingPathComponent(name)
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
-            if isDir.boolValue && !name.hasSuffix(".framework") {
-                result += allModules(in: "\(folder)/\(name)")
-            } else if name.hasSuffix(".dylib") || name.hasSuffix(".framework") {
-                result.append("\(folder)/\(name)")
+            if isDir.boolValue && !baseName.hasSuffix(".framework") {
+                result += allModules(in: "\(folder)/\(baseName)")
+            } else if baseName.hasSuffix(".dylib") || baseName.hasSuffix(".framework") {
+                result.append("\(folder)/\(baseName)")
             }
         }
         return result

@@ -341,6 +341,14 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                SandboxBrowserView()
+            } label: {
+                SLRow(icon: "folder.badge.gearshape",
+                      title: "沙盒文件",
+                      subtitle: "浏览 Documents、Library、缓存与日志")
+            }
+
+            NavigationLink {
                 AboutView()
             } label: {
                 SLRow(icon: "info.circle", title: "关于 SLtool", subtitle: "版本与说明")

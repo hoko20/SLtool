@@ -11,6 +11,8 @@
 #import <unistd.h>
 
 #import "SLMultitaskSceneHost.h"
+#import "LivePlugInSupport/LivePlugInServer.h"
+#import "LCSharedUtils.h"
 
 /// 多窗口的完整链路（与 LiveContainer 的 AppSceneViewController 一致）：
 ///
@@ -30,8 +32,8 @@
 
 static NSString *const SLLiveProcessExtensionName = @"LiveProcess.appex";
 
-/// 从 beginExtensionRequest 到场景真正建立的总等待时间。
-static const NSTimeInterval SLMultitaskTimeout = 15.0;
+/// 从 NSExtension 请求 → 重试 → PKHost/XPC 回退 → 场景建立的总等待时间。
+static const NSTimeInterval SLMultitaskTimeout = 32.0;
 
 static NSError *SLLiveProcessError(NSString *message) {
     return [NSError errorWithDomain:@"SLLiveProcess"
@@ -75,6 +77,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 @property (nonatomic, strong) UIWindow *guestWindow;
 @property (nonatomic, strong) UIWindow *previousKeyWindow;
 @property (nonatomic, strong) SLMultitaskSceneHost *sceneHost;
+@property (nonatomic, strong) LCLivePlugIn *xpcProcess;
 @end
 
 @implementation LiveProcessLauncher {
@@ -235,32 +238,13 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         NSSelectorFromString(@"setRequestInterruptionBlock:"), interrupt);
 
     __weak typeof(self) weakSelf = self;
-    SLMultiTaskTrace(@"beginExtensionRequest selected=%@ uuid=%@", selectedKey, dataUUID ?: @"-");
-    SLLiveProcessRequestBlock handler = ^(NSUUID *identifier) {
-        if (!identifier) {
-            NSString *reason = requestError.localizedDescription;
-            NSString *message = reason.length > 0
-                ? [NSString stringWithFormat:@"LiveProcess 启动被系统拒绝：%@", reason]
-                : @"LiveProcess 启动被系统拒绝（未拿到 request identifier）。"
-                   @"请确认 LiveProcess.appex 已随包安装，且签名没有被裁掉 PlugIns。";
-            finish(0, SLLiveProcessError(message));
-            return;
-        }
+    __block NSInteger attempts = 0;
+    __block void (^beginRequest)(void);
+
+    void (^presentAndFinish)(pid_t) = ^(pid_t pid) {
         LiveProcessLauncher *strongSelf = weakSelf;
         if (!strongSelf) return;
-        strongSelf.requestIdentifier = identifier;
-
-        SEL pidSel = NSSelectorFromString(@"pidForRequestIdentifier:");
-        pid_t pid = 0;
-        if ([strongSelf.extension respondsToSelector:pidSel]) {
-            pid = (pid_t)((int (*)(id, SEL, id))objc_msgSend)(strongSelf.extension, pidSel, identifier);
-        }
-        if (pid <= 0) {
-            finish(0, SLLiveProcessError(@"LiveProcess 进程没有起来（PID 无效）"));
-            return;
-        }
         SLMultiTaskTrace(@"LiveProcess PID=%d，开始托管场景", pid);
-
         dispatch_async(dispatch_get_main_queue(), ^{
             [strongSelf presentSceneForPID:pid
                                   dataUUID:dataUUID ?: @""
@@ -280,9 +264,70 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
             }];
         });
     };
-    ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
-        NSSelectorFromString(@"beginExtensionRequestWithInputItems:completion:"),
-        @[item], handler);
+
+    beginRequest = ^{
+        attempts += 1;
+        SLMultiTaskTrace(@"beginExtensionRequest 第 %ld 次 selected=%@ uuid=%@",
+                         (long)attempts, selectedKey, dataUUID ?: @"-");
+        SLLiveProcessRequestBlock handler = ^(NSUUID *identifier) {
+            if (!identifier) {
+                NSString *reason = requestError.localizedDescription;
+                // 系统刚装上/刚重签完时，第一次请求偶尔会被 PlugInKit 吞掉；
+                // 隔一秒再试一次，很多情况下第二次就能拿到 identifier。
+                if (attempts < 2) {
+                    SLMultiTaskTrace(@"NSExtension 未返回 identifier（%@），1 秒后重试",
+                                     reason ?: @"无错误信息");
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), beginRequest);
+                    return;
+                }
+                // 第二次仍然 nil：改走 PKHost + XPC 配置。只要宿主有 App Group，
+                // LiveProcess 就能通过 XPC 拿到启动参数并自己跑 guest；场景照样
+                // 由 SLMultitaskSceneHost 托管。
+                SLMultiTaskTrace(@"NSExtension 失败，回退 PKHost+XPC：%@", reason ?: @"-");
+                LiveProcessLauncher *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                [strongSelf launchViaXPCWithAppex:appex
+                                            guest:guest
+                                       bundlePath:bundlePath
+                                    containerPath:containerPath
+                                      selectedKey:selectedKey
+                                         dataUUID:dataUUID ?: @""
+                                       completion:^(pid_t pid, NSError *xpcError) {
+                    if (pid > 0) {
+                        presentAndFinish(pid);
+                        return;
+                    }
+                    NSString *nsMsg = reason.length > 0 ? reason : @"未拿到 request identifier";
+                    NSString *xpcMsg = xpcError.localizedDescription ?: @"XPC 拉起失败";
+                    NSString *message = [NSString stringWithFormat:
+                        @"LiveProcess 启动失败。\nNSExtension：%@\nPKHost/XPC：%@\n"
+                        @"如果两条都失败，通常是安装包里的 PlugIns/LiveProcess.appex "
+                        @"被侧载工具裁掉或签名无效。", nsMsg, xpcMsg];
+                    finish(0, SLLiveProcessError(message));
+                }];
+                return;
+            }
+            LiveProcessLauncher *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.requestIdentifier = identifier;
+
+            SEL pidSel = NSSelectorFromString(@"pidForRequestIdentifier:");
+            pid_t pid = 0;
+            if ([strongSelf.extension respondsToSelector:pidSel]) {
+                pid = (pid_t)((int (*)(id, SEL, id))objc_msgSend)(strongSelf.extension, pidSel, identifier);
+            }
+            if (pid <= 0) {
+                finish(0, SLLiveProcessError(@"LiveProcess 进程没有起来（PID 无效）"));
+                return;
+            }
+            presentAndFinish(pid);
+        };
+        ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
+            NSSelectorFromString(@"beginExtensionRequestWithInputItems:completion:"),
+            @[item], handler);
+    };
+    beginRequest();
 
     // 系统偶尔既不回调完成、也不触发 cancellation；不设上限的话 UI 会一直转。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLMultitaskTimeout * NSEC_PER_SEC)),
@@ -333,6 +378,137 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     self.sceneHost = host;
     self->_pid = pid;
     [window makeKeyAndVisible];
+}
+
+#pragma mark - 回退：PKHost + XPC
+
+/// 当 NSExtension 拒绝请求时，用 PlugInKit 直接拉起 appex，再通过 App Group 的
+/// XPC 服务把启动参数送进去。只有宿主签名里带 App Group 时这条路才成立；
+/// 它能救回"扩展请求被系统吞掉、但进程本身还能跑"的机器。
+- (void)launchViaXPCWithAppex:(NSBundle *)appex
+                        guest:(NSBundle *)guest
+                   bundlePath:(NSString *)bundlePath
+                containerPath:(NSString *)containerPath
+                  selectedKey:(NSString *)selectedKey
+                     dataUUID:(NSString *)dataUUID
+                   completion:(void (^)(pid_t, NSError *))completion {
+    [LCLivePlugIn startServer];
+    NSError *serverError = [LCLivePlugIn startupError];
+    if (serverError) {
+        completion(0, serverError);
+        return;
+    }
+
+    NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+    for (NSURL *url in @[guest.bundleURL,
+                         [NSURL fileURLWithPath:containerPath isDirectory:YES],
+                         [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Tweaks"]
+                                     isDirectory:YES]]) {
+        NSData *bookmark = [url bookmarkDataWithOptions:(NSURLBookmarkCreationOptions)(1 << 11)
+                         includingResourceValuesForKeys:nil
+                                          relativeToURL:nil
+                                                  error:nil];
+        if (bookmark) [bookmarks addObject:bookmark];
+    }
+    NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:
+                             [guest.bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
+    NSString *appGroupPath = @"";
+    NSString *group = [LCSharedUtils appGroupID];
+    if (group.length > 0) {
+        NSURL *url = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+        if (url) appGroupPath = url.path;
+    }
+    NSDictionary *configuration = @{
+        @"bundlePath": bundlePath,
+        @"containerPath": containerPath,
+        @"bookmarks": bookmarks,
+        @"guestAppInfo": appInfo,
+        @"guestContainerInfo": @{},
+        @"appGroupPath": appGroupPath,
+        @"parentContainerPath": NSHomeDirectory(),
+        @"lcHomePath": NSHomeDirectory(),
+        @"selected": selectedKey ?: @"",
+        @"selectedContainer": dataUUID ?: @"",
+        @"hostUrlScheme": @"",
+    };
+    LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:[NSUUID UUID]
+                                                 configuration:configuration];
+    self.xpcProcess = process;
+
+    Class hostClass = NSClassFromString(@"PKHost");
+    if (!hostClass) {
+        dlopen("/System/Library/PrivateFrameworks/PlugInKit.framework/PlugInKit",
+               RTLD_LAZY | RTLD_GLOBAL);
+        hostClass = NSClassFromString(@"PKHost");
+    }
+    if (!hostClass) {
+        completion(0, SLLiveProcessError(@"系统里找不到 PKHost"));
+        return;
+    }
+    id host = ((id (*)(id, SEL))objc_msgSend)(hostClass, NSSelectorFromString(@"defaultHost"));
+    if (!host) {
+        completion(0, SLLiveProcessError(@"PluginKit 不可用"));
+        return;
+    }
+    NSString *extensionID = appex.bundleIdentifier;
+    if (extensionID.length == 0) {
+        completion(0, SLLiveProcessError(@"LiveProcess.appex 缺少 Bundle Identifier"));
+        return;
+    }
+
+    __block BOOL finished = NO;
+    void (^complete)(pid_t, NSError *) = ^(pid_t pid, NSError *error) {
+        if (finished) return;
+        finished = YES;
+        completion(pid, error);
+    };
+
+    typedef void (^SLDiscoverBlock)(NSSet *, NSError *);
+    typedef void (^SLReadyBlock)(NSError *, NSArray *, NSArray *);
+    __block BOOL discoverResponded = NO;
+    SLDiscoverBlock discovered = ^(NSSet *plugins, NSError *error) {
+        if (discoverResponded || finished) return;
+        discoverResponded = YES;
+        if (error || plugins.count == 0) {
+            complete(0, error ?: SLLiveProcessError(@"系统没有发现 LiveProcess.appex"));
+            return;
+        }
+        id plugin = plugins.anyObject;
+        id instance = ((id (*)(id, SEL, id))objc_msgSend)(
+            plugin, NSSelectorFromString(@"createInstanceWithUUID:"), [NSUUID UUID]);
+        if (!instance) {
+            complete(0, SLLiveProcessError(@"创建 LiveProcess 扩展实例失败"));
+            return;
+        }
+        SLReadyBlock ready = ^(NSError *readyError, NSArray *pids, NSArray *uuids) {
+            if (finished) return;
+            NSNumber *first = pids.firstObject;
+            if (readyError || first == nil) {
+                complete(0, readyError ?: SLLiveProcessError(@"LiveProcess 进程没有起来"));
+                return;
+            }
+            pid_t pid = (pid_t)first.intValue;
+            process.pid = pid;
+            [LCLivePlugIn resolvePendingRequests];
+            complete(pid, nil);
+        };
+        ((void (*)(id, SEL, id, BOOL, id, id, id, id, id))objc_msgSend)(
+            host, NSSelectorFromString(@"readyPlugIns:synchronously:environment:languages:persona:sandbox:ready:"),
+            @[instance], NO, nil, @[@"en"], nil, nil, ready);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (finished) return;
+            complete(0, SLLiveProcessError(@"PKHost readyPlugIns 超时"));
+        });
+    };
+    ((void (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
+        host, NSSelectorFromString(@"discoverPlugInsForAttributes:flags:found:"),
+        @{@"NSExtensionIdentifier": extensionID}, (NSUInteger)0, discovered);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (discoverResponded || finished) return;
+        complete(0, SLLiveProcessError(@"PKHost discoverPlugIns 超时"));
+    });
 }
 
 - (void)terminate {
