@@ -261,9 +261,15 @@ static NSString *slBuildFailureReport(NSString *journal,
     } else if (!ended) {
         if (reachedMain) {
             [report appendString:@"容器应用已经完成签名校验并进入自身的 main，但随后立刻被系统终止（没有信号、没有退出码）。"];
-            [report appendString:@"\n这种「进了 main 就没了」几乎只有一个原因：内核在真正的代码页访问时拒绝了这份签名 —— "
-                                  "即 guest 用的证书不是签宿主本体的那一张。"];
-            [report appendString:@"\n解决：设置 → 容器签名证书 → 用自建证书重签并重装 SLtool，让宿主与 guest 同身份。"];
+            [report appendString:@"\n注意：能进到 main 说明 dyld 与代码页签名这一关已经通过，"
+                                  "如果下方启动快照里 matched=1、host.cms=1、inFile=1，"
+                                  "那么证书身份是一致的，换证书解决不了这个问题。"];
+            [report appendString:@"\n最常见的原因是应用自身在启动阶段就主动退出："
+                                  "容器检测 / 越狱检测 / 签名与设备绑定校验 / 依赖的私有框架缺失。"
+                                  "本身就带容器功能的 App（例如另一个容器类工具）在容器里再套一层时尤其容易这样。"];
+            [report appendString:@"\n只有确认快照里 matched=0 时才需要「设置 → 容器签名证书 → 用自建证书重签并重装 SLtool」。"];
+            [report appendString:@"\n如果应用带独立的签名/设备绑定校验，需要它自己的校验通过才能运行，"
+                                  "这一层容器无法绕过。"];
         } else {
             [report appendFormat:@"容器应用在「%@」阶段被系统强制终止（没有任何返回信息）。", lastStage];
             BOOL inDlopen = [lastStage hasPrefix:@"dlopen"];

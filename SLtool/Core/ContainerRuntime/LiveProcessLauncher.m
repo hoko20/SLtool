@@ -2,36 +2,28 @@
 
 #import <dlfcn.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <signal.h>
 #import <sys/types.h>
 
 #import "LivePlugInSupport/LivePlugInServer.h"
 #import "LCSharedUtils.h"
 
-/// PluginKit 私有接口：只声明，不链接。
-/// 类和方法都在运行时由 dlopen 之后的 objc_msgSend 解析，所以主包不链接
-/// PlugInKit.framework 也能编译；没有 appex 时这些调用根本不会发生。
-typedef void (^SLLiveProcessDiscoverBlock)(NSSet * _Nullable plugins, NSError * _Nullable error);
-typedef void (^SLLiveProcessReadyBlock)(NSError * _Nullable error,
-                                        NSArray<NSNumber *> * _Nullable pids,
-                                        NSArray<NSUUID *> * _Nullable uuids);
-
-@interface SLLiveProcessHostStub : NSObject
-+ (instancetype)defaultHost;
-- (void)discoverPlugInsForAttributes:(NSDictionary *)attributes
-                               flags:(NSUInteger)flags
-                               found:(SLLiveProcessDiscoverBlock)found;
-- (void)readyPlugIns:(NSArray *)plugins
-       synchronously:(BOOL)synchronously
-         environment:(NSDictionary * _Nullable)environment
-           languages:(NSArray<NSString *> *)languages
-             persona:(id _Nullable)persona
-             sandbox:(NSString * _Nullable)sandbox
-               ready:(SLLiveProcessReadyBlock)ready;
-@end
+/// NSExtension 是 iOS 上的私有类（ExtensionFoundation 内部）。上游 LiveContainer
+/// 和 TreeNB 都用这条路拉起 LiveProcess.appex——这是系统标准的扩展拉起方式，
+/// launchd 会正确设置 XPCExtensionHostPID，appex 才能连回我们的 XPC 服务取配置。
+///
+/// 之前用 PlugInKit 私有的 `PKHost readyPlugIns:` 走的是 launch-only 路径：
+/// 我们的 appex 声明了 XPCService ServiceType=Application，launchd 认为它只支持
+/// application action，PKHost 请求 extension action 时直接以
+/// OSLaunchdErrorDomain Code=137 "Service does not support the specified action" 拒绝。
+/// 换 NSExtension 后与上游一致，137 消失。
+///
+/// 全部用 NSClassFromString + performSelector 调用，不声明类/方法：
+/// iOS SDK 不同版本对 NSExtension 的可见性不一致（有的公开、有的私有），
+/// 写 @interface 会与 SDK 声明冲突导致重定义编译错误。运行时调用零冲突风险。
 
 static NSString *const SLLiveProcessExtensionName = @"LiveProcess.appex";
-static NSString *const SLLiveProcessBundleID = @"com.hoko20.SLtool.LiveProcess";
 
 static NSError *SLLiveProcessError(NSString *message) {
     return [NSError errorWithDomain:@"SLLiveProcess"
@@ -46,12 +38,9 @@ static NSError *SLLiveProcessError(NSString *message) {
 @synthesize pid = _pid;
 
 + (BOOL)isAvailable {
-    // 只看包里有没有 appex。
-    // 不把 PKHost 能否拿到作为前置条件：那个类要先 dlopen 私有框架才知道，
-    // 在入口处就算一次既慢又容易把菜单项整个藏掉，用户连报错都看不到。
+    // 只看包里有没有 appex。NSExtension 是系统类，不需要 dlopen 私有框架。
     BOOL hasAppex = [self appexBundle] != nil;
-    NSLog(@"[SLtool] LiveProcess isAvailable: appex=%d host=%d",
-          hasAppex, [self hostClass] != Nil);
+    NSLog(@"[SLtool] LiveProcess isAvailable: appex=%d", hasAppex);
     return hasAppex;
 }
 
@@ -62,20 +51,6 @@ static NSError *SLLiveProcessError(NSString *message) {
     NSString *path = [plugIns stringByAppendingPathComponent:SLLiveProcessExtensionName];
     if (![NSFileManager.defaultManager fileExistsAtPath:path]) return nil;
     return [NSBundle bundleWithPath:path];
-}
-
-+ (Class)hostClass {
-    static Class cls = Nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        // ExtensionFoundation 提供 NSExtension 基础类，PlugInKit 才是 PKHost 所在
-        dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation",
-               RTLD_LAZY | RTLD_GLOBAL);
-        dlopen("/System/Library/PrivateFrameworks/PlugInKit.framework/PlugInKit",
-               RTLD_LAZY | RTLD_GLOBAL);
-        cls = NSClassFromString(@"PKHost");
-    });
-    return cls;
 }
 
 - (void)launchGuestAtBundlePath:(NSString *)bundlePath
@@ -92,12 +67,6 @@ static NSError *SLLiveProcessError(NSString *message) {
         finish(0, SLLiveProcessError(@"当前安装包没有包含 LiveProcess.appex（需要 0.6.89 及以后的版本）"));
         return;
     }
-    Class hostClass = [LiveProcessLauncher hostClass];
-    if (!hostClass) {
-        finish(0, SLLiveProcessError(@"系统里找不到 PKHost（PlugInKit 私有框架加载失败），这个系统版本不支持该多任务方式"));
-        return;
-    }
-
     NSBundle *guest = [NSBundle bundleWithPath:bundlePath];
     if (guest.bundleIdentifier.length == 0) {
         finish(0, SLLiveProcessError([NSString stringWithFormat:@"不是有效的 app 包：%@", bundlePath]));
@@ -115,50 +84,84 @@ static NSError *SLLiveProcessError(NSString *message) {
     NSUUID *uuid = [NSUUID UUID];
     LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:uuid configuration:configuration];
 
-    id host = [(id)hostClass defaultHost];
-    if (!host) {
-        finish(0, SLLiveProcessError(@"PluginKit 不可用"));
+    // 用系统标准 NSExtension 拉起（与上游 LiveContainer / TreeNB 一致）。
+    // 关键：XPCExtensionHostPID 由 launchd 在 NSExtension 拉起时写入，appex 的
+    // NSExtensionMain 靠它算出 XPC 服务名连回来——这条路 PKHost 走不通（137）。
+    NSString *extensionID = appex.bundleIdentifier;
+    if (extensionID.length == 0) {
+        finish(0, SLLiveProcessError(@"LiveProcess.appex 缺少 Bundle Identifier"));
         return;
     }
+    Class extensionClass = NSClassFromString(@"NSExtension");
+    if (!extensionClass) {
+        finish(0, SLLiveProcessError(@"系统里找不到 NSExtension（ExtensionFoundation 不可用）"));
+        return;
+    }
+    // +extensionWithIdentifier:error:
+    NSError *extensionError = nil;
+    id extension = ((id (*)(Class, SEL, NSString *, NSError **))objc_msgSend)(
+        extensionClass, NSSelectorFromString(@"extensionWithIdentifier:error:"),
+        extensionID, &extensionError);
+    if (!extension) {
+        finish(0, extensionError ?: SLLiveProcessError(@"系统找不到 LiveProcess 扩展"));
+        return;
+    }
+    // preferredLanguages = @[]（上游必须设置，否则可能继承宿主语言导致 guest 本地化错乱）
+    ((void (*)(id, SEL, id))objc_msgSend)(extension,
+        NSSelectorFromString(@"setPreferredLanguages:"), @[]);
+
+    // 同时把配置放进 inputItems.userInfo：appex 的 LiveProcessHandler 会从这里读
+    // retrievedAppInfo。XPC 通道是主路径（能传 bookmark 等复杂对象），
+    // userInfo 兜底保证即使 XPC 握手慢一拍，appex 也能拿到启动参数。
+    // NSExtensionItem 在 iOS 上同样不公开，运行时创建。
+    // userInfo 只放 plist 原生类型（NSString/NSData/NSArray/NSDictionary），
+    // NSExtension 会做 XPC 序列化，自定义对象会直接抛异常。
+    id item = [[NSClassFromString(@"NSExtensionItem") alloc] init];
+    NSDictionary *requestInfo = @{
+        @"selected": configuration[@"selected"] ?: @"",
+        @"selectedContainer": configuration[@"selectedContainer"] ?: @"",
+        @"lcHomePath": configuration[@"lcHomePath"] ?: @"",
+        @"bookmarks": configuration[@"bookmarks"] ?: @[],
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(item, NSSelectorFromString(@"setUserInfo:"), requestInfo);
 
     __weak typeof(self) weakSelf = self;
-    NSString *extensionID = appex.bundleIdentifier ?: SLLiveProcessBundleID;
-    [(SLLiveProcessHostStub *)host discoverPlugInsForAttributes:@{@"NSExtensionIdentifier": extensionID}
-                                                          flags:0
-                                                          found:^(NSSet *plugins, NSError *error) {
-        if (error || plugins.count == 0) {
-            finish(0, error ?: SLLiveProcessError(@"系统没有发现 LiveProcess.appex"));
+    void (^cancelBlock)(NSUUID *, NSError *) = ^(NSUUID *identifier, NSError *error) {
+        NSLog(@"[SLtool] LiveProcess 请求取消: %@", error.localizedDescription);
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(extension,
+        NSSelectorFromString(@"setRequestCancellationBlock:"), cancelBlock);
+
+    void (^interruptBlock)(NSUUID *) = ^(NSUUID *identifier) {
+        NSLog(@"[SLtool] LiveProcess 请求中断");
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(extension,
+        NSSelectorFromString(@"setRequestInterruptionBlock:"), interruptBlock);
+
+    // -beginExtensionRequestWithInputItems:completion:
+    // completion 里必须能读 pid。用 __block 持有 extension，避免被释放。
+    id strongExtension = extension;
+    void (^completionBlock)(NSUUID *) = ^(NSUUID *identifier) {
+        if (!identifier) {
+            finish(0, SLLiveProcessError(@"LiveProcess 进程启动失败（未拿到 request identifier）"));
             return;
         }
-        // environment 必须传 nil。
-        // 只要传了非 nil（哪怕空字典），系统就判定这是"向扩展传递环境变量"，
-        // 要求主 App 具备 com.apple.developer.pluginkit.provide-environment，
-        // 而我们拿不到这个 entitlement —— 会直接抛
-        // "Transmission of environment variables requires ... host entitlement"。
-        // 环境变量本就由 appex 自己按 guest 重新设置，不需要在这里传。
-        [(SLLiveProcessHostStub *)host readyPlugIns:plugins.allObjects
-                                     synchronously:NO
-                                       environment:nil
-                                         languages:@[@"en"]
-                                           persona:nil
-                                           sandbox:nil
-                                             ready:^(NSError *readyError,
-                                                     NSArray<NSNumber *> *pids,
-                                                     NSArray<NSUUID *> *uuids) {
-            NSNumber *first = pids.firstObject;
-            if (readyError || first == nil) {
-                finish(0, readyError ?: SLLiveProcessError(@"LiveProcess 进程没有起来"));
-                return;
-            }
-            pid_t pid = (pid_t)first.intValue;
-            // 配对：appex 连上来后按 pid 找到这份配置
-            process.pid = pid;
-            [LCLivePlugIn resolvePendingRequests];
-            LiveProcessLauncher *strongSelf = weakSelf;
-            if (strongSelf) strongSelf->_pid = pid;
-            finish(pid, nil);
-        }];
-    }];
+        pid_t pid = (pid_t)((int (*)(id, SEL, id))objc_msgSend)(
+            strongExtension, NSSelectorFromString(@"pidForRequestIdentifier:"), identifier);
+        if (pid <= 0) {
+            finish(0, SLLiveProcessError(@"LiveProcess 进程没有起来"));
+            return;
+        }
+        // 配对：appex 连上来后按 pid 找到这份配置
+        process.pid = pid;
+        [LCLivePlugIn resolvePendingRequests];
+        LiveProcessLauncher *strongSelf = weakSelf;
+        if (strongSelf) strongSelf->_pid = pid;
+        finish(pid, nil);
+    };
+    ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
+        NSSelectorFromString(@"beginExtensionRequestWithInputItems:completion:"),
+        @[item], completionBlock);
 }
 
 - (void)terminate {
@@ -204,6 +207,11 @@ static NSError *SLLiveProcessError(NSString *message) {
         if (groupURL) appGroupPath = groupURL.path;
     }
 
+    // 两套键都带上：
+    //  · bundlePath/containerPath/guestAppInfo/... → XPC 主通道（LCRunGuestExtension 读）
+    //  · selected/selectedContainer/hostUrlScheme → extensionContext.inputItems.userInfo 兜底
+    //    （LiveProcessHandler.beginRequestWithExtensionContext 读）
+    NSString *dataUUID = appInfo[@"LCDataUUID"] ?: containerURL.lastPathComponent;
     return @{
         @"bundlePath": bundleURL.path,
         @"containerPath": containerPath,
@@ -213,6 +221,9 @@ static NSError *SLLiveProcessError(NSString *message) {
         @"appGroupPath": appGroupPath,
         @"parentContainerPath": NSHomeDirectory(),
         @"lcHomePath": NSHomeDirectory(),
+        @"selected": guest.bundleIdentifier ?: @"",
+        @"selectedContainer": dataUUID ?: @"",
+        @"hostUrlScheme": @"",
     };
 }
 
