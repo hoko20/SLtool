@@ -4,7 +4,10 @@
 #import "utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
-#import "SLGuestJournal.h"
+
+// 只声明要用到的一个符号：UIKit+GuestHooks.m 同时编进主 App 和
+// LiveProcessExtension，后者没有 SLtool/Core/ContainerRuntime 的头文件搜索路径。
+extern void slGuestJournalMarkStage(const char *stage);
 
 UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
