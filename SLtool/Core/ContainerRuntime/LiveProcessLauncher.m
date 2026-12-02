@@ -153,51 +153,138 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         return;
     }
 
+    // 每次启动前清掉上一次的“guest 界面已出现”标记。launchd 返回 PID 不代表 guest
+    // 真的跑起来了：扩展连不回 XPC 时会空转，宿主不能只看 PID 就报成功。
+    NSString *marker = [self readyMarkerPathForContainer:containerPath];
+    [[NSFileManager defaultManager] removeItemAtPath:marker error:nil];
+
     // 先起 XPC 服务，再拉进程：appex 一启动就会连回来要配置
     [LCLivePlugIn startServer];
+    NSError *serverError = [LCLivePlugIn startupError];
+    if (serverError) {
+        // 没有 App Group 时 XPC 服务注册不上，PKHost 即使返回 PID 也一定连不回来。
+        SLMultiTaskTrace(@"XPC 服务注册失败：%@", serverError.localizedDescription);
+    }
     LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:[NSUUID UUID] configuration:configuration];
 
     __weak typeof(self) weakSelf = self;
-    // 主路：PKHost 完整链路（与上游 hook 一致，含 createInstanceWithUUID）。
-    [self launchViaPKHostWithAppex:appex
-                           process:process
-                          finished:^(pid_t pkPID, NSError *pkError) {
-        if (pkPID > 0) {
-            LiveProcessLauncher *strongSelf = weakSelf;
-            if (strongSelf) strongSelf->_pid = pkPID;
-            finish(pkPID, nil);
-            return;
-        }
-        // PKHost 走不通才回退 NSExtension；两者都失败时把两边的错误一起报出来。
-        SLMultiTaskTrace(@"PKHost 失败，回退 NSExtension：%@", pkError.localizedDescription ?: @"-");
+    __block NSError *pkFailure = nil;
+
+    void (^tryNSExtension)(NSError *) = ^(NSError *pkError) {
+        pkFailure = pkError;
+        SLMultiTaskTrace(@"回退 NSExtension：%@", pkError.localizedDescription ?: @"-");
         [self launchViaNSExtensionWithAppex:appex
                               configuration:configuration
+                                containerPath:containerPath
                                     process:process
                                    finished:^(pid_t nsPID, NSError *nsError) {
             if (nsPID > 0) {
-                LiveProcessLauncher *strongSelf = weakSelf;
-                if (strongSelf) strongSelf->_pid = nsPID;
-                finish(nsPID, nil);
+                [self waitForGuestReadyAtContainer:containerPath pid:nsPID completion:^(BOOL ready) {
+                    if (ready) {
+                        LiveProcessLauncher *strongSelf = weakSelf;
+                        if (strongSelf) strongSelf->_pid = nsPID;
+                        finish(nsPID, nil);
+                    } else {
+                        kill(nsPID, SIGKILL);
+                        NSString *pkMsg = pkFailure.localizedDescription ?: @"未尝试";
+                        NSString *nsMsg = nsError.localizedDescription ?: @"无";
+                        NSString *combined = [NSString stringWithFormat:
+                            @"LiveProcess 进程起来了（PID %d），但没有 guest 接管，已结束该进程。"
+                            @"\n这通常说明扩展没有连回宿主：当前签名缺少 App Group，"
+                            @"或扩展被系统以其他方式拦住。"
+                            @"\nPKHost：%@\nNSExtension：%@", nsPID, pkMsg, nsMsg];
+                        SLMultiTaskTrace(@"%@", combined);
+                        finish(0, SLLiveProcessError(combined));
+                    }
+                }];
                 return;
             }
-            NSString *pkMsg = pkError.localizedDescription ?: @"未知错误";
+            NSString *pkMsg = pkFailure.localizedDescription ?: @"未知错误";
             NSString *nsMsg = nsError.localizedDescription ?: @"未知错误";
             NSString *combined = [NSString stringWithFormat:
-                @"LiveProcess 启动失败（已在 %.0f+%.0f 秒内等待两条启动链路）。"
+                @"LiveProcess 启动失败（已等待两条启动链路）。"
                 @"\nPKHost：%@"
-                @"\nNSExtension：%@",
-                SLPKDiscoverTimeout + SLPKReadyTimeout, SLNSExtensionTimeout, pkMsg, nsMsg];
+                @"\nNSExtension：%@", pkMsg, nsMsg];
             SLMultiTaskTrace(@"两条路都失败：%@", combined);
             finish(0, SLLiveProcessError(combined));
         }];
+    };
+
+    if (serverError) {
+        // 明确知道 XPC 起不来，别浪费 15 秒等 PKHost 的超时
+        tryNSExtension(serverError);
+        return;
+    }
+
+    // 主路：PKHost 完整链路（与上游 hook 一致，含 createInstanceWithUUID）。
+    [self launchViaPKHostWithAppex:appex
+                           process:process
+                     containerPath:containerPath
+                          finished:^(pid_t pkPID, NSError *pkError) {
+        if (pkPID > 0) {
+            [self waitForGuestReadyAtContainer:containerPath pid:pkPID completion:^(BOOL ready) {
+                if (ready) {
+                    LiveProcessLauncher *strongSelf = weakSelf;
+                    if (strongSelf) strongSelf->_pid = pkPID;
+                    finish(pkPID, nil);
+                } else {
+                    // PKHost 只把进程拉起来、guest 没接管：杀掉后让 NSExtension
+                    // 用 inputItems 再试一次（那条路会把配置随上下文送进去）。
+                    kill(pkPID, SIGKILL);
+                    tryNSExtension(SLLiveProcessError(
+                        @"PKHost 已拉起进程，但 guest 没有接管（扩展未连回宿主）"));
+                }
+            }];
+            return;
+        }
+        tryNSExtension(pkError);
     }];
+}
+
+#pragma mark - guest 接管确认
+
+- (NSString *)readyMarkerPathForContainer:(NSString *)containerPath {
+    return [containerPath stringByAppendingPathComponent:@"Library/Caches/sl-liveprocess-ui"];
+}
+
+/// 轮询 guest 写下的接管标记。进程还活着但迟迟不写标记，说明它只是挂在那里，
+/// 不能再向用户报“已在新窗口启动”。最多等 10 秒（66 × 150ms）。
+- (void)waitForGuestReadyAtContainer:(NSString *)containerPath
+                                 pid:(pid_t)pid
+                          completion:(void (^)(BOOL))completion {
+    NSString *marker = [self readyMarkerPathForContainer:containerPath];
+    __block NSInteger attempts = 0;
+    __block void (^poll)(void);
+    poll = ^{
+        if ([[NSFileManager defaultManager] fileExistsAtPath:marker]) {
+            SLMultiTaskTrace(@"guest 接管标记出现 pid=%d", pid);
+            completion(YES);
+            return;
+        }
+        if (kill(pid, 0) != 0) {
+            SLMultiTaskTrace(@"guest 进程已退出 pid=%d", pid);
+            completion(NO);
+            return;
+        }
+        attempts += 1;
+        if (attempts >= 66) {
+            SLMultiTaskTrace(@"等待 guest 接管超时 pid=%d", pid);
+            completion(NO);
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), poll);
+    };
+    poll();
 }
 
 #pragma mark - 主路：PKHost 完整链路
 
 - (void)launchViaPKHostWithAppex:(NSBundle *)appex
                          process:(LCLivePlugIn *)process
+                   containerPath:(NSString *)containerPath
                         finished:(void (^)(pid_t, NSError *))finished {
+    (void)containerPath;
     Class hostClass = [LiveProcessLauncher pkHostClass];
     if (!hostClass) {
         finished(0, SLLiveProcessError(@"系统里找不到 PKHost（PlugInKit 加载失败）"));
@@ -284,8 +371,10 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 
 - (void)launchViaNSExtensionWithAppex:(NSBundle *)appex
                         configuration:(NSDictionary *)configuration
+                          containerPath:(NSString *)containerPath
                               process:(LCLivePlugIn *)process
                              finished:(void (^)(pid_t, NSError *))finished {
+    (void)containerPath;
     NSString *extensionID = appex.bundleIdentifier;
     if (extensionID.length == 0) {
         finished(0, SLLiveProcessError(@"LiveProcess.appex 缺少 Bundle Identifier"));

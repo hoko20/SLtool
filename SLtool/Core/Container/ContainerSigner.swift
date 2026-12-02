@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import SideSign
 
 /// LiveContainer 的 zsign 签名器封装。
@@ -361,7 +362,14 @@ enum ContainerSigner {
         try? fm.removeItem(at: tmp)
         try fm.copyItem(at: url, to: tmp)
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
-        _ = try fm.replaceItemAt(url, withItemAt: tmp)
+        // 用 POSIX rename 而不是 FileManager.replaceItemAt：后者在 APFS 上会做
+        // 备份/元数据迁移，偶发把旧文件又换回来（签名是新文件的、内容却还是旧的）。
+        // rename 是原子的，且保证最终 inode 属于刚签好的那份。
+        guard rename(tmp.path, url.path) == 0 else {
+            let code = errno
+            try? fm.removeItem(at: tmp)
+            throw SLToolError.message("替换签名后的主程序失败（errno=\(code)）")
+        }
     }
 
     /// 恢复原始主程序：拷贝到临时文件再原子替换，避免写到一半失败把包也弄坏

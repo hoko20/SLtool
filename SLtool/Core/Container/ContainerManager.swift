@@ -690,55 +690,70 @@ final class ContainerManager: ObservableObject {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
         }
 
-        // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
-        try SLContainerRuntime.setCertificatePassword(identity.password)
+        // dylibify + 重签是同一个包的互斥区：导入后的后台预热可能正在做同一件事，
+        // 两边并发会把签名写成「一半旧一半新」，逐页校验直接报哈希不符。
+        await ContainerWorkGate.shared.lock(bundle.path)
+        do {
+            // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
+            try SLContainerRuntime.setCertificatePassword(identity.password)
 
-        // 2. 目录契约 + dylibify（幂等，已转换过就不再动 Mach-O）
-        _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
+            // 2. 目录契约 + dylibify（幂等，已转换过就不再动 Mach-O）
+            _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                    bundleID: app.bundleIdentifier,
+                                                    selectedKey: app.folder)
 
-        // 3. 重签：patch 改坏了原签名，必须用宿主同一张证书重新签
-        let hostProfile = AppModel.shared.installed.first(where: { $0.isCurrentApp })?.profileData
-        try await ContainerSigner.ensureSigned(bundleURL: bundle,
+            // 3. 重签：patch 改坏了原签名，必须用宿主同一张证书重新签
+            let hostProfile = AppModel.shared.installed.first(where: { $0.isCurrentApp })?.profileData
+            try await ContainerSigner.ensureSigned(bundleURL: bundle,
+                                                   bundleID: app.bundleIdentifier,
+                                                   account: AppModel.shared.account,
+                                                   resolvedIdentity: identity,
+                                                   fallbackProfile: hostProfile,
+                                                   pristineExecutable: pristineExecutable(for: app),
+                                                   reprepare: {
+                _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                        bundleID: app.bundleIdentifier,
+                                                        selectedKey: app.folder)
+            })
+
+            // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
+            //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
+            //    就是这么来的），所以这里只在结构校验失败时阻断。
+            //    注意：按 LiveContainer 原版 zsign 链路，guest 的 CodeDirectory identifier
+            //    就是宿主 bundle ID（ContainerSigner.ensureSigned 里也是这么签的）。这里
+            //    必须用同一个 ID 校验，不能拿 guest 自己的 bundle ID —— 否则必然报
+            //    "签名标识是 com.hoko20.SLtool.xxx，应为 app.xxx.yyy" 并把启动挡掉。
+            let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
+            if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
+                                                     expectedID: hostBundleID,
+                                                     teamID: identity.teamID) {
+                throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
+            }
+
+            // 5. 告诉 guest 侧身份是否一致：一致就让 dyld 走真实校验（LC 同款），
+            //    不一致才装 fcntl 豁免把加载推过去。
+            SLContainerRuntime.setGuestIdentityMatched(identityMatched)
+
+            // 5.5 落一份「启动快照」。guest 被内核无信号掐死时，用户态什么都留不下，
+            //     只能靠宿主在启动前写下的这些事实还原现场（宿主/guest 各自身份、签名结构）。
+            writeLaunchSnapshot(app: app,
+                                execURL: execURL,
+                                identity: identity,
+                                identityMatched: identityMatched,
+                                loadMode: SLContainerRuntime.guestLoadMode())
+
+            // 6. 记一次「打开」再启动：launchGuest 内部会重启进程，之后再写就来不及了
+            markOpened(app)
+
+            // 7. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
+            try SLContainerRuntime.launchGuest(atPath: bundle.path,
                                                bundleID: app.bundleIdentifier,
-                                               account: AppModel.shared.account,
-                                               resolvedIdentity: identity,
-                                               fallbackProfile: hostProfile,
-                                               pristineExecutable: pristineExecutable(for: app),
-                                               reprepare: {
-            _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
-        })
-
-        // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
-        //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
-        //    就是这么来的），所以这里只在结构校验失败时阻断。
-        //    注意：按 LiveContainer 原版 zsign 链路，guest 的 CodeDirectory identifier
-        //    就是宿主 bundle ID（ContainerSigner.ensureSigned 里也是这么签的）。这里
-        //    必须用同一个 ID 校验，不能拿 guest 自己的 bundle ID —— 否则必然报
-        //    "签名标识是 com.hoko20.SLtool.xxx，应为 app.xxx.yyy" 并把启动挡掉。
-        let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
-        if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
-                                                 expectedID: hostBundleID,
-                                                 teamID: identity.teamID) {
-            throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
+                                               selectedKey: app.folder)
+        } catch {
+            await ContainerWorkGate.shared.unlock(bundle.path)
+            throw error
         }
-
-        // 5. 告诉 guest 侧身份是否一致：一致就让 dyld 走真实校验（LC 同款），
-        //    不一致才装 fcntl 豁免把加载推过去。
-        SLContainerRuntime.setGuestIdentityMatched(identityMatched)
-
-        // 5.5 落一份「启动快照」。guest 被内核无信号掐死时，用户态什么都留不下，
-        //     只能靠宿主在启动前写下的这些事实还原现场（宿主/guest 各自身份、签名结构）。
-        writeLaunchSnapshot(app: app,
-                            execURL: execURL,
-                            identity: identity,
-                            identityMatched: identityMatched,
-                            loadMode: SLContainerRuntime.guestLoadMode())
-
-        // 6. 记一次「打开」再启动：launchGuest 内部会重启进程，之后再写就来不及了
-        markOpened(app)
-
-        // 7. 启动（内部会再准备一次目录，已 patch 的包不会重复改写）
-        try SLContainerRuntime.launchGuest(atPath: bundle.path, bundleID: app.bundleIdentifier)
+        await ContainerWorkGate.shared.unlock(bundle.path)
         LogStore.shared.info("容器启动：\(app.name)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
     }
 

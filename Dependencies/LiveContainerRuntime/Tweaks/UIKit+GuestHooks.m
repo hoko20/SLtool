@@ -27,6 +27,24 @@ BOOL launchURLProcessed = NO;
 ///     为空时赋值，不会干扰正常支持多场景的 App）；
 ///  2. 在 _connectUISceneFromFBSScene: 完成后的下一个 runloop 回合，主动把所有
 ///     还没有场景的 window 绑到刚连进来的 UIWindowScene 上。
+/// 多窗口：guest 的窗口真的显示出来了才写这个标记。
+/// 宿主轮询它来区分「process 起来了」和「应用界面出来了」。
+/// 只写 ready 标记不够：扩展可能加载了 guest 主程序、却没拿到场景，
+/// 进程活着但屏幕一片黑，宿主仍会误报成功。
+static void SLWriteLiveProcessUIMarker(void) {
+    if (!NSUserDefaults.isLiveProcess) return;
+    NSString *home = NSHomeDirectory();
+    if (home.length == 0) return;
+    NSString *cache = [home stringByAppendingPathComponent:@"Library/Caches"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:cache
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSString *marker = [cache stringByAppendingPathComponent:@"sl-liveprocess-ui"];
+    [[NSString stringWithFormat:@"%.0f", [[NSDate date] timeIntervalSince1970]]
+        writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void SLAssignWindowScenes(NSString *reason) {
     UIApplication *app = UIApplication.sharedApplication;
     NSArray *scenes = app.connectedScenes.allObjects;
@@ -51,6 +69,7 @@ static void SLAssignWindowScenes(NSString *reason) {
     if (fixed) {
         NSLog(@"[SLtool] guest windowScene 已补齐（%@）", reason);
         slGuestJournalMarkStage("window-scene");
+        SLWriteLiveProcessUIMarker();
     }
 }
 
@@ -805,6 +824,8 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
 - (void)hook_makeKeyAndVisible {
     [self updateWindowScene];
     [self hook_makeKeyAndVisible];
+    // 多窗口宿主靠这个标记确认界面真的出来了
+    SLWriteLiveProcessUIMarker();
 }
 - (void)hook_makeKeyWindow {
     [self updateWindowScene];

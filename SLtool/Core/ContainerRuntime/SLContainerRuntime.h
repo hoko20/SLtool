@@ -44,7 +44,23 @@ extern NSString *const SLGuestRestartDidFailNotification;
                                  bundleID:(NSString *)bundleID
                                     error:(NSError *_Nullable *_Nullable)error;
 
+/// 同上，但用 selectedKey 作为 `~/Documents/Applications/<key>` 的链接名。
+///
+/// 同一个 bundle id 可以有多份副本（「再存一份」）。LiveContainer 重启后靠
+/// defaults 里的 `selected` 去 `Applications/<selected>` 找应用包；如果 selected
+/// 只存 bundle id，两份副本会共用同一个符号链接，点哪一份都进最后准备的那一份，
+/// 数据容器也会跟着错位。这里让 key 用副本目录名（folder）唯一标识。
++ (nullable NSString *)prepareGuestAtPath:(NSString *)bundlePath
+                                 bundleID:(NSString *)bundleID
+                              selectedKey:(nullable NSString *)selectedKey
+                                    error:(NSError *_Nullable *_Nullable)error;
+
 /// 重启进入 guest。成功后当前进程会被 SIGKILL，由系统拉起并交给 guest 的 main。
++ (BOOL)launchGuestAtPath:(NSString *)bundlePath
+                 bundleID:(NSString *)bundleID
+              selectedKey:(nullable NSString *)selectedKey
+                    error:(NSError *_Nullable *_Nullable)error;
+
 + (BOOL)launchGuestAtPath:(NSString *)bundlePath
                  bundleID:(NSString *)bundleID
                     error:(NSError *_Nullable *_Nullable)error;

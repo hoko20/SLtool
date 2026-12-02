@@ -344,6 +344,22 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     if (!appMain) {
         return @"Could not find the main entry point";
     }
+
+    // 给宿主一个"guest 真的接管了"的证据。
+    // launchd 返回 PID 只代表 appex 进程起来了；如果扩展没连回 XPC / 没拿到配置，
+    // 进程会空转，宿主却会弹"已在新窗口启动"，用户只看到一条 PID。
+    // 宿主在拉起后轮询这个文件：出现才算成功，超时就杀掉进程并报错。
+    if (isLiveProcess && homePath.length > 0) {
+        NSString *cacheDir = [homePath stringByAppendingPathComponent:@"Library/Caches"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        NSString *marker = [cacheDir stringByAppendingPathComponent:@"sl-liveprocess-ready"];
+        [[NSString stringWithFormat:@"%.0f", [[NSDate date] timeIntervalSince1970]]
+            writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+
     appMain(argc, argv, envp);
     
     return nil;

@@ -42,6 +42,16 @@ static NSError *LCProcessError(NSString *description) {
     return nil;
 }
 
++ (NSError *)startupError {
+    [self startServer];
+    return listenerError;
+}
+
+- (BOOL)isConfigured {
+    // 配置请求被取走（configurationRequest 置 nil）且连接还在，才算子进程真的接管了。
+    return self.connection != nil && self.configurationRequest == nil;
+}
+
 + (void)resolvePendingRequests {
     BOOL isSpawning = NO;
     for (LCLivePlugIn *process in launches.allValues) {

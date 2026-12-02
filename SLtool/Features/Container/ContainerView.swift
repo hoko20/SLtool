@@ -175,16 +175,17 @@ struct ContainerView: View {
                         }
                         Section {
                             ForEach(ContainerSortOrder.allCases) { order in
-                                // 系统 Menu 会把自定义 HStack 扁平化：.opacity(0) 的
-                                // 勾在 iOS 26 上被当成"存在"直接画出来，六行全打勾，
-                                // 而 order.icon 又因为复合 Label 被裁掉。
-                                // 回到单一 Label：选中项显示勾，其余项显示各自的排序图标。
+                                // 系统 Menu 会把自定义 HStack 扁平化：Image 的 .opacity(0)
+                                // 在 iOS 26 上被当成"存在"直接画出来（六行全打勾），
+                                // 复合 Label 的尾部图标又会被裁掉。
+                                // 这里把勾直接写进标题文本：文本一定保留，图标用各自的排序图标，
+                                // 既不会全勾，也不会看不出当前选中项。
                                 Button {
                                     manager.sortOrder = order
                                 } label: {
-                                    Label(order.title,
-                                          systemImage: manager.sortOrder == order
-                                              ? "checkmark" : order.icon)
+                                    Label(manager.sortOrder == order
+                                              ? "\(order.title)  ✓" : order.title,
+                                          systemImage: order.icon)
                                 }
                             }
                         }
@@ -373,7 +374,7 @@ struct ContainerView: View {
     /// 一张应用卡片 + 长按菜单
     private func card(_ app: ContainerApp) -> some View {
         ContainerAppCard(app: app,
-                         launching: launching == app.bundleIdentifier,
+                         launching: launching == app.id,
                          blocked: launchBlocked,
                          ready: runtimeReady) {
             Task { await launch(app) }
@@ -929,7 +930,7 @@ struct ContainerView: View {
     }
 
     private func performLaunch(_ app: ContainerApp) async {
-        launching = app.bundleIdentifier
+        launching = app.id
         lastFailureApp = app
         // 新一轮启动：丢掉上一次的诊断文件，免得分享出来的是旧现场
         diagnosticURL = nil
@@ -1019,19 +1020,25 @@ struct ContainerView: View {
         let account = model.account
         let hostProfile = model.installed.first(where: { $0.isCurrentApp })?.profileData
         Task.detached(priority: .utility) {
-            // 1. dylibify（幂等，已 patch 的包不会重复改 Mach-O）
-            guard (try? SLContainerRuntime.prepareGuest(atPath: bundle.path,
-                                                        bundleID: app.bundleIdentifier)) != nil else {
-                LogStore.shared.warn("\(app.name) 预热：dylibify 失败，启动时重试")
-                return
-            }
-            LogStore.shared.info("\(app.name) 预热：dylibify 完成")
-            // 2. 签名：只有拿到身份才做，否则交给启动路径
-            guard let account else {
-                LogStore.shared.info("\(app.name) 预热：未登录，跳过签名")
-                return
-            }
+            // 和「启动」共用一把按包的锁：预热还没签完时用户点启动，
+            // 必须等这里结束再开始，否则两条 zsign 会写坏同一个签名区。
+            await ContainerWorkGate.shared.lock(bundle.path)
             do {
+                // 1. dylibify（幂等，已 patch 的包不会重复改 Mach-O）
+                guard (try? SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                            bundleID: app.bundleIdentifier,
+                                                            selectedKey: app.folder)) != nil else {
+                    LogStore.shared.warn("\(app.name) 预热：dylibify 失败，启动时重试")
+                    await ContainerWorkGate.shared.unlock(bundle.path)
+                    return
+                }
+                LogStore.shared.info("\(app.name) 预热：dylibify 完成")
+                // 2. 签名：只有拿到身份才做，否则交给启动路径
+                guard let account else {
+                    LogStore.shared.info("\(app.name) 预热：未登录，跳过签名")
+                    await ContainerWorkGate.shared.unlock(bundle.path)
+                    return
+                }
                 try await ContainerSigner.ensureSigned(bundleURL: bundle,
                                                        bundleID: app.bundleIdentifier,
                                                        account: account,
@@ -1039,12 +1046,14 @@ struct ContainerView: View {
                                                        pristineExecutable: pristine,
                                                        reprepare: {
                     _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path,
-                                                            bundleID: app.bundleIdentifier)
+                                                            bundleID: app.bundleIdentifier,
+                                                            selectedKey: app.folder)
                 })
                 LogStore.shared.info("\(app.name) 预热：签名完成，首次启动可直接进入")
             } catch {
                 LogStore.shared.warn("\(app.name) 预热签名失败，启动时重试：\(error.localizedDescription)")
             }
+            await ContainerWorkGate.shared.unlock(bundle.path)
         }
     }
 }

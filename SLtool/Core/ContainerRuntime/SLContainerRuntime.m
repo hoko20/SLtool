@@ -641,6 +641,13 @@ static void SLGuestStartupHook(void) {
 + (nullable NSString *)prepareGuestAtPath:(NSString *)bundlePath
                                  bundleID:(NSString *)bundleID
                                     error:(NSError **)error {
+    return [self prepareGuestAtPath:bundlePath bundleID:bundleID selectedKey:nil error:error];
+}
+
++ (nullable NSString *)prepareGuestAtPath:(NSString *)bundlePath
+                                 bundleID:(NSString *)bundleID
+                              selectedKey:(nullable NSString *)selectedKey
+                                    error:(NSError **)error {
     if (![self validateGuestAtPath:bundlePath error:error]) return nil;
 
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -697,8 +704,12 @@ static void SLGuestStartupHook(void) {
     if (![fm createDirectoryAtPath:applications withIntermediateDirectories:YES attributes:nil error:error]) return nil;
     if (![fm createDirectoryAtPath:dataRoot withIntermediateDirectories:YES attributes:nil error:error]) return nil;
 
-    // LC 的 invokeAppMain 读 ~/Documents/Applications/<bundleID>/LCAppInfo.plist
-    NSString *guestDir = [applications stringByAppendingPathComponent:bundleID];
+    // LC 的 invokeAppMain 读 ~/Documents/Applications/<selected>/LCAppInfo.plist。
+    // selected 由宿主写进 defaults；同一 bundle id 有多份副本时必须用副本目录名
+    // 作为 key，否则两份共用一个符号链接，点哪一份都启动同一个。
+    NSString *key = selectedKey.length > 0 ? selectedKey : bundleID;
+    key = [key stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    NSString *guestDir = [applications stringByAppendingPathComponent:key];
     // fileExistsAtPath: 会跟随符号链接：链接悬空（目标目录被重新导入／清理）时返回 NO，
     // 旧链接就不会被删除，createSymbolicLink 随即报「已存在同名文件」。
     // 用 lstat 判断链接本身，无论是否悬空都能清掉；removeItemAtPath 只删链接不删目标。
@@ -751,6 +762,13 @@ static void SLGuestStartupHook(void) {
 + (BOOL)launchGuestAtPath:(NSString *)bundlePath
                  bundleID:(NSString *)bundleID
                     error:(NSError **)error {
+    return [self launchGuestAtPath:bundlePath bundleID:bundleID selectedKey:nil error:error];
+}
+
++ (BOOL)launchGuestAtPath:(NSString *)bundlePath
+                 bundleID:(NSString *)bundleID
+              selectedKey:(nullable NSString *)selectedKey
+                    error:(NSError **)error {
     // App Group 对免费账号不可用，但 guest 已放在本地沙盒，LC 优先读本地路径，
     // 不再把它作为硬前提。真正的硬前提是 JITLess 证书密码（iOS 26 强制）。
     if (![self validateGuestAtPath:bundlePath error:error]) return NO;
@@ -762,7 +780,10 @@ static void SLGuestStartupHook(void) {
         return NO;
     }
 
-    NSString *uuid = [self prepareGuestAtPath:bundlePath bundleID:bundleID error:error];
+    NSString *key = selectedKey.length > 0 ? selectedKey : bundleID;
+    key = [key stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+
+    NSString *uuid = [self prepareGuestAtPath:bundlePath bundleID:bundleID selectedKey:key error:error];
     if (!uuid) return NO;
 
     // 清掉上一次的错误，避免 guest 退出回到宿主后仍显示旧错误
@@ -791,15 +812,17 @@ static void SLGuestStartupHook(void) {
     }
 
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"slGuestIntent"];
-    [NSUserDefaults.standardUserDefaults setObject:bundleID forKey:@"selected"];
+    // selected = 副本目录名（不是 bundle id）：同一 bundle id 的两份副本各有自己的
+    // Applications/<folder> 符号链接和数据容器，重启后才不会点 A 进 B。
+    [NSUserDefaults.standardUserDefaults setObject:key forKey:@"selected"];
     [NSUserDefaults.standardUserDefaults setObject:uuid forKey:@"selectedContainer"];
     // 紧接着就会 SIGKILL，异步落盘可能丢；显式 synchronize + 落一份带 phase 的意图文件。
     // 意图文件是「重启没生效」时的唯一救命稻草：用户手动点图标重开，
     // 新进程靠它照样能进 guest。
     [NSUserDefaults.standardUserDefaults synchronize];
-    SLWriteGuestIntent(bundleID, uuid, SLIntentPhaseRequested);
-    SLTrace(@"launch: 意图已写 %@/%@，请求重启宿主 %@（identity=%d）",
-            bundleID, uuid, hostBundleID, [self guestIdentityMatched] ? 1 : 0);
+    SLWriteGuestIntent(key, uuid, SLIntentPhaseRequested);
+    SLTrace(@"launch: 意图已写 %@/%@（bundleID=%@），请求重启宿主 %@（identity=%d）",
+            key, uuid, bundleID, hostBundleID, [self guestIdentityMatched] ? 1 : 0);
     // 顺手清掉上一次留下的失败标记：这次是一次全新的尝试，
     // 不清的话新进程一上来就弹上一次的错误卡片。
     [NSUserDefaults.standardUserDefaults removeObjectForKey:SLGuestLaunchFailedKey];
