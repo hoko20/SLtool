@@ -8,15 +8,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// NSExtension 相关调用全部走 NSClassFromString + objc_msgSend，不声明类，
 /// 所以包里没有 appex 时这段代码完全不参与运行，对现有单进程链路零影响。
 ///
-/// 启动链路（两条路，先主后备）：
-///   LCLivePlugIn.startServer（注册 XPC 服务）
-///   → 主路 PKHost：discover → createInstanceWithUUID → readyPlugIns 拿到 pid
-///     （与上游 NSExtension+GuestHooks.m 的 hook 一致，createInstance 这一步不能少，
-///      漏掉它 launchd 会以 Code=137 "Service does not support..." 拒绝）
-///   → 回退 NSExtension：extensionWithIdentifier + beginExtensionRequest 拿到 pid
-///   → 设置 LCLivePlugIn.pid 并 resolvePendingRequests
-///   → appex 通过 bootstrap 连回来取配置，自己跑 guest
-/// 两条路都失败时把各自的 launchd 错误拼进 NSError，便于定位。
+/// 启动链路（与 LiveContainer 的 AppSceneViewController 一致）：
+///   NSExtension extensionWithIdentifier:
+///   → beginExtensionRequestWithInputItems（userInfo 带 selected / selectedContainer /
+///     lcHomePath / bookmarks）
+///   → pidForRequestIdentifier 拿 PID
+///   → SLMultitaskSceneHost 用 FrontBoard 注册子进程并托管它的 UIScene
+///   → 在宿主的独立 UIWindow 里显示 guest 界面
+///
+/// 只拉进程不托管场景是不够的：PID 有了，屏幕上什么都不会出现。
+/// 配置走 NSExtensionContext 而不是 XPC，因此不依赖 App Group。
 @interface LiveProcessLauncher : NSObject
 
 /// 包里有没有可用的 appex

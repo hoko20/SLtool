@@ -16,10 +16,16 @@ struct ContainerAppSettingsView: View {
     @State private var showModules = false
     @State private var enabledModulesCount = 0
     @State private var noTweaks = false
+    @State private var useLCBundleId = false
     @State private var error: String?
 
     private var identity: (matched: Bool, source: String)? {
         ContainerSigner.hostIdentityMatch(account: model.account)
+    }
+
+    private var keychainGroupText: String {
+        let group = AppTweakStore.keychainGroupId(for: app)
+        return group > 0 ? "group \(group)" : "未分配"
     }
 
     var body: some View {
@@ -47,6 +53,7 @@ struct ContainerAppSettingsView: View {
                     infoRow("导入时间", Self.dateText(app.importedAt))
                     infoRow("上次打开", app.lastOpenedAt.map(Self.dateText) ?? "还没有打开过")
                     infoRow("打开次数", "\(app.openCount ?? 0)")
+                    infoRow("钥匙串组", keychainGroupText)
                 }
 
                 Section {
@@ -131,6 +138,38 @@ struct ContainerAppSettingsView: View {
                     Text("故障排查")
                 }
 
+                Section {
+                    Toggle(isOn: Binding(get: { useLCBundleId },
+                                         set: { value in
+                        if AppTweakStore.setUseLCBundleId(value, for: app) {
+                            useLCBundleId = value
+                            // Info.plist 变了，旧签名标记作废；下次启动会自动重签
+                            if let bundle = manager.appBundleURL(for: app) {
+                                ContainerSigner.invalidate(bundleURL: bundle)
+                            }
+                            toast = value
+                                ? "已切换为宿主 Bundle ID，下次启动会重签生效"
+                                : "已恢复原始 Bundle ID，下次启动会重签生效"
+                        } else {
+                            error = "无法改写这个应用的 Info.plist"
+                        }
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("使用宿主 Bundle ID")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("把 guest 的 CFBundleIdentifier 改成 SLtool 的标识，原标识保存在 LCAppInfo。同一应用装了两份、通知或登录互相顶掉时打开它。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+                } header: {
+                    Text("兼容性")
+                } footer: {
+                    Text("对齐 LiveContainer 的 doUseLCBundleId。打开后系统服务看到的是宿主身份，应用自己读到的仍是原标识。")
+                }
+
                 Section("签名") {
                     if let identity {
                         infoRow("容器证书", identity.source)
@@ -188,6 +227,7 @@ struct ContainerAppSettingsView: View {
             .onAppear {
                 enabledModulesCount = AppTweakStore.enabledModuleNames(for: app).count
                 noTweaks = AppTweakStore.isNoTweaks(for: app)
+                useLCBundleId = AppTweakStore.usesLCBundleId(for: app)
             }
             .confirmationDialog("清空 \(app.name) 的数据？",
                                 isPresented: $confirmClearData,

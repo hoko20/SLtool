@@ -99,6 +99,82 @@ enum AppTweakStore {
         return ok
     }
 
+    // MARK: - 兼容性（对齐 LiveContainer）
+
+    /// 是否让 guest 的 Info.plist 使用宿主 bundle id。
+    ///
+    /// LiveContainer 的 `doUseLCBundleId`：部分 App 会拿 CFBundleIdentifier 去系统
+    /// 服务注册（通知、钥匙串、URL scheme、IDFV 等），同一 bundle id 的两份副本
+    /// 会互相顶掉。打开后把 guest 的 CFBundleIdentifier 改成宿主 id，原 id 存进
+    /// LCAppInfo 的 LCOrignalBundleIdentifier；LCBootstrap 会用原 id 作为 guest id，
+    /// 所以应用自己看到的身份不变，系统服务看到的是宿主身份。
+    static func usesLCBundleId(for app: ContainerApp) -> Bool {
+        guard let bundle = appBundle(for: app),
+              let dict = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any] else {
+            return false
+        }
+        return dict["doUseLCBundleId"] as? Bool == true
+    }
+
+    @discardableResult
+    static func setUseLCBundleId(_ enabled: Bool, for app: ContainerApp) -> Bool {
+        guard let bundle = appBundle(for: app) else { return false }
+        let infoURL = bundle.appendingPathComponent("Info.plist")
+        let appInfoURL = bundle.appendingPathComponent("LCAppInfo.plist")
+
+        guard var infoPlist = NSDictionary(contentsOf: infoURL) as? [String: Any],
+              var appInfo = NSDictionary(contentsOf: appInfoURL) as? [String: Any] else {
+            return false
+        }
+
+        if enabled {
+            // 只在第一次打开时记录原始 id，避免反复切换把原 id 覆盖成宿主 id
+            if appInfo["LCOrignalBundleIdentifier"] == nil {
+                appInfo["LCOrignalBundleIdentifier"] = infoPlist["CFBundleIdentifier"]
+            }
+            if let hostID = Bundle.main.bundleIdentifier {
+                infoPlist["CFBundleIdentifier"] = hostID
+            }
+            appInfo["doUseLCBundleId"] = true
+        } else {
+            if let original = appInfo["LCOrignalBundleIdentifier"] as? String {
+                infoPlist["CFBundleIdentifier"] = original
+            }
+            appInfo.removeValue(forKey: "LCOrignalBundleIdentifier")
+            appInfo["doUseLCBundleId"] = false
+        }
+
+        // Info.plist 可能是二进制格式，必须用 PropertyListSerialization 原样写回，
+        // 直接 NSDictionary.write 会改成 XML 并可能丢掉平台相关字段。
+        let infoData = try? PropertyListSerialization.data(fromPropertyList: infoPlist,
+                                                           format: .binary,
+                                                           options: 0)
+        let appInfoData = try? PropertyListSerialization.data(fromPropertyList: appInfo,
+                                                              format: .binary,
+                                                              options: 0)
+        guard let infoData, let appInfoData,
+              (try? infoData.write(to: infoURL, options: .atomic)) != nil,
+              (try? appInfoData.write(to: appInfoURL, options: .atomic)) != nil else {
+            return false
+        }
+        LogStore.shared.info("\(app.name) 使用宿主 Bundle ID：\(enabled ? "开" : "关")")
+        return true
+    }
+
+    /// 这个副本的钥匙串组编号（1...127）。0 表示还没生成，退化为共享组。
+    /// 存在数据容器的 LCContainerInfo.plist 里，LCBootstrap 启动时读同一份文件，
+    /// SecItem hook 用它把登录态隔离到不同 access group。
+    static func keychainGroupId(for app: ContainerApp) -> Int {
+        guard let uuid = app.dataUUID, !uuid.isEmpty else { return 0 }
+        let url = AppPaths.documents
+            .appendingPathComponent("Data/Application")
+            .appendingPathComponent(uuid)
+            .appendingPathComponent("LCContainerInfo.plist")
+        guard let dict = NSDictionary(contentsOf: url) as? [String: Any],
+              let value = dict["keychainGroupId"] as? Int else { return 0 }
+        return value
+    }
+
     /// 这个 App 已勾选的模块标识集合（相对 Tweaks 的路径）
     static func enabledModuleNames(for app: ContainerApp) -> Set<String> {
         let fm = FileManager.default

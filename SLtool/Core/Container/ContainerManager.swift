@@ -177,6 +177,10 @@ final class ContainerManager: ObservableObject {
             merged.noTweaks = previous.noTweaks
         }
 
+        // 数据容器里的 LCContainerInfo.plist（钥匙串组）在导入时就定下来，
+        // 第一次启动前就能读到稳定编号。
+        ensureContainerInfo(for: merged)
+
         withAnimation(.snappy(duration: 0.32)) {
             // 只摘掉被替换的那一目标记录；同 bundle id 的其它副本保持独立。
             // 用 id（folder + importedAt）而不是 bundleIdentifier 做匹配。
@@ -260,6 +264,33 @@ final class ContainerManager: ObservableObject {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         return dir
+    }
+
+    /// 确保数据容器里有 LCContainerInfo.plist，并分配一个稳定的钥匙串组编号。
+    ///
+    /// LiveContainer 用 `keychainGroupId` 把不同副本的 Keychain 访问组分开；
+    /// LCBootstrap 启动时会读数据容器里的这份文件，SecItem hook 再据此改
+    /// access group。没有这个文件时所有副本都落在 `.shared` 组里，登录态会串。
+    @discardableResult
+    func ensureContainerInfo(for app: ContainerApp) -> Int {
+        guard let dir = dataDirectory(for: app) else { return 0 }
+        let url = dir.appendingPathComponent("LCContainerInfo.plist")
+        var dict = (NSDictionary(contentsOf: url) as? [String: Any]) ?? [:]
+        if let existing = dict["keychainGroupId"] as? Int, existing > 0 {
+            return existing
+        }
+        let uuid = dir.lastPathComponent
+        // 稳定的 1...127：不能用 hashValue（Swift 每次启动盐不同），
+        // 用 UUID 字符值求和对 127 取模，保证同一容器每次得到同一个组。
+        let sum = uuid.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 127 }
+        let group = sum + 1
+        dict["keychainGroupId"] = group
+        dict["name"] = app.name
+        dict["appIdentifier"] = app.bundleIdentifier
+        dict["isolateAppGroup"] = false
+        dict["spoofIdentifierForVendor"] = false
+        (dict as NSDictionary).write(to: url, atomically: true)
+        return group
     }
 
     private func dataUUID(for app: ContainerApp) -> String? {
@@ -665,6 +696,8 @@ final class ContainerManager: ObservableObject {
         guard let bundle = appBundleURL(for: app) else {
             throw SLToolError.message("找不到 \(app.name) 的应用包，请重新导入")
         }
+        // 老版本导入的应用没有 LCContainerInfo.plist，启动时补一份
+        ensureContainerInfo(for: app)
         // 身份已确认不一致时不再「试一次」：内核会在进 main 之后无信号 SIGKILL，
         // 用户什么都看不到，只留下一次闪退记录。这里直接给出可执行的出口。
         if let diagnosis = ContainerSigner.hostIdentityMatch(account: AppModel.shared.account),
