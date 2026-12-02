@@ -155,7 +155,8 @@ struct MaintainSigningIntent: AppIntent, ForegroundContinuableIntent {
         } catch {
             return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
-        return .result(dialog: IntentDialog(await box.text()))
+        let text = await box.text()
+        return .result(dialog: IntentDialog(text))
     }
 }
 
