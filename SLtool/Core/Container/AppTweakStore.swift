@@ -224,6 +224,117 @@ enum AppTweakStore {
         return true
     }
 
+    /// 文件夹里所有模块的相对路径标识（含子文件夹，跳过 ByApp 和 .disabled）。
+    /// 与 modules(in:) 的区别：这里用于整个文件夹的开关/删除，需要递归拿到全部模块。
+    private static func allModules(in folder: String) -> [String] {
+        let dir = globalRoot.appendingPathComponent(folder, isDirectory: true)
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return [] }
+        var result: [String] = []
+        for name in names {
+            if name == "ByApp" || name.hasSuffix(disabledSuffix) { continue }
+            let url = dir.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue && !name.hasSuffix(".framework") {
+                result += allModules(in: "\(folder)/\(name)")
+            } else if name.hasSuffix(".dylib") || name.hasSuffix(".framework") {
+                result.append("\(folder)/\(name)")
+            }
+        }
+        return result
+    }
+
+    /// 全局作用域下，文件夹是否已整体启用（里面所有模块都没加 .disabled）。
+    /// 空文件夹返回 false，避免开关一个空文件夹给用户"生效了"的错觉。
+    static func isFolderGloballyEnabled(_ folder: String) -> Bool {
+        let mods = allModules(in: folder)
+        guard !mods.isEmpty else { return false }
+        let fm = FileManager.default
+        return mods.allSatisfy { mod in
+            fm.fileExists(atPath: globalRoot.appendingPathComponent(mod).path)
+        }
+    }
+
+    /// 全局作用域下批量启用/禁用整个文件夹：给每个模块加 / 去 .disabled 后缀。
+    /// 与单个模块的 setGlobalEnabled 同一套语义，TweakLoader 会自动跳过禁用项。
+    @discardableResult
+    static func setFolderGlobally(_ folder: String, enabled: Bool) -> Bool {
+        let mods = allModules(in: folder)
+        guard !mods.isEmpty else { return false }
+        let fm = FileManager.default
+        for mod in mods {
+            let base = globalRoot.appendingPathComponent(mod)
+            let disabled = globalRoot.appendingPathComponent(mod + disabledSuffix)
+            if enabled {
+                if fm.fileExists(atPath: disabled.path) {
+                    try? fm.moveItem(at: disabled, to: base)
+                }
+            } else {
+                if fm.fileExists(atPath: base.path) {
+                    // 目标已存在时先移走，避免 move 抛「已存在同名项目」
+                    if fm.fileExists(atPath: disabled.path) { try? fm.removeItem(at: disabled) }
+                    try? fm.moveItem(at: base, to: disabled)
+                }
+            }
+        }
+        pruneBrokenLinks()
+        return true
+    }
+
+    /// 重命名文件夹：移动目录 + 把所有 App 指向该文件夹内模块的符号链接迁到新路径。
+    /// 模块标识以文件夹名为前缀，改名后不迁移的话所有勾选都会变成悬空链接。
+    @discardableResult
+    static func renameFolder(from old: String, to new: String) -> Bool {
+        guard old != new, !new.isEmpty, new != "ByApp", !new.contains("/") else { return false }
+        let fm = FileManager.default
+        let src = globalRoot.appendingPathComponent(old, isDirectory: true)
+        let dst = globalRoot.appendingPathComponent(new, isDirectory: true)
+        guard fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) else { return false }
+        do {
+            try fm.moveItem(at: src, to: dst)
+        } catch {
+            return false
+        }
+        // 迁移符号链接：以链接目标路径为准算出「文件夹内的相对部分」，
+        // 再按新文件夹名重建链接名（相对路径把 / 换成 __）。目标里可能带
+        // .disabled 后缀（全局禁用），生成链接名时要先剥掉——原来建链接时
+        // 用的就是不含后缀的标识。
+        let prefix = globalRoot.path + "/" + old + "/"
+        guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
+        for appDir in appDirs {
+            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
+            for link in links {
+                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
+                      dest.hasPrefix(prefix) else { continue }
+                let rest = String(dest.dropFirst(prefix.count))
+                let newDest = globalRoot.appendingPathComponent(new).appendingPathComponent(rest)
+                let cleanRest = rest.hasSuffix(disabledSuffix)
+                    ? String(rest.dropLast(disabledSuffix.count)) : rest
+                let newLink = appDir.appendingPathComponent(linkName(for: "\(new)/\(cleanRest)"))
+                try? fm.removeItem(at: newLink)
+                try? fm.createSymbolicLink(at: newLink, withDestinationURL: newDest)
+                try? fm.removeItem(at: link)
+            }
+        }
+        return true
+    }
+
+    /// 删除文件夹：连目录带里面的模块一起删，并清掉各 App 指向它们的悬空链接。
+    @discardableResult
+    static func removeFolder(_ folder: String) -> Bool {
+        guard folder != "ByApp", !folder.isEmpty else { return false }
+        let dir = globalRoot.appendingPathComponent(folder, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: dir.path) else { return false }
+        do {
+            try FileManager.default.removeItem(at: dir)
+        } catch {
+            return false
+        }
+        pruneBrokenLinks()
+        return true
+    }
+
     /// 删除全局模块时，把各 App 指向它的悬空链接也清掉
     static func pruneBrokenLinks() {
         let fm = FileManager.default

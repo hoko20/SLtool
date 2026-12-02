@@ -77,7 +77,7 @@ struct ContainerAppCard: View {
                         .foregroundStyle(.yellow)
                 }
                 if AppTweakStore.isNoTweaks(for: app) {
-                    Image(systemName: "building.columns.slash")
+                    Image(systemName: "bolt.slash")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(SLTheme.warning)
                 }

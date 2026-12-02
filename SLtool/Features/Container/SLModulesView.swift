@@ -37,6 +37,11 @@ struct SLModulesView: View {
     /// 重命名弹窗：记录正在改的条目和新名字
     @State private var renameItem: ModuleItem?
     @State private var renameText = ""
+    /// 文件夹重命名
+    @State private var renameFolderTarget: String?
+    @State private var renameFolderText = ""
+    /// 待删除的文件夹（连里面的插件一起删，先确认）
+    @State private var pendingDeleteFolder: String?
     /// guest 上一轮加载失败记录：模块文件名 → 错误原因
     @State private var loadErrors: [String: String] = [:]
     /// 每个模块缺失的依赖（相对路径 → 缺失项），后台扫描后回填
@@ -133,29 +138,49 @@ struct SLModulesView: View {
                 if !isAppScope && folder == nil && !folders.isEmpty {
                     Section("文件夹") {
                         ForEach(folders, id: \.self) { name in
-                            Button {
-                                sheetFolder = name
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "folder.fill")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(SLTheme.accent)
-                                        .frame(width: 22)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(name)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                        Text("\(moduleCount(in: name)) 个插件")
-                                            .font(.system(size: 10.5))
+                            HStack(spacing: 10) {
+                                Button {
+                                    sheetFolder = name
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "folder.fill")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(SLTheme.accent)
+                                            .frame(width: 22)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(name)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                            Text("\(moduleCount(in: name)) 个插件")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(.tertiary)
                                     }
-                                    Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+
+                                Toggle("", isOn: folderGlobalToggleBinding(name))
+                                    .labelsHidden()
+                                    .tint(SLTheme.accent)
+                            }
+                            .opacity(AppTweakStore.isFolderGloballyEnabled(name) ? 1 : 0.45)
+                            .contextMenu {
+                                Button {
+                                    renameFolderTarget = name
+                                    renameFolderText = name
+                                } label: {
+                                    Label("重命名文件夹", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    pendingDeleteFolder = name
+                                } label: {
+                                    Label("删除文件夹", systemImage: "trash")
                                 }
                             }
-                            .buttonStyle(.plain)
                             .listRowBackground(Color.clear)
                         }
                     }
@@ -297,16 +322,6 @@ struct SLModulesView: View {
                         } label: {
                             Label("导入文件", systemImage: "doc.badge.plus")
                         }
-                        if folder == nil && !folders.isEmpty {
-                            Menu("导入到文件夹") {
-                                ForEach(folders, id: \.self) { name in
-                                    Button(name) {
-                                        importFolder = name
-                                        showPicker = true
-                                    }
-                                }
-                            }
-                        }
                         if folder == nil {
                             Button {
                                 showCreateFolder = true
@@ -336,7 +351,7 @@ struct SLModulesView: View {
                 Button("创建") { createFolder() }
                 Button("取消", role: .cancel) { newFolderName = "" }
             } message: {
-                Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后可用「导入到文件夹」把模块放进去。")
+                Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后点进文件夹，用右上角 + 导入的插件会直接放进这里。")
             }
             .alert("重命名插件", isPresented: Binding(get: { renameItem != nil },
                                                    set: { if !$0 { renameItem = nil; renameText = "" } })) {
@@ -349,6 +364,28 @@ struct SLModulesView: View {
                 Button("取消", role: .cancel) { renameItem = nil; renameText = "" }
             } message: {
                 Text("只改显示名，扩展名（.dylib / .framework）会自动保留；已勾选这个模块的 App 会自动跟着更新。")
+            }
+            .alert("重命名文件夹", isPresented: Binding(get: { renameFolderTarget != nil },
+                                                     set: { if !$0 { renameFolderTarget = nil; renameFolderText = "" } })) {
+                TextField("文件夹名称", text: $renameFolderText)
+                Button("重命名") {
+                    if let old = renameFolderTarget { renameFolder(old, to: renameFolderText) }
+                    renameFolderTarget = nil
+                    renameFolderText = ""
+                }
+                Button("取消", role: .cancel) { renameFolderTarget = nil; renameFolderText = "" }
+            } message: {
+                Text("改名后，已勾选这个文件夹里插件的 App 会自动跟着更新。")
+            }
+            .alert("删除文件夹", isPresented: Binding(get: { pendingDeleteFolder != nil },
+                                                   set: { if !$0 { pendingDeleteFolder = nil } })) {
+                Button("删除", role: .destructive) {
+                    if let name = pendingDeleteFolder { deleteFolder(name) }
+                    pendingDeleteFolder = nil
+                }
+                Button("取消", role: .cancel) { pendingDeleteFolder = nil }
+            } message: {
+                Text("文件夹里的所有插件会一起删除，已勾选它们的 App 会自动取消勾选。此操作不可撤销。")
             }
             .sheet(isPresented: Binding(get: { sheetFolder != nil },
                                         set: { if !$0 { sheetFolder = nil } })) {
@@ -402,6 +439,42 @@ struct SLModulesView: View {
                 reload()
             }
         )
+    }
+
+    /// 全局作用域：文件夹整体启用/禁用（批量加/去 .disabled 后缀）
+    private func folderGlobalToggleBinding(_ folder: String) -> Binding<Bool> {
+        Binding(
+            get: { AppTweakStore.isFolderGloballyEnabled(folder) },
+            set: { newValue in
+                let ok = AppTweakStore.setFolderGlobally(folder, enabled: newValue)
+                if !ok { error = "操作失败：文件夹「\(folder)」里没有插件" }
+                reload()
+            }
+        )
+    }
+
+    /// 重命名文件夹，并迁移各 App 对它里面模块的勾选
+    private func renameFolder(_ old: String, to raw: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if AppTweakStore.renameFolder(from: old, to: name) {
+            error = nil
+            withAnimation { toast = "文件夹已重命名为「\(name)」" }
+        } else {
+            error = "重命名失败：同名文件夹已存在，或名称含有非法字符"
+        }
+        reload()
+    }
+
+    /// 删除文件夹（连里面的插件一起），悬空链接由 AppTweakStore 清理
+    private func deleteFolder(_ name: String) {
+        if AppTweakStore.removeFolder(name) {
+            error = nil
+            withAnimation { toast = "已删除文件夹「\(name)」及其中的插件" }
+        } else {
+            error = "删除文件夹失败：\(name)"
+        }
+        reload()
     }
 
     // MARK: - 动作

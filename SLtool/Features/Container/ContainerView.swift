@@ -172,11 +172,20 @@ struct ContainerView: View {
                         }
                         Section {
                             ForEach(ContainerSortOrder.allCases) { order in
-                                Toggle(isOn: Binding(get: { manager.sortOrder == order },
-                                                     set: { if $0 { manager.sortOrder = order } })) {
-                                    Label(order.title, systemImage: order.icon)
+                                // 用 Button 自己画勾选：系统 Toggle 在 Menu 里画出来的勾是黑色的，
+                                // 和整体强调色不搭；这里文字在前、勾在后面，选中项用强调色。
+                                Button {
+                                    manager.sortOrder = order
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Label(order.title, systemImage: order.icon)
+                                        if manager.sortOrder == order {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundStyle(SLTheme.accent)
+                                        }
+                                    }
                                 }
-                                .tint(SLTheme.accent)
                             }
                         }
                     } label: {
@@ -400,7 +409,7 @@ struct ContainerView: View {
                 }
             } label: {
                 Label(AppTweakStore.isNoTweaks(for: app) ? "恢复插件启动" : "无插件启动",
-                      systemImage: AppTweakStore.isNoTweaks(for: app) ? "building.columns" : "building.columns.slash")
+                      systemImage: AppTweakStore.isNoTweaks(for: app) ? "bolt.fill" : "bolt.slash")
             }
 
             Button {
@@ -652,11 +661,27 @@ struct ContainerView: View {
                             .frame(maxWidth: 190)
                     }
 
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(SLTheme.accent)
-                        .frame(width: 168)
-                        .clipShape(Capsule())
+                    VStack(spacing: 5) {
+                        if let value = manager.importProgress {
+                            ProgressView(value: value)
+                                .progressViewStyle(.linear)
+                                .tint(SLTheme.accent)
+                                .frame(width: 168)
+                                .clipShape(Capsule())
+                            Text("解压 \(Int((value * 100).rounded()))%")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                                .tint(SLTheme.accent)
+                                .frame(width: 168)
+                                .clipShape(Capsule())
+                            Text("正在读取 IPA 条目…")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
                 .padding(.vertical, 22)
                 .padding(.horizontal, 26)
@@ -819,8 +844,9 @@ struct ContainerView: View {
 
     private func presentDelete(_ app: ContainerApp) {
         // swipe 按钮点下时列表还在收尾，立即切换 presentation 会被系统合并进同一帧，
-        // 弹窗虽然出现但 hitTest 仍指向列表。延后一帧再呈现，和导入弹窗同款处理。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        // 弹窗虽然出现但 hitTest 仍指向列表。只延后一帧（~16ms）即可，
+        // 之前的 0.25s 是拍脑袋定的，点下去明显"卡一下"才弹，观感很慢。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
             confirmDelete = app
         }
     }
@@ -959,8 +985,52 @@ struct ContainerView: View {
             if launchBlocked {
                 showAlignPrompt = true
             }
+
+            // 大包首次启动黑屏的根因：dylibify（改 Mach-O）+ zsign 全包重签
+            // 都压在启动那一刻同步做，几百 MB 处理期间进程被拖住甚至被系统回收，
+            // 用户只看到黑屏；重启一次后包已处理完，再进就正常。
+            // 这里把重活前移到导入完成后的后台预热，首次启动直接走幂等快路径。
+            prewarm(record)
         } catch {
             presentError(error.localizedDescription)
+        }
+    }
+
+    /// 导入完成后在后台把 dylibify + 签名先做掉。
+    /// 失败不弹错、不阻断：启动路径本来就有完整的重签兜底，预热只是把体验提前。
+    /// 需要证书身份时才签名；没证书就只做 dylibify（不需要证书），签名留到启动。
+    private func prewarm(_ app: ContainerApp) {
+        guard let bundle = manager.appBundleURL(for: app) else { return }
+        let pristine = manager.pristineExecutable(for: app)
+        let account = model.account
+        let hostProfile = model.installed.first(where: { $0.isCurrentApp })?.profileData
+        Task.detached(priority: .utility) {
+            // 1. dylibify（幂等，已 patch 的包不会重复改 Mach-O）
+            guard (try? SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                        bundleID: app.bundleIdentifier)) != nil else {
+                LogStore.shared.warn("\(app.name) 预热：dylibify 失败，启动时重试")
+                return
+            }
+            LogStore.shared.info("\(app.name) 预热：dylibify 完成")
+            // 2. 签名：只有拿到身份才做，否则交给启动路径
+            guard let account else {
+                LogStore.shared.info("\(app.name) 预热：未登录，跳过签名")
+                return
+            }
+            do {
+                try await ContainerSigner.ensureSigned(bundleURL: bundle,
+                                                       bundleID: app.bundleIdentifier,
+                                                       account: account,
+                                                       fallbackProfile: hostProfile,
+                                                       pristineExecutable: pristine,
+                                                       reprepare: {
+                    _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                            bundleID: app.bundleIdentifier)
+                })
+                LogStore.shared.info("\(app.name) 预热：签名完成，首次启动可直接进入")
+            } catch {
+                LogStore.shared.warn("\(app.name) 预热签名失败，启动时重试：\(error.localizedDescription)")
+            }
         }
     }
 }

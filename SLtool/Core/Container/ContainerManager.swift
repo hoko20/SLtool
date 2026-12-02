@@ -71,6 +71,9 @@ final class ContainerManager: ObservableObject {
     @Published private(set) var importing = false
     /// 正在导入的文件名，界面上显示「正在导入 xxx」而不是干等
     @Published private(set) var importingName: String?
+    /// 导入进度（0...1）。nil = 还在枚举条目、无法确定总量，界面用不确定进度。
+    /// 大包逐条解压时给出真实百分比，避免"显示框在转但不知道还要多久"。
+    @Published private(set) var importProgress: Double? = nil
     /// 最近一次导入的预检提示（不阻断导入，但要在界面上说得出来）
     @Published var lastPreflightWarnings: [String] = []
     /// 列表排序方式（与 LiveContainer 的排序菜单一致），选择会持久化
@@ -122,11 +125,13 @@ final class ContainerManager: ObservableObject {
                    target: ContainerApp? = nil,
                    bundleIdentifier: String? = nil) async throws -> ContainerApp {
         importingName = url.deletingPathExtension().lastPathComponent
+        importProgress = nil
         withAnimation(.easeOut(duration: 0.2)) { importing = true }
         defer {
             withAnimation(.easeOut(duration: 0.22)) {
                 importing = false
                 importingName = nil
+                importProgress = nil
             }
         }
 
@@ -148,12 +153,17 @@ final class ContainerManager: ObservableObject {
         }.value
         lastPreflightWarnings = warnings.warnings
 
-        // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住
+        // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住。
+        // 进度回调用 MainActor 隔离的闭包接住，逐条解压时刷新进度条。
+        let progress: @MainActor (Double) -> Void = { [weak self] value in
+            self?.importProgress = value
+        }
         let record = try await Task.detached(priority: .userInitiated) {
             try ContainerManager.extract(from: url,
                                          root: root,
                                          policy: policy,
-                                         targetFolder: replaceTarget?.folder)
+                                         targetFolder: replaceTarget?.folder,
+                                         progress: progress)
         }.value
 
         // 覆盖安装不该把「上次打开 / 打开次数 / 自定义排序位置」清零 ——
@@ -334,7 +344,8 @@ final class ContainerManager: ObservableObject {
     private nonisolated static func extract(from url: URL,
                                             root: URL,
                                             policy: ContainerImportPolicy,
-                                            targetFolder: String? = nil) throws -> ContainerApp {
+                                            targetFolder: String? = nil,
+                                            progress: (@MainActor (Double) -> Void)? = nil) throws -> ContainerApp {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
@@ -345,7 +356,25 @@ final class ContainerManager: ObservableObject {
         defer { try? FileManager.default.removeItem(at: staging) }
 
         let started = Date()
-        try FileManager.default.unzipItem(at: url, to: staging)
+        // 逐条解压而不是 unzipItem：后者是黑盒，进度条只能转圈。
+        // 按条目数推进度即可 —— 大包的痛点不是"算不准百分比"，而是让用户
+        // 看见它在动、知道没卡死。每 8 条汇报一次，避免回主线程太频繁。
+        guard let archive = Archive(url: url, accessMode: .read) else {
+            throw SLToolError.message("无法读取这个 IPA，文件可能已损坏")
+        }
+        let entries = Array(archive)
+        let total = max(entries.count, 1)
+        for (index, entry) in entries.enumerated() {
+            // 纯目录条目跳过：文件条目解压时会自动建好各级父目录，
+            // 避免 entry.path 尾部斜杠拼出畸形 URL。
+            if !entry.path.hasSuffix("/") {
+                _ = try archive.extract(entry, to: staging.appendingPathComponent(entry.path))
+            }
+            if index % 8 == 0 || index == total - 1 {
+                let value = Double(index + 1) / Double(total)
+                Task { @MainActor in progress?(value) }
+            }
+        }
         let unzipMS = Int(Date().timeIntervalSince(started) * 1000)
 
         let payload = staging.appendingPathComponent("Payload")
