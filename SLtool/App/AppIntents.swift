@@ -47,7 +47,7 @@ private enum IntentBridge {
 /// Siri / 快捷指令：一键续签全部应用（含 SLtool 自身）。
 struct RefreshAllAppsIntent: AppIntent {
     static var title: LocalizedStringResource = "续签全部应用"
-    static var description = IntentDescription("刷新所有已安装应用的签名，包含 SLtool 自身。")
+    static var description = IntentDescription("刷新所有已安装应用的签名，包含 SLtool 自身。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
     static var openAppWhenRun: Bool = true
 
     @Parameter(title: "包含 SLtool 自身", default: true)
@@ -65,7 +65,7 @@ struct RefreshAllAppsIntent: AppIntent {
 /// 快捷指令：续签 SLtool 自身（不联网下载，用当前包重签）。
 struct RefreshSelfIntent: AppIntent {
     static var title: LocalizedStringResource = "续签 SLtool 自身"
-    static var description = IntentDescription("重新签名 SLtool 本体，延长 7 天有效期。")
+    static var description = IntentDescription("重新签名 SLtool 本体，延长 7 天有效期。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
     /// 覆盖安装自身需要前台进程活着，否则装到一半就被系统挂起
     static var openAppWhenRun: Bool = true
 
@@ -87,7 +87,7 @@ struct RefreshSelfIntent: AppIntent {
 /// 建议在「快捷指令 → 自动化 → 每天定时」里挂这个，7 天有效期就再也不会断。
 struct MaintainSigningIntent: AppIntent {
     static var title: LocalizedStringResource = "保持签名有效（自动判断）"
-    static var description = IntentDescription("检查签名身份与有效期：不一致就自动对齐，快到期就自动续签自身，没到期不做任何事。适合放进快捷指令的每日自动化。")
+    static var description = IntentDescription("检查签名身份与有效期：不一致就自动对齐，快到期就自动续签自身，没到期不做任何事。适合放进快捷指令的每日自动化。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
     /// 对齐/续签都会覆盖安装 SLtool 本体，必须在前台执行
     static var openAppWhenRun: Bool = true
 

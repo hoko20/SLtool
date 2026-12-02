@@ -160,7 +160,11 @@ final class DeviceService: ObservableObject {
     private func waitUntilReady() async throws {
         var lastError = "未知错误"
         for attempt in 0..<6 {
-            let result = await Minimuxer.shared.core.isReady(withNetworkCheck: true, withDDIMountCheck: false)
+            // 关掉 minimuxer 内部的 withNetworkCheck：它只认 isWifiSatisfied（主路径是 WiFi），
+            // 蜂窝数据下即使 LocalDevVPN 的 utun 隧道已建立也会被误判成 noConnection。
+            // 真正的设备可达性由 isReady 后面的 endpoint.ip() + testDeviceConnection(ifaddr:)
+            // 做 TCP 端口探测，那个才是准确判断；这一步多余的 WiFi 检查会挡住数据网续签。
+            let result = await Minimuxer.shared.core.isReady(withNetworkCheck: false, withDDIMountCheck: false)
             switch result {
             case .success(true):
                 return
