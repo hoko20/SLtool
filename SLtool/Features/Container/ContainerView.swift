@@ -828,7 +828,11 @@ struct ContainerView: View {
         launcher.launchGuest(atBundlePath: bundle.path,
                              containerPath: data.path) { pid, error in
             if let error {
-                presentError("多任务启动失败：\(error.localizedDescription)")
+                let detail = error.localizedDescription
+                presentError("多任务启动失败：\(detail)")
+                // 记进应用内日志：launchd 的拒绝原因只在 cancellationBlock 里，
+                // 之前只 NSLog 到系统日志，用户和排查都看不到。
+                LogStore.shared.containerError("多任务启动失败（\(app.name)）：\(detail)")
                 multiTaskLaunchers.removeAll { $0 === launcher }
             } else {
                 do {

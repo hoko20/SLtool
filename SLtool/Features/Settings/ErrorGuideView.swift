@@ -116,9 +116,9 @@ struct ErrorGuideView: View {
         static let all: [Entry] = [
             Entry(title: "多窗口 137：Service does not support the specified action",
                   category: "多窗口",
-                  keywords: ["OSLaunchdErrorDomain Code=137", "Service does not support the specified action", "RBSLaunchRequest Code=5"],
-                  cause: "用私有 PKHost readyPlugIns 拉起 appex。这条路径只请求 extension action，而我们的 appex 声明了 XPCService ServiceType=Application，launchd 认为动作类型不匹配。",
-                  steps: "更新到 0.6.98 及以上。已改为公开的 NSExtension extensionWithIdentifier + beginExtensionRequestWithInputItems，与上游 LiveContainer / TreeNB 一致。",
+                  keywords: ["OSLaunchdErrorDomain Code=137", "Service does not support the specified action", "RBSLaunchRequest Code=5", "未拿到 request identifier"],
+                  cause: "PKHost 拉起 appex 时漏了 createInstanceWithUUID：直接把 discover 返回的 plugin 传给 readyPlugIns，launchd 认为动作不匹配。上游 hook 是 discover → createInstanceWithUUID → readyPlugIns，中间一步不能少。",
+                  steps: "更新到最新版。已补齐 PKHost 完整链路（含 createInstanceWithUUID），失败时自动回退 NSExtension。若仍失败，到「设置 → 运行日志 → 容器」看 launchd 的原始拒绝原因。",
                   note: "这个错误与 Info.plist 缺键、__TEXT,__info_plist 段无关；宿主 SLtool 自己也没有那个段，但运行正常。",
                   icon: "rectangle.on.rectangle", color: SLTheme.danger),
             Entry(title: "9401：Bundle ID 不可申请",
