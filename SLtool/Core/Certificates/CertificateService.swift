@@ -235,6 +235,35 @@ final class CertificateService {
         CertificateVault.clear()
     }
 
+    // MARK: - 门户证书列表 / 手动撤销
+
+    /// 读取当前团队在 Apple 门户里的全部开发证书（供设置页展示，不改动任何状态）。
+    func listCertificates(team: Team, session: Session) async throws -> [X509Certificate] {
+        try await portal.fetchCertificates(for: team, session: session)
+    }
+
+    /// 手动撤销门户里的一张证书。
+    /// 撤销的如果正好是本机当前在用的那张，连本地缓存和 Keychain 备份一起清掉——
+    /// 留着一张门户已不存在的证书，下次 ensure() 会误判"被吊销"再重建一次，
+    /// 且如果用户是想腾名额，本地还占着旧 p12 没有意义。
+    /// 撤销别人的证书（Xcode 等）绝不碰本地缓存。
+    @discardableResult
+    func revoke(certificate: X509Certificate, team: Team, session: Session) async throws -> Bool {
+        let result = try await portal.revokeCertificate(certificate, for: team, session: session)
+        if let current = stored(),
+           Self.normalizedSerial(current.serial) == Self.normalizedSerial(certificate.serialNumberHex) {
+            clearCache()
+            LogStore.shared.info("已撤销本机当前证书 \(current.serial)，本地缓存同步清除")
+        }
+        return result
+    }
+
+    /// 这张门户证书是否就是本机当前在用的一张。
+    func isCurrent(_ certificate: X509Certificate) -> Bool {
+        guard let current = stored() else { return false }
+        return Self.normalizedSerial(current.serial) == Self.normalizedSerial(certificate.serialNumberHex)
+    }
+
     /// Apple 的「证书名额已满」在两种语言/两种接口下文本不同，
     /// 也可能是 `DeveloperPortalError.tooManyCertificates`。
     private static func isTooManyCertificates(_ error: Error) -> Bool {

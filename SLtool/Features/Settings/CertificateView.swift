@@ -187,6 +187,26 @@ struct CertificateView: View {
                     .controlSize(.small)
                 }
 
+                // 名额满（Maximum number of certificates reached）时不用再跳去
+                // developer.apple.com：门户列表 + 手动撤销都在 App 内完成。
+                NavigationLink {
+                    PortalCertificatesView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "list.badge.rectangle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(SLTheme.accent)
+                        Text("查看 / 撤销门户证书")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.secondary.opacity(0.4))
+                    }
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+
                 Text("证书包含 certificate.p12、password.txt、宿主描述文件和说明文件，"
                      + "交给安装器签 SLtool 时，装完宿主与容器应用天然同身份。重新创建会吊销旧证书，免费账号同时只能持有一张。")
                     .font(.system(size: 11))
