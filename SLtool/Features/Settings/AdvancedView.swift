@@ -127,7 +127,7 @@ struct AdvancedView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("启用 EMProxy（高级）")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("SideStore 默认关闭。没装 LocalDevVPN 时才需要，开着更容易连不上")
+                        Text("默认关闭。没装 LocalDevVPN 时才需要，开着更容易连不上")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }

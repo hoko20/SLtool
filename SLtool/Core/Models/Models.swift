@@ -166,6 +166,10 @@ struct Settings: Codable {
     var selfBundleIDTeam: String = ""
     /// 安装时移除应用扩展（每个扩展会占用一个 App ID）
     var stripExtensions: Bool = true
+    /// 多窗口：用 LiveProcess.appex 为同一个应用另起一个独立进程。
+    /// 默认关闭 —— 每个窗口是一份完整的 guest 运行时（dyld + 框架 + 应用堆），
+    /// 常驻内存且切后台只是挂起、不会退出，不用时白占内存。
+    var multiTaskEnabled: Bool = false
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
@@ -224,6 +228,7 @@ struct Settings: Codable {
         // 老用户升级后这里为空，会自动使用当前团队 ID（推荐行为）。
         selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
+        multiTaskEnabled = try c.decodeIfPresent(Bool.self, forKey: .multiTaskEnabled) ?? false
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
         deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000

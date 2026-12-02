@@ -221,7 +221,7 @@ struct SettingsView: View {
     /// 插件（dylib 注入）本质是"往容器里塞东西"，和登录、安装、设备不是一类，
     /// 放在"其他"里用户根本找不到。
     private var containerSection: some View {
-        Section("容器") {
+        Section {
             NavigationLink {
                 SLModulesView()
             } label: {
@@ -229,7 +229,30 @@ struct SettingsView: View {
                       title: "插件",
                       subtitle: "导入 dylib / framework，注入所有容器应用")
             }
+
+            Toggle(isOn: binding(\.multiTaskEnabled)) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("多窗口")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("为同一个应用另起一个独立进程并行运行。每个窗口都会常驻一份完整运行时（内存 200MB 起），切后台只是挂起、不会退出，不用时建议关闭。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
+            .tint(SLTheme.accent)
+        } header: {
+            Text("容器")
+        } footer: {
+            Text("多窗口需要安装包里带 LiveProcess 组件；从旧版本升级上来的包可能已被剥离，重装一次即可恢复。")
         }
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<Settings, T>) -> Binding<T> {
+        Binding(get: { model.settings[keyPath: keyPath] },
+                set: { model.settings[keyPath: keyPath] = $0
+                       model.saveSettings() })
     }
 
     private var toolsSection: some View {

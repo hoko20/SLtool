@@ -51,7 +51,6 @@ struct CertificateView: View {
                 autoRenewCard
                 selfResignCard
                 importedCard
-                explainCard
                 errorCard
             }
             .padding(18)
@@ -321,10 +320,9 @@ struct CertificateView: View {
                 }
 
                 Text("""
-                SideStore 之所以永远不需要你导入证书，是因为它用自己那张证书签自己，\
-                并且在描述文件到期之前自己把自己续一遍。打开这一项后 SLtool 走同一条路：\
-                身份不一致就先对齐一次，之后到期前自动重签并覆盖安装，\
-                宿主与容器应用始终是同一张证书。
+                打开后 SLtool 会用自己这张证书签自己，并在描述文件到期之前自动续一遍。\
+                身份不一致时先对齐一次，之后每次到期前自动重签并覆盖安装，\
+                宿主与容器应用始终是同一张证书，不用你手动导入或续期。
                 """)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
@@ -497,33 +495,6 @@ struct CertificateView: View {
                 }
 
             }
-        }
-    }
-
-    private var explainCard: some View {
-        SLCard {
-            VStack(alignment: .leading, spacing: 10) {
-                SLSectionTitle(text: "为什么这么麻烦")
-
-                bullet("1", "代码签名是写在二进制里的：Mach-O → LC_CODE_SIGNATURE → CMS 里装着签名者证书链。宿主是什么身份，在安装那一刻就定了。")
-                bullet("2", "App 改不了自己：bundle 只读、代码页正在执行，改签名块内核立刻杀进程。所以「刷新证书」换不掉本体签名，只有「重签 + 覆盖安装」才行。")
-                bullet("3", "内核只比一张：镜像 CMS 的叶子证书 == 宿主被信任的那张。团队 ID 相同、key 不同的证书一样会被拒。")
-                bullet("4", "证书和私钥只保存在本机，不会上传到任何地方。")
-            }
-        }
-    }
-
-    private func bullet(_ index: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(index)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(SLTheme.accent)
-                .frame(width: 16, height: 16)
-                .background(SLTheme.accent.opacity(0.14), in: Circle())
-            Text(text)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

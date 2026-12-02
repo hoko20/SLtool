@@ -70,6 +70,9 @@ final class AppModel: ObservableObject {
     /// 不用太大：令牌本身就几小时，提前 45 分钟足够覆盖一次会话，
     /// 又不会让每次操作都触发一次重登。
     private static let renewLeadTime: TimeInterval = 45 * 60
+    /// operationAccount 结果的复用窗口：批量刷新时不必每个应用都换一次 anisette
+    private static let operationSessionTTL: TimeInterval = 30
+    private var cachedOperationAccount: (state: AccountState, at: Date)?
 
     /// 原始 Bundle ID 被占用，询问用户是否改用团队 ID 标识重新安装
     struct BundleIDConflict: Identifiable {
@@ -740,6 +743,8 @@ final class AppModel: ObservableObject {
 
     func switchTeam(_ team: Team) {
         guard var current = account else { return }
+        // 团队变了，上一份缓存会话的配额/权限上下文不再适用
+        cachedOperationAccount = nil
         current.team = team
         account = current
         persist()
@@ -748,6 +753,7 @@ final class AppModel: ObservableObject {
 
     func signOut() {
         account = nil
+        cachedOperationAccount = nil
         certificateReady = false
         certificateExpiry = nil
         store.remove("account")
@@ -1153,15 +1159,30 @@ final class AppModel: ObservableObject {
     /// 否则拿着几小时前的机器数据去调开发者接口，照样会被判过期。
     private func operationAccount() async throws -> AccountState {
         guard let current = account else { throw SLToolError.notSignedIn }
+
+        // 30 秒内复用同一份会话。
+        // 批量刷新会为**每个**应用调一次这里，而每次都要 freshen（换 anisette，
+        // 一次真实网络请求）。刷 5 个应用 = 5 次白跑，还更容易吃到 1100。
+        // 命中 1100 的路径走的是 renewedAccount(force: true)，不经过缓存，不受影响。
+        if let cached = cachedOperationAccount,
+           Date().timeIntervalSince(cached.at) < Self.operationSessionTTL {
+            return cached.state
+        }
+
         let expiry = current.session.expirationDate
         let fresh = !current.session.isExpired
             && (expiry.map { $0.timeIntervalSinceNow > Self.renewLeadTime } ?? false)
-        guard fresh else { return try await renewedAccount() }
+        guard fresh else {
+            let renewed = try await renewedAccount()
+            cachedOperationAccount = (renewed, Date())
+            return renewed
+        }
 
         var updated = current
         if let renewed = try? await AuthService.shared.freshen(current.session, settings: settings) {
             updated.session = renewed
         }
+        cachedOperationAccount = (updated, Date())
         return updated
     }
 
@@ -1209,6 +1230,8 @@ final class AppModel: ObservableObject {
         updated.account = account
         updated.session = session
         self.account = updated
+        // 新会话立刻进缓存，紧接着的操作用它，不必再换一次 anisette
+        cachedOperationAccount = (updated, Date())
         persist()
         syncArchive()
         sessionCheck = .valid

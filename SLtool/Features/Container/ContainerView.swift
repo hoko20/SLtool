@@ -265,7 +265,7 @@ struct ContainerView: View {
                 Button("稍后处理", role: .cancel) {}
             } message: {
                 Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
-                     + "「重签自身」会把 SLtool 用容器这张证书覆盖安装一次，装完两边天然一致，这是 SideStore 用的办法。")
+                     + "「重签自身」会用容器这张证书把 SLtool 覆盖安装一次，装完两边天然一致，之后不用再手动对齐。")
             }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
@@ -363,13 +363,14 @@ struct ContainerView: View {
             Task { await launch(app) }
         }
         .contextMenu {
-            // 入口始终显示：contextMenu 的 ViewBuilder 在部分系统版本里对
-            // 条件分支处理不可靠，会把整项吞掉。点击后再按具体原因报错，
-            // 用户至少能看到失败原因，而不是"什么都没有"。
-            Button {
-                openInNewWindow(app)
-            } label: {
-                Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
+            // 多窗口默认关闭（每开一个窗口就是一份常驻 guest 运行时）。
+            // 入口受设置页「容器 - 多窗口」开关控制。
+            if model.settings.multiTaskEnabled {
+                Button {
+                    openInNewWindow(app)
+                } label: {
+                    Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
+                }
             }
 
             Button {
@@ -758,6 +759,10 @@ struct ContainerView: View {
     /// 单进程模型下同一个 guest 只能跑一份，这里是另起 LiveProcess 进程，
     /// 二者数据互通（同一个 Data 容器），互不影响 UI。
     private func openInNewWindow(_ app: ContainerApp) {
+        guard model.settings.multiTaskEnabled else {
+            presentError("多窗口没有开启。到「设置 - 容器 - 多窗口」打开后再试。")
+            return
+        }
         guard LiveProcessLauncher.isAvailable() else {
             presentError("当前安装包里没有多任务组件（PlugIns/LiveProcess.appex）。需要 0.6.89 及以后的版本，并且是用这个包重新安装过的。")
             return
