@@ -7,6 +7,10 @@ struct ContainerView: View {
 
     @State private var showPicker = false
     @State private var error: String?
+    /// 错误正文单独存一份，永不清空。
+    /// 详情页要靠它显示系统原文、复制、写诊断文件；如果直接读 `error`，
+    /// 而 `onDetail` 为了收起弹窗把 `error` 置 nil，详情页拿到的永远是空字符串。
+    @State private var errorBody = ""
     @State private var confirmDelete: ContainerApp?
     @State private var launching: String?
     @State private var preparingCertificate = false
@@ -422,6 +426,8 @@ struct ContainerView: View {
     /// 统一错误入口：弹窗展示 + 落一条「容器报错」日志。
     /// 之前错误只在列表底部露一下，关掉/滑走就找不回来了。
     private func presentError(_ message: String) {
+        // 正文与"是否显示弹窗"分开存：弹窗关掉不能把正文一起丢掉。
+        errorBody = message
         withAnimation(.easeOut(duration: 0.2)) { error = message }
         LogStore.shared.containerError(message)
     }
@@ -668,7 +674,7 @@ struct ContainerView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Text(error ?? "")
+                    Text(errorBody)
                         .font(.system(size: 11.5, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -724,7 +730,7 @@ struct ContainerView: View {
                             }
                         }
                         Button {
-                            UIPasteboard.general.string = error
+                            UIPasteboard.general.string = errorBody
                             toast = "错误已复制"
                             showErrorDetail = false
                         } label: {
@@ -738,7 +744,7 @@ struct ContainerView: View {
                     // 诊断要读 AppModel.shared.account（MainActor 隔离），显式切一次，
                     // 免得 .task 的闭包在别的执行器上被判成跨 actor 访问。
                     diagnosticURL = await MainActor.run {
-                        LaunchDiagnostics.write(error: error ?? "", app: lastFailureApp)
+                        LaunchDiagnostics.write(error: errorBody, app: lastFailureApp)
                     }
                 }
             }

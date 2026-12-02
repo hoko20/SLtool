@@ -490,10 +490,12 @@ struct SLModulesView: View {
                          into result: inout [ModuleItem]) {
         let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
         for name in names {
-            // 内部目录不显示；.disabled 的模块在所有作用域都被禁用，
-            // 从列表里剔除，避免 App 模式勾选后因符号链接名不带 .disabled 被 TweakLoader 重新加载
             if name == Self.internalFolder { continue }
-            if name.hasSuffix(ModuleItem.disabledSuffix) { continue }
+            // 禁用（.disabled）的模块只在 App 作用域隐藏：那个模式下列表是"可勾选清单"，
+            // 显示一个已全局关闭的模块会让符号链接绕过禁用状态。
+            // 全局作用域必须保留它并置灰，否则关掉之后模块从列表消失，
+            // 用户再也点不回来，只能去「文件」App 手工改文件名。
+            if name.hasSuffix(ModuleItem.disabledSuffix) && isAppScope { continue }
             let url = dir.appendingPathComponent(name)
             var isDirectory: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }

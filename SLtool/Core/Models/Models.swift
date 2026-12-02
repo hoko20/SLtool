@@ -54,6 +54,14 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     /// 有值时续签优先用它，清空即恢复"按包名自动申请"。
     var manualProfile: Data? = nil
 
+    /// 显式声明，供下面的容错解码使用（不影响 encode 的自动合成）
+    enum CodingKeys: String, CodingKey {
+        case bundleIdentifier, name, version, buildVersion, icon
+        case installedAt, expiresAt, ipaFile, profileUUID, appIDIdentifier
+        case profileData, extensionProfiles, isSelf, isDeactivated
+        case deactivatedBackup, manualProfile
+    }
+
     var id: String { bundleIdentifier }
 
     var deactivated: Bool { isDeactivated == true }
@@ -73,6 +81,35 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     var isExpiringSoon: Bool { daysLeft <= 2 }
 
     var isCurrentApp: Bool { isSelf == true }
+}
+
+extension InstalledApp {
+    /// 容错解码：任一字段缺失都用默认值兜底。
+    ///
+    /// 用默认合成解码时，只要有一条老记录缺了后来新增的字段，
+    /// 整个 `[InstalledApp]` 数组就解码失败 → 被当作"首次启动" → 立刻写回
+    /// 只含自身的一条记录，用户全部安装记录一次性丢失且无备份。
+    /// 字段历史上一直在追加（profileData / extensionProfiles / isSelf …），
+    /// 所以这里必须逐字段 `decodeIfPresent`。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleIdentifier = try c.decodeIfPresent(String.self, forKey: .bundleIdentifier) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? bundleIdentifier
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? "-"
+        buildVersion = try c.decodeIfPresent(String.self, forKey: .buildVersion) ?? "-"
+        icon = try c.decodeIfPresent(Data.self, forKey: .icon)
+        installedAt = try c.decodeIfPresent(Date.self, forKey: .installedAt) ?? Date()
+        expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt) ?? Date()
+        ipaFile = try c.decodeIfPresent(String.self, forKey: .ipaFile) ?? ""
+        profileUUID = try c.decodeIfPresent(String.self, forKey: .profileUUID) ?? ""
+        appIDIdentifier = try c.decodeIfPresent(String.self, forKey: .appIDIdentifier) ?? ""
+        profileData = try c.decodeIfPresent(Data.self, forKey: .profileData)
+        extensionProfiles = try c.decodeIfPresent([String: Data].self, forKey: .extensionProfiles)
+        isSelf = try c.decodeIfPresent(Bool.self, forKey: .isSelf)
+        isDeactivated = try c.decodeIfPresent(Bool.self, forKey: .isDeactivated)
+        deactivatedBackup = try c.decodeIfPresent(String.self, forKey: .deactivatedBackup)
+        manualProfile = try c.decodeIfPresent(Data.self, forKey: .manualProfile)
+    }
 }
 
 /// 安装/刷新任务（用于列表内联显示进度）

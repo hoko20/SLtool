@@ -415,7 +415,15 @@ enum ContainerSigner {
     private static func writeAppInfo(_ plist: [String: Any], bundleURL: URL) {
         let url = bundleURL.appendingPathComponent("LCAppInfo.plist")
         guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else { return }
-        try? data.write(to: url)
+        // 必须原子写：这份 plist 里存着 LCDataUUID 和 LCTweakFolder。
+        // 非原子写在被系统杀掉/磁盘满时会留下截断文件，读取返回 [:]，
+        // 于是下次覆盖导入会静默换一个新数据容器（用户看到"数据没了"），
+        // 插件配置也一起丢失。写失败至少要留一条日志，不能静默。
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            LogStore.shared.warn("LCAppInfo.plist 写入失败（\(bundleURL.lastPathComponent)）：\(error.localizedDescription)")
+        }
     }
 
     private static func appInfoValue(bundleURL: URL, key: String) -> String? {

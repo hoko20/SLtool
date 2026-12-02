@@ -51,8 +51,17 @@ final class CertificateService {
         var needsNewCertificate = forceNew
 
         if !needsNewCertificate, let cached = cached(for: team.identifier) {
-            // 本地缓存可能已被吊销，回门户核对；序列号格式各家不一致，做归一化比较
-            let portalCertificates = (try? await portal.fetchCertificates(for: team, session: session)) ?? []
+            // 本地缓存可能已被吊销，回门户核对；序列号格式各家不一致，做归一化比较。
+            //
+            // 这里**绝不能**写成 `try? ... ?? []`：请求失败会退化成空数组，
+            // 与"证书确实被吊销"无法区分，接着就进入重建分支，
+            // 而重建分支会吊销团队里的证书。网络抖一下 = 证书全废，且不可逆。
+            let portalCertificates: [X509Certificate]
+            do {
+                portalCertificates = try await portal.fetchCertificates(for: team, session: session)
+            } catch {
+                throw SLToolError.message("无法确认证书状态（网络或门户异常）：\(error.localizedDescription)。已保留本地证书，未做任何吊销，稍后重试。")
+            }
 
             if let match = Self.match(cached: cached, in: portalCertificates) {
                 LogStore.shared.info("复用本地证书 \(cached.serial)（门户序列号 \(match.serialNumberHex)）")
@@ -71,9 +80,19 @@ final class CertificateService {
         }
 
         LogStore.shared.info("读取云端证书列表…")
-        let existing = (try? await portal.fetchCertificates(for: team, session: session)) ?? []
-        for cert in existing where cert.identifier != nil {
-            LogStore.shared.info("吊销旧证书 \(cert.serialNumberHex)")
+        // 同上：拿不到列表就中止，不能在"未知"状态下继续吊销
+        let existing: [X509Certificate]
+        do {
+            existing = try await portal.fetchCertificates(for: team, session: session)
+        } catch {
+            throw SLToolError.message("读取云端证书列表失败：\(error.localizedDescription)。已中止，未吊销任何证书。")
+        }
+
+        // 只吊销 SLtool 自己创建的那张（machineName == "SLtool"）。
+        // 以前无条件吊销团队里所有证书，会把用户 Xcode 用的开发证书一起废掉，
+        // 付费账号尤其严重。
+        for cert in existing where cert.identifier != nil && cert.machineName == "SLtool" {
+            LogStore.shared.info("吊销 SLtool 旧证书 \(cert.serialNumberHex)")
             _ = try? await portal.revokeCertificate(cert, for: team, session: session)
         }
 

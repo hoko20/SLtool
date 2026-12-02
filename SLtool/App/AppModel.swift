@@ -756,10 +756,14 @@ final class AppModel: ObservableObject {
         CertificateService.shared.clearCache()
         AnisetteService.shared.clearCache()
         PairingService.shared.clear()
+        // Documents 里那份明文授权文件必须一起删：
+        // 否则重启时 load() 发现 account == nil，会从这个文件把登录态恢复回来，
+        // 表现就是"退出登录 → 重启 → 又登录了"。卖机/送修前尤其要命。
+        AccountArchiveStore.removeFromDocuments()
         device.reset()
         sessionCheck = .unknown
         pairing = nil
-        banner = "已退出登录，账号与配对凭据已清除（安装记录和容器数据保留）"
+        banner = "已退出登录，账号、授权文件与配对凭据已清除（安装记录和容器数据保留）"
         LogStore.shared.info("已退出登录并清除账号、证书、配对与 Anisette 凭据")
     }
 
@@ -883,8 +887,13 @@ final class AppModel: ObservableObject {
         }
 
         let targets = installed.filter { !$0.isCurrentApp && !$0.ipaFile.isEmpty }
-        let includeSelf = installed.contains { $0.isCurrentApp }
-        guard !targets.isEmpty || includeSelf else {
+        // 形参就叫 includeSelf，这里**不能**再用同名 let：那是重声明（编译错误），
+        // 退一步说即便放行，局部变量恒等于"本机确实有自身记录"，
+        // 快捷指令传进来的 includeSelf=false 会被彻底忽略，
+        // 结果就是"只刷新应用"仍然把 SLtool 自己重签并覆盖安装、进程被杀重启。
+        let hasSelfRecord = installed.contains { $0.isCurrentApp }
+        let shouldRefreshSelf = includeSelf && hasSelfRecord
+        guard !targets.isEmpty || shouldRefreshSelf else {
             banner = "没有需要刷新的应用"
             return
         }
@@ -914,7 +923,7 @@ final class AppModel: ObservableObject {
         bulkTotal = 0
         bulkDone = 0
 
-        if includeSelf {
+        if shouldRefreshSelf {
             do {
                 try await refreshSelf()
                 succeeded += 1

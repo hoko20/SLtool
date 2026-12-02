@@ -539,14 +539,23 @@ final class ContainerManager: ObservableObject {
     /// 清空容器（缓存管理页「容器应用副本」使用）
     func removeAll() {
         let root = self.root
+        let dataRoot = self.dataRoot
+        // 记录一删，UI 上就再没有入口能删 guest 数据目录了，必须趁现在收集好。
+        // 只删 Documents/Apps 会把聊天记录、图片缓存这些真正占空间的东西
+        // 变成永久孤儿目录，缓存页显示"已释放 X MB"但空间不见少。
+        let dataDirs = apps.compactMap { dataDirectory(for: $0) }
         apps.removeAll()
         save()
         // 同样：先清记录再后台删目录，避免主线程被几万个文件拖到被系统杀掉
         Task.detached(priority: .utility) {
             ContainerManager.deleteDirectory(root)
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for dir in dataDirs {
+                ContainerManager.deleteDirectory(dir)
+            }
+            try? FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
         }
-        LogStore.shared.info("容器副本已全部清理")
+        LogStore.shared.info("容器副本与 \(dataDirs.count) 个 guest 数据目录已清理")
     }
 
     func appBundleURL(for app: ContainerApp) -> URL? {

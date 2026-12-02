@@ -13,8 +13,24 @@ final class Store {
     func read<T: Decodable>(_ type: T.Type, from name: String) -> T? {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: url(for: name)) else { return nil }
-        return try? JSONDecoder.sl.decode(type, from: data)
+        let fileURL = url(for: name)
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        do {
+            return try JSONDecoder.sl.decode(type, from: data)
+        } catch {
+            // 解码失败 ≠ 没有数据。
+            // 以前这里直接 return nil，调用方按"首次启动"处理，紧接着 persist()
+            // 把空数组写回去，旧记录彻底蒸发（最坏情况是一夜丢掉全部安装记录）。
+            // 现在先把损坏文件改名留档，再返回 nil；用 NSLog 而不是 LogStore，
+            // 避免在锁内调用 ObservableObject。
+            let stamp = Int(Date().timeIntervalSince1970)
+            let backup = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("\(name).corrupt-\(stamp).json")
+            try? FileManager.default.moveItem(at: fileURL, to: backup)
+            NSLog("[SLtool] Store 解码失败（%@）：%@；已留档 %@",
+                  name, error.localizedDescription, backup.lastPathComponent)
+            return nil
+        }
     }
 
     func write<T: Encodable>(_ value: T, to name: String) {
