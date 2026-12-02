@@ -8,6 +8,7 @@
 #import <stdarg.h>
 #import <sys/stat.h>
 #import <sys/types.h>
+#import <unistd.h>
 
 #import "SLMultitaskSceneHost.h"
 
@@ -154,6 +155,38 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:
                              [guest.bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
     NSString *dataUUID = appInfo[@"LCDataUUID"] ?: containerPath.lastPathComponent;
+
+    // LiveProcessMain -> LiveContainerMain 会按 selected 去
+    // ~/Documents/Applications/<selected> 找包。普通启动由 prepareGuest 建这条链接，
+    // 但老版本导入的应用链接名还是 bundle id；用户直接点多窗口时必须补一条
+    // 以副本目录名为准的链接，否则会报 “App bundle not found”。
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *applications = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Applications"];
+    [fm createDirectoryAtPath:applications withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *linkPath = [applications stringByAppendingPathComponent:selectedKey];
+    struct stat linkStat;
+    if (lstat(linkPath.fileSystemRepresentation, &linkStat) == 0) {
+        [fm removeItemAtPath:linkPath error:nil];
+    }
+    [fm createSymbolicLinkAtPath:linkPath withDestinationPath:bundlePath error:nil];
+
+    // 数据容器里的钥匙串组信息也补一份（老版本导入的应用没有）。
+    [fm createDirectoryAtPath:containerPath withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *containerInfoPath = [containerPath stringByAppendingPathComponent:@"LCContainerInfo.plist"];
+    if (![fm fileExistsAtPath:containerInfoPath]) {
+        NSInteger sum = 0;
+        for (NSUInteger i = 0; i < dataUUID.length; i++) {
+            sum = (sum + (NSInteger)[dataUUID characterAtIndex:i]) % 127;
+        }
+        NSDictionary *containerInfo = @{
+            @"keychainGroupId": @(sum + 1),
+            @"name": guest.infoDictionary[@"CFBundleDisplayName"] ?: guest.bundleIdentifier ?: @"",
+            @"appIdentifier": guest.bundleIdentifier ?: @"",
+            @"isolateAppGroup": @NO,
+            @"spoofIdentifierForVendor": @NO,
+        };
+        [containerInfo writeToFile:containerInfoPath atomically:YES];
+    }
 
     NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
     NSArray<NSURL *> *urls = @[
