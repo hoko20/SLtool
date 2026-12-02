@@ -437,28 +437,17 @@ final class InstallPipeline: ObservableObject {
                     LogStore.shared.info("主应用改名 \(originalMainID) → \(finalMainID)")
                 }
 
+                // 扩展**不**申请独立 App ID。
+                //
+                // App Extension 属于宿主 App ID：它的 application-identifier 与宿主一致，
+                // 用的也是宿主的描述文件，Apple 侧不需要（也不该）为它单独注册标识。
+                // 之前这里对每个扩展 ensureAppID，等于白烧一个名额
+                // （免费账号 10 个 App ID 里直接少一个），还多申请一份多余 profile。
+                //
+                // 扩展的标识由后面的 alignEmbeddedExtensionIdentifiers 统一对齐成
+                // 「当前主 id + .扩展目录名」，保证前缀关系正确。
                 for ext in bundle.appExtensions {
-                    let derived = ext.bundleIdentifier.replacingOccurrences(of: originalMainID, with: finalMainID)
-                    advance(.appID, "准备 \(derived)…")
-
-                    let resolvedExt: (bundleID: String, appID: AppID)
-                    if isSelfSign {
-                        resolvedExt = (derived, try await ProvisioningService.shared.ensureAppID(
-                            bundleID: derived, name: ext.name,
-                            team: account.team, session: account.session))
-                    } else {
-                        resolvedExt = try await ProvisioningService.shared.ensureAppIDWithFallback(
-                            bundleID: derived,
-                            name: ext.name,
-                            team: account.team,
-                            session: account.session
-                        )
-                    }
-                    if resolvedExt.bundleID != ext.bundleIdentifier {
-                        try Self.rewriteBundleIdentifier(at: ext.fileURL, to: resolvedExt.bundleID)
-                        renamed = true
-                        LogStore.shared.info("扩展改名 \(ext.bundleIdentifier) → \(resolvedExt.bundleID)")
-                    }
+                    LogStore.shared.info("扩展 \(ext.bundleIdentifier) 复用宿主 App ID 与描述文件，不单独注册")
                 }
 
                 if renamed, let refreshed = AppBundle(fileURL: appURL) {
@@ -468,8 +457,9 @@ final class InstallPipeline: ObservableObject {
                     LogStore.shared.info("已改写包名，最终 Bundle ID：\(bundleID)")
                 }
 
-                // 4.2 再申请描述文件（此时用的是最终 Bundle ID）
-                for target in [bundle] + Array(bundle.appExtensions) {
+                // 4.2 申请描述文件（此时用的是最终 Bundle ID）。
+                // 只给主 app 申请：扩展复用宿主的这份，不再各要一份。
+                for target in [bundle] {
                     advance(.profile, "申请描述文件…")
 
                     // 手动指定的描述文件优先：用户在「Provisioning Profile」菜单里选过就直接用，
@@ -785,14 +775,9 @@ final class InstallPipeline: ObservableObject {
         }
 
         guard let main = valid(previous.profileData, expected: expectedBundleID) else { return nil }
-        var result = [main]
-
-        for ext in bundle.appExtensions {
-            guard let data = previous.extensionProfiles?[ext.bundleIdentifier],
-                  let profile = valid(data, expected: ext.bundleIdentifier) else { return nil }
-            result.append(profile)
-        }
-        return result
+        // 扩展复用宿主的这一份，不再逐份校验。
+        // 老记录里可能还留着 extensionProfiles，那是历史数据，忽略即可。
+        return [main]
     }
 
     private func extensionProfileMap(_ profiles: [ProvisioningProfile]) -> [String: Data]? {

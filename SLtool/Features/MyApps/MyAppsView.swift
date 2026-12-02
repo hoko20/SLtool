@@ -619,12 +619,9 @@ private extension MyAppsView {
                 // 有真实图标就显示图标，状态叠在右下角；
                 // 只有拿不到图标（新装、还没写记录）时才用灰底占位。
                 ZStack(alignment: .bottomTrailing) {
-                    if icon != nil {
-                        SLAppIcon(data: icon, size: 46)
-                    } else {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(Color.secondary.opacity(0.15))
-                    }
+                    // 拿不到图标也用 SLAppIcon：它会画渐变底，
+                    // 比一块纯灰色方块更像"图标没加载出来"而不是"坏了"
+                    SLAppIcon(data: icon, size: 46)
                     if task.running {
                         ProgressView()
                             .scaleEffect(0.55)

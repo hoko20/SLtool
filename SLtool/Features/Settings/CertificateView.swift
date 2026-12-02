@@ -137,7 +137,7 @@ struct CertificateView: View {
                 if let record = CertificateService.shared.stored() {
                     VStack(alignment: .leading, spacing: 6) {
                         infoRow("团队", record.teamID)
-                        infoRow("序列号", String(record.serial.prefix(16)))
+                        infoRow("序列号", record.serial)
                         infoRow("有效期至", Self.dateText(record.expiry))
                     }
                 } else {
@@ -458,7 +458,7 @@ struct CertificateView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         infoRow("名称", imported.subject)
                         infoRow("团队", imported.teamID)
-                        infoRow("序列号", String(imported.serial.prefix(16)))
+                        infoRow("序列号", imported.serial)
                         infoRow("有效期至", imported.expiryText)
                     }
                 } else {

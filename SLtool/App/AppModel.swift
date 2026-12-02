@@ -300,6 +300,30 @@ final class AppModel: ObservableObject {
     }
 
     /// 像 SideStore 一样，把自己也显示在「我的应用」里
+    /// 读取自身的 App 图标。
+    /// 原来这里写死 `icon: nil`，导致「SLtool（自身）」卡片和它的刷新任务卡
+    /// 永远是灰色占位 —— 别的应用都有图标，只有自己这一条没存。
+    private static func selfBundleIcon() -> Data? {
+        // 1) 资源目录里能直接找到的（部分配置会把 AppIcon 散落成 png）
+        if let named = UIImage(named: "AppIcon60x60")?.pngData() { return named }
+        if let named = UIImage(named: "AppIcon")?.pngData() { return named }
+        // 2) CFBundleIcons 里登记的文件名
+        if let info = Bundle.main.infoDictionary,
+           let icons = info["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String] {
+            for file in files.reversed() {
+                for suffix in ["@3x", "@2x", ""] {
+                    if let path = Bundle.main.path(forResource: file + suffix, ofType: "png"),
+                       let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                        return data
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     private func registerSelf() {
         let bundle = Bundle.main
         guard let bundleID = bundle.bundleIdentifier else { return }
@@ -314,7 +338,7 @@ final class AppModel: ObservableObject {
                                   name: name,
                                   version: version,
                                   buildVersion: build,
-                                  icon: nil,
+                                  icon: Self.selfBundleIcon(),
                                   installedAt: Self.selfInstallDate(),
                                   expiresAt: Self.selfExpiryDate(),
                                   ipaFile: "",

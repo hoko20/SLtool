@@ -20,6 +20,21 @@
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
+	<!-- 下面三项 Xcode 打包 appex 时会自动写进 Info.plist。
+	     我们是用 tool 产物手工组装成 .appex 的，不补这几项的话
+	     launchd 侧的校验会判成"不是合法 iOS 扩展"，
+	     表现为 RBSLaunchRequest Code=5 内层 OSLaunchdErrorDomain 137
+	     "Service does not support the specified action"。 -->
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>iPhoneOS</string>
+	</array>
+	<key>MinimumOSVersion</key>
+	<string>16.0</string>
+	<key>UIDeviceFamily</key>
+	<array>
+		<integer>1</integer>
+	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>MusicHapticsSupported</key>
