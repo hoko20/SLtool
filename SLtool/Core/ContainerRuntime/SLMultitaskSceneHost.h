@@ -20,6 +20,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 场景托管完成（成功 error=nil）或失败时回调。主线程。
 @property (nonatomic, copy, nullable) void (^onReady)(NSError * _Nullable error);
 
+/// 用户点了托管窗口上的「关闭」。宿主靠它回收进程与多任务快捷栏条目。
+@property (nonatomic, copy, nullable) void (^onTerminate)(void);
+
 /// 结束子进程并关闭窗口。
 - (void)shutdown;
 

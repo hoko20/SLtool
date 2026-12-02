@@ -116,19 +116,8 @@ struct SLModulesView: View {
                 if isAppScope && !folders.isEmpty {
                     Section("整文件夹生效") {
                         ForEach(folders, id: \.self) { folder in
-                            HStack(spacing: 10) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(SLTheme.accent)
-                                    .frame(width: 22)
-                                Text(folder)
-                                    .font(.system(size: 13, weight: .medium))
-                                Spacer(minLength: 8)
-                                Toggle("", isOn: folderToggleBinding(folder))
-                                    .labelsHidden()
-                                    .tint(SLTheme.accent)
-                            }
-                            .listRowBackground(Color.clear)
+                            folderRow(folder, appScope: true)
+                                .listRowBackground(Color.clear)
                         }
                     }
                 }
@@ -138,50 +127,21 @@ struct SLModulesView: View {
                 if !isAppScope && folder == nil && !folders.isEmpty {
                     Section("文件夹") {
                         ForEach(folders, id: \.self) { name in
-                            HStack(spacing: 10) {
-                                Button {
-                                    sheetFolder = name
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "folder.fill")
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(SLTheme.accent)
-                                            .frame(width: 22)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(name)
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(.primary)
-                                            Text("\(moduleCount(in: name)) 个插件")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        Spacer(minLength: 8)
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(.tertiary)
+                            folderRow(name, appScope: false)
+                                .contextMenu {
+                                    Button {
+                                        renameFolderTarget = name
+                                        renameFolderText = name
+                                    } label: {
+                                        Label("重命名文件夹", systemImage: "pencil")
+                                    }
+                                    Button(role: .destructive) {
+                                        pendingDeleteFolder = name
+                                    } label: {
+                                        Label("删除文件夹", systemImage: "trash")
                                     }
                                 }
-                                .buttonStyle(.plain)
-
-                                Toggle("", isOn: folderGlobalToggleBinding(name))
-                                    .labelsHidden()
-                                    .tint(SLTheme.accent)
-                            }
-                            .opacity(AppTweakStore.isFolderGloballyEnabled(name) ? 1 : 0.45)
-                            .contextMenu {
-                                Button {
-                                    renameFolderTarget = name
-                                    renameFolderText = name
-                                } label: {
-                                    Label("重命名文件夹", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    pendingDeleteFolder = name
-                                } label: {
-                                    Label("删除文件夹", systemImage: "trash")
-                                }
-                            }
-                            .listRowBackground(Color.clear)
+                                .listRowBackground(Color.clear)
                         }
                     }
                 }
@@ -407,6 +367,63 @@ struct SLModulesView: View {
     /// 这个方法在 body 里逐行调用，每次递归扫目录会让列表滚动明显掉帧。
     private func moduleCount(in folder: String) -> Int {
         items.reduce(0) { $0 + ($1.relativePath.hasPrefix(folder + "/") ? 1 : 0) }
+    }
+
+    /// 文件夹行。LiveContainer 没有「文件夹开关」这一层，只有插件自己的勾选，
+    /// 所以空文件夹不显示开关（之前会显示一个记住上次状态的开关，0 个插件却亮的，
+    /// 看起来就是 bug）；有插件时开关的亮灭完全由真实插件状态决定。
+    @ViewBuilder
+    private func folderRow(_ name: String, appScope: Bool) -> some View {
+        let count = moduleCount(in: name)
+        HStack(spacing: 10) {
+            if appScope {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(SLTheme.accent)
+                    .frame(width: 22)
+                Text(name)
+                    .font(.system(size: 13, weight: .medium))
+                Text("\(count) 个插件")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: 8)
+            } else {
+                Button { sheetFolder = name } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(SLTheme.accent)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Text(count == 0 ? "空文件夹" : "\(count) 个插件")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            if count == 0 {
+                // 空文件夹保留开关意愿（导入插件时会兑现），但不在界面上亮一个骗人的开关。
+                EmptyView()
+            } else if appScope {
+                Toggle("", isOn: folderToggleBinding(name))
+                    .labelsHidden()
+                    .tint(SLTheme.accent)
+            } else {
+                Toggle("", isOn: folderGlobalToggleBinding(name))
+                    .labelsHidden()
+                    .tint(SLTheme.accent)
+            }
+        }
     }
 
     private var moduleTypes: [UTType] {

@@ -352,7 +352,7 @@ struct MyAppsView: View {
             HStack(spacing: 8) {
                 quotaChip(icon: "seal.fill",
                           title: "证书",
-                          value: model.certificateExpiryText,
+                          value: model.certificateCompactText,
                           tint: certificateTint)
                 quotaChip(icon: "app.badge.checkmark",
                           title: "App ID",
@@ -404,6 +404,8 @@ struct MyAppsView: View {
                     Text(value)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 Spacer(minLength: 0)
             }

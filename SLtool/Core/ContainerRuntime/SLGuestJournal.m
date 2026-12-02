@@ -463,7 +463,20 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
             }
         }
 
+    }
+}
+
+void slGuestJournalActivate(NSString *hostHomeDirectory) {
+    @autoreleasepool {
+        // 宿主冷启动时 Begin 已经设过 gCachesDir；这里再兜一次底。
+        if (!gCachesDir) {
+            gCachesDir = hostHomeDirectory.length > 0 ? slCachesDirectory(hostHomeDirectory) : nil;
+        }
+        if (!gCachesDir) return;
+        if (gJournalFD >= 0) { close(gJournalFD); gJournalFD = -1; }
+
         // 开一份新的日记（覆盖上次）
+        NSString *journalPath = slJournalPath();
         gJournalFD = open(journalPath.fileSystemRepresentation,
                           O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
         char head[96];
@@ -553,6 +566,16 @@ void slGuestJournalAbort(void) {
         fsync(gJournalFD);
         close(gJournalFD);
         gJournalFD = -1;
+    } else if (gCachesDir) {
+        // 宿主冷启动只调用 Begin（不装信号处理器、不打开日记）。
+        // "这次是主动放弃进 guest"仍要写进日记，否则下次会把同一次失败重复计数。
+        int fd = open(slJournalPath().fileSystemRepresentation,
+                      O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            write(fd, "E 0\n", 4);
+            fsync(fd);
+            close(fd);
+        }
     }
     // 不清失败计数：abort 是"这次没进 guest"，本身不加也不减。
     // 清零会让"连续失败保护"每次都失效，用户又能无限点出闪退。

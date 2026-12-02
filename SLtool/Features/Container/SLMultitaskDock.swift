@@ -1,0 +1,223 @@
+import Foundation
+import SwiftUI
+import UIKit
+import Darwin
+
+/// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
+///
+/// 每个新窗口都是独立 UIWindow：没有这个快捷栏，窗口一旦被宿主界面盖住就再也找不回来。
+/// 快捷栏用独立 UIWindow 浮在所有 guest 窗口之上，图标就是用户点的那个应用图标；
+/// 点图标把对应窗口提到前面，长按/右键菜单可以关掉窗口。
+@MainActor
+final class SLMultitaskDock: ObservableObject {
+
+    struct Entry: Identifiable {
+        let id: String
+        let name: String
+        let icon: Data?
+        let launcher: LiveProcessLauncher
+        var minimized = false
+    }
+
+    static let shared = SLMultitaskDock()
+
+    @Published private(set) var apps: [Entry] = []
+    @Published var isCollapsed = false
+
+    private var window: UIWindow?
+    private var hosting: UIHostingController<AnyView>?
+    private var watchdog: Timer?
+
+    /// 注册一个刚启动成功的窗口。重复 dataUUID 会被忽略（同一个容器只开一个窗口）。
+    func add(name: String, icon: Data?, launcher: LiveProcessLauncher) {
+        let uuid = launcher.dataUUID.isEmpty
+            ? "\(launcher.pid)-\(name)"
+            : launcher.dataUUID
+        guard !apps.contains(where: { $0.id == uuid }) else { return }
+
+        launcher.onTerminated = { [weak self, weak launcher] in
+            guard let launcher else { return }
+            let id = launcher.dataUUID
+            Task { @MainActor in self?.remove(id: id) }
+        }
+        apps.append(Entry(id: uuid, name: name, icon: icon, launcher: launcher))
+        ensureWindow()
+        layout()
+        startWatchdog()
+    }
+
+    func remove(id: String) {
+        apps.removeAll { $0.id == id }
+        layout()
+    }
+
+    /// 点图标：恢复并提到前面。已经在前面时再点一次会收起，和 LiveContainer 的 dock 一致。
+    func activate(id: String) {
+        guard let index = apps.firstIndex(where: { $0.id == id }) else { return }
+        if apps[index].minimized {
+            apps[index].minimized = false
+            apps[index].launcher.setMinimized(false)
+        }
+        apps[index].launcher.bringToFront()
+    }
+
+    /// 全部收起：进程继续跑，再点图标即可恢复。
+    func minimizeAll() {
+        for index in apps.indices {
+            apps[index].minimized = true
+            apps[index].launcher.setMinimized(true)
+        }
+        if let front = UIApplication.shared.windows.first(where: { $0.windowLevel == UIWindowLevelNormal }) {
+            front.makeKeyAndVisible()
+        }
+    }
+
+    func close(id: String) {
+        apps.first { $0.id == id }?.launcher.terminate()
+    }
+
+    /// 拖动后重新贴边：只改 y，x 始终吸在最近的左右边缘。
+    func move(by translation: CGSize) {
+        guard let hosting else { return }
+        var frame = hosting.view.frame
+        let screen = window?.bounds ?? UIScreen.main.bounds
+        let minY: CGFloat = 60
+        let maxY = max(minY, screen.height - frame.height - 30)
+        frame.origin.y = min(maxY, max(minY, frame.origin.y + translation.height))
+        let onRight = frame.midX > screen.width / 2
+        frame.origin.x = onRight ? screen.width - frame.width - 4 : 4
+        UIView.animate(withDuration: 0.18) { hosting.view.frame = frame }
+    }
+
+    /// 重新计算窗口尺寸/位置。没有窗口时（全部关闭）直接隐藏。
+    func layout() {
+        guard let hosting, let window else { return }
+        let icon: CGFloat = 44
+        let button: CGFloat = 34
+        let spacing: CGFloat = 6
+        let iconCount = isCollapsed ? 0 : apps.count
+        let buttons = isCollapsed ? 1 : 2
+        let height = 16 + CGFloat(buttons) * button
+            + CGFloat(max(0, buttons + iconCount - 1)) * spacing
+            + CGFloat(iconCount) * icon
+        let width: CGFloat = 74
+        let screen = window.bounds
+        var frame = hosting.view.frame
+        let x: CGFloat = frame.isEmpty || frame.midX >= screen.width / 2
+            ? screen.width - width - 4 : 4
+        let y = min(max(56, screen.height - height - 24),
+                   max(56, frame.isEmpty ? (screen.height - height) / 2 : frame.midY - height / 2))
+        hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
+        window.isHidden = apps.isEmpty
+    }
+
+    private func ensureWindow() {
+        guard window == nil,
+              let scene = UIApplication.shared.connectedScenes
+                  .compactMap({ $0 as? UIWindowScene }).first else { return }
+        let dockWindow = UIWindow(windowScene: scene)
+        dockWindow.windowLevel = UIWindowLevelNormal + 3
+        dockWindow.backgroundColor = .clear
+        let controller = UIHostingController(rootView: AnyView(SLMultitaskDockView().environmentObject(self)))
+        controller.view.backgroundColor = .clear
+        dockWindow.rootViewController = controller
+        dockWindow.frame = scene.coordinateSpace.bounds
+        dockWindow.isHidden = true
+        window = dockWindow
+        hosting = controller
+        // 刻意不 makeKey：快捷栏只要浮在 guest 窗口之上就能响应点击，
+        // 抢了 keyWindow 会把 guest 的键盘焦点夺走。
+    }
+
+    private func startWatchdog() {
+        guard watchdog == nil else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pruneDead() }
+        }
+    }
+
+    private func pruneDead() {
+        let dead = apps.filter { $0.launcher.pid <= 0 || kill($0.launcher.pid, 0) != 0 }
+        guard !dead.isEmpty else { return }
+        for entry in dead { remove(id: entry.id) }
+    }
+}
+
+/// 快捷栏本体：收起按钮、全部收起按钮，以及每个运行中窗口的应用图标。
+struct SLMultitaskDockView: View {
+    @EnvironmentObject private var dock: SLMultitaskDock
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if !dock.isCollapsed {
+                Button {
+                    dock.minimizeAll()
+                } label: {
+                    Image(systemName: "rectangle.stack.badge.minus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 30)
+                        .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+
+            ForEach(dock.apps) { app in
+                Button {
+                    dock.activate(id: app.id)
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        SLAppIcon(data: app.icon, size: 44)
+                        if app.minimized {
+                            Image(systemName: "minus.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white)
+                                .background(Circle().fill(Color.black.opacity(0.6)))
+                                .offset(x: 4, y: 4)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Text(app.name)
+                        .font(.system(size: 11))
+                    Button {
+                        dock.activate(id: app.id)
+                    } label: {
+                        Label("切到前台", systemImage: "arrow.up.forward.app")
+                    }
+                    Button(role: .destructive) {
+                        dock.close(id: app.id)
+                    } label: {
+                        Label("关闭窗口", systemImage: "xmark.circle")
+                    }
+                }
+            }
+
+            Button {
+                dock.isCollapsed.toggle()
+                dock.layout()
+            } label: {
+                Image(systemName: dock.isCollapsed ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 30)
+                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 8)
+        .frame(width: 74)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
+        )
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .onEnded { value in dock.move(by: value.translation) }
+        )
+        .onChange(of: dock.isCollapsed) { _, _ in dock.layout() }
+    }
+}

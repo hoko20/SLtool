@@ -8,7 +8,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// LiveContainerMain 不会返回，宿主没有任何机会写错误信息，用户看到的就是"闪退"。
 /// 这里在进入 guest 之前先落一条记录，再用信号处理器/异常处理器补上死因；
 /// 下次宿主起来时读回来，就能给出「在哪个阶段、被什么信号终止」而不是一片空白。
+///
+/// Begin 只做「读上次结果」：宿主每次冷启动都调用，不装信号处理器。
+/// 只有真的要接管 guest 时才调用 slGuestJournalActivate，否则宿主自己崩了
+/// 也会被写成「容器应用在 init 阶段崩溃」，把排查方向带偏。
 void slGuestJournalBegin(NSString *hostHomeDirectory);
+
+/// 真正进入 guest 前调用：截断日记、写 BEGIN / 镜像表、装信号与异常处理器。
+void slGuestJournalActivate(NSString *hostHomeDirectory);
 
 /// 上一次运行是否没走完（崩溃或被强杀）。宿主据此决定要不要自动跳回 APP 页。
 BOOL slGuestJournalPreviousRunFailed(void);

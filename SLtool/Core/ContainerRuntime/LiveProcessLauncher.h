@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -34,7 +35,17 @@ NS_ASSUME_NONNULL_BEGIN
 /// 结束这个 guest 进程
 - (void)terminate;
 
+/// 把这个 guest 窗口提到最前面（多任务快捷栏点击图标时调用）
+- (void)bringToFront;
+
+/// 临时收起这个 guest 窗口，进程继续运行；再点快捷栏图标即可恢复
+- (void)setMinimized:(BOOL)minimized;
+
 @property (nonatomic, readonly) pid_t pid;
+@property (nonatomic, readonly, nullable) UIWindow *guestWindow;
+@property (nonatomic, readonly, copy) NSString *dataUUID;
+/// 窗口被关闭（用户点关闭按钮 / 宿主主动 terminate）后回调，主线程
+@property (nonatomic, copy, nullable) void (^onTerminated)(void);
 
 @end
 

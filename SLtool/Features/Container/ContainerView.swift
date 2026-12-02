@@ -855,6 +855,9 @@ struct ContainerView: View {
             } else {
                 do {
                     try MultiTaskRegistry.shared.register(bundleID: app.id, name: app.name, pid: pid)
+                    // 和 LiveContainer 一样，把这次窗口登记到常驻快捷栏：
+                    // 图标就是用户刚点的那个应用，点它可以把窗口重新提到前面。
+                    SLMultitaskDock.shared.add(name: app.name, icon: app.icon, launcher: launcher)
                     LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
                     withAnimation { toast = "\(app.name) 已在新窗口启动（PID \(pid)）" }
                 } catch {

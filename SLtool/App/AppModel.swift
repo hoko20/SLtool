@@ -1121,6 +1121,18 @@ final class AppModel: ObservableObject {
         return formatter.string(from: date)
     }
 
+    /// 首页概览用的短格式：和旁边的 App ID「1/10」一样是一行、同样大小。
+    /// 完整到期时间（含时分秒）仍留在「配额」页面里，需要核对时点进去看。
+    var certificateCompactText: String {
+        guard let date = certificateExpiry else { return "—" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .current
+        formatter.dateFormat = "MM-dd"
+        return formatter.string(from: date)
+    }
+
     /// 读取证书与 App ID 使用情况
     ///
     /// SideStore 的做法值得照抄：**配额属于「开发者数据」，不是「登录状态」**。

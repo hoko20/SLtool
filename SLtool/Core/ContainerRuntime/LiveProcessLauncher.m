@@ -78,6 +78,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 @property (nonatomic, strong) UIWindow *previousKeyWindow;
 @property (nonatomic, strong) SLMultitaskSceneHost *sceneHost;
 @property (nonatomic, strong) LCLivePlugIn *xpcProcess;
+@property (nonatomic, copy) NSString *dataUUID;
 @end
 
 @implementation LiveProcessLauncher {
@@ -158,6 +159,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:
                              [guest.bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
     NSString *dataUUID = appInfo[@"LCDataUUID"] ?: containerPath.lastPathComponent;
+    self.dataUUID = dataUUID ?: @"";
 
     // LiveProcessMain -> LiveContainerMain 会按 selected 去
     // ~/Documents/Applications/<selected> 找包。普通启动由 prepareGuest 建这条链接，
@@ -373,6 +375,11 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     host.onReady = ^(NSError * _Nullable error) {
         completion(error);
     };
+    // 托管窗口上的「关闭」按钮也要走同一条回收链，否则进程还在、快捷栏图标还在。
+    __weak typeof(self) weakSelf = self;
+    host.onTerminate = ^{
+        [weakSelf terminate];
+    };
     window.rootViewController = host;
     self.guestWindow = window;
     self.sceneHost = host;
@@ -511,8 +518,29 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     });
 }
 
+- (void)bringToFront {
+    UIWindow *window = self.guestWindow;
+    if (!window) return;
+    window.hidden = NO;
+    [window makeKeyAndVisible];
+    [window bringSubviewToFront:window.rootViewController.view];
+}
+
+- (void)setMinimized:(BOOL)minimized {
+    UIWindow *window = self.guestWindow;
+    if (!window) return;
+    if (minimized) {
+        window.hidden = YES;
+        UIWindow *previous = self.previousKeyWindow;
+        if (previous) [previous makeKeyAndVisible];
+    } else {
+        [self bringToFront];
+    }
+}
+
 - (void)terminate {
     if (self.sceneHost) {
+        self.sceneHost.onTerminate = nil;
         [self.sceneHost shutdown];
         self.sceneHost = nil;
     }
@@ -532,6 +560,11 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
             if (kill(_pid, 0) == 0) kill(_pid, SIGKILL);
         });
         _pid = 0;
+    }
+    if (self.onTerminated) {
+        void (^callback)(void) = self.onTerminated;
+        self.onTerminated = nil;
+        callback();
     }
 }
 

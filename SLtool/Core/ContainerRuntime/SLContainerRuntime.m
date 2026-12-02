@@ -370,7 +370,7 @@ static void SLGuestStartupHook(void) {
     NSUserDefaults *bootDefaults = NSUserDefaults.standardUserDefaults;
 
     // 解析上一次的启动日记（必须在改 HOME 之前，日记写在宿主自己的 Caches 里）。
-    // 它会顺手装上信号/异常处理器，让"闪退"变成下次能看到的死因报告。
+    // 这里只读结果、不装信号处理器；真正进 guest 时再调 slGuestJournalActivate。
     slGuestJournalBegin(slHostHome.length > 0 ? slHostHome : NSHomeDirectory());
 
     // 上一次「已经在接管 guest、却没活下来」：意图文件还停在 entering。
@@ -501,6 +501,9 @@ static void SLGuestStartupHook(void) {
     const char *savedLCHome = getenv("LC_HOME_PATH") ? strdup(getenv("LC_HOME_PATH")) : NULL;
     const char *savedLPTmp = getenv("LP_HOME_PATH") ? strdup(getenv("LP_HOME_PATH")) : NULL;
 
+    // 到这里才真正接管 guest：打开阶段日记并装信号处理器。
+    // 宿主前面的冷启动只读上次结果，宿主自己崩了不会再被误报成「容器应用崩溃」。
+    slGuestJournalActivate(slHostHome.length > 0 ? slHostHome : NSHomeDirectory());
     slGuestJournalMarkStage("boot");
     int argc = *_NSGetArgc();
     char **argv = *_NSGetArgv();
