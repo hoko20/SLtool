@@ -172,18 +172,19 @@ struct ContainerView: View {
                         }
                         Section {
                             ForEach(ContainerSortOrder.allCases) { order in
-                                // 用 Button 自己画勾选：系统 Toggle 在 Menu 里画出来的勾是黑色的，
-                                // 和整体强调色不搭；这里文字在前、勾在后面，选中项用强调色。
+                                // 文字在前、勾在后。勾选必须有固定宽度 + Spacer 撑开，
+                                // 否则 Menu 把复合 label 扁平化时会把尾部 Image 挤掉（勾不显示）。
                                 Button {
                                     manager.sortOrder = order
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Label(order.title, systemImage: order.icon)
-                                        if manager.sortOrder == order {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 12, weight: .bold))
-                                                .foregroundStyle(SLTheme.accent)
-                                        }
+                                        Text(order.title)
+                                        Spacer(minLength: 24)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(SLTheme.accent)
+                                            .frame(width: 16, alignment: .trailing)
+                                            .opacity(manager.sortOrder == order ? 1 : 0)
                                     }
                                 }
                             }

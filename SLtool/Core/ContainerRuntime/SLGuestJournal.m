@@ -154,6 +154,15 @@ static void slExceptionHandler(NSException *exception) {
     slGuestJournalWriteException(exception);
 }
 
+void slGuestJournalMarkBackground(void) {
+    // 只记一条标记行；不与信号处理器共用 B 前缀（那是 backtrace 帧地址）。
+    const char *line = "G 1\n";
+    if (gJournalFD >= 0) {
+        write(gJournalFD, line, strlen(line));
+        fsync(gJournalFD);   // 划掉进程前必须落盘，否则下次读不到
+    }
+}
+
 void slGuestJournalWriteException(NSException *exception) {
     if (!exception) return;
     @try {
@@ -379,7 +388,7 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
                                                       encoding:NSUTF8StringEncoding
                                                          error:nil];
 
-        BOOL ended = NO, crashed = NO, hasStage = NO;
+        BOOL ended = NO, crashed = NO, hasStage = NO, wentBackground = NO;
         NSInteger sig = 0;
         NSString *lastStage = nil;
 
@@ -414,6 +423,10 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
                     if (stage.length > 0) lastStage = stage;
                 } else if ([line hasPrefix:@"E "]) {
                     ended = YES;
+                } else if ([line hasPrefix:@"G "]) {
+                    // 上次 guest 收到过切后台通知 → 它真的活着跑起来了。
+                    // 用户点启动后立刻划掉 APP 就走这条，不能算"进去即死"。
+                    wentBackground = YES;
                 }
             }
         }
@@ -426,19 +439,22 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
         //   entered-main + alive  → 真的跑起来了，之后被杀属于正常退出/系统回收
         //   entered-main 但没 alive → 进去即死（内核拒绝执行代码页），必须当作启动失败
         BOOL stayedAlive = [lastStage hasPrefix:@"alive"];
-        BOOL reachedMain = [lastStage isEqualToString:@"entered-main"] || stayedAlive;
+        // 切后台是比心跳更强的"真的跑起来过"证据：内核 cs_invalid_page 在 guest
+        // 第一条指令就 SIGKILL，不可能收到 UIKit 的 didEnterBackground。
+        BOOL ranSuccessfully = stayedAlive || wentBackground;
+        BOOL reachedMain = [lastStage isEqualToString:@"entered-main"] || ranSuccessfully;
         NSInteger failures = slReadFailures();
         if (previous.length > 0) {
-            failures = (ended || stayedAlive) ? 0 : failures + 1;
+            failures = (ended || ranSuccessfully) ? 0 : failures + 1;
             slWriteFailures(failures);
             // 上次没跑起来（含"进了 main 立刻死"）：换下一条加载策略再试。
-            // 真的跑起来过（alive）就不动，保持当前这条路。
-            if (!ended && !stayedAlive) slBumpLoadMode();
+            // 真的跑起来过（alive / 切后台）就不动，保持当前这条路。
+            if (!ended && !ranSuccessfully) slBumpLoadMode();
         }
 
         gBlocked = failures >= SLMaxConsecutiveFailures;
         gPrevReport = nil;
-        if (previous.length > 0 && !ended && !stayedAlive) {
+        if (previous.length > 0 && !ended && !ranSuccessfully) {
             gPrevReport = slBuildFailureReport(previous, lastStage, crashed, sig, ended, reachedMain);
             if (gBlocked) {
                 gPrevReport = [[NSString stringWithFormat:

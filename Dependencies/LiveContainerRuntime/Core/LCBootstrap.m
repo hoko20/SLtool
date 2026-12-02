@@ -23,6 +23,9 @@
 // guest 崩在 dyld 里时进程直接被信号杀掉，宿主拿不到任何返回值，
 // 只能靠这些「最后走到哪一步」的记录来判断死因。用 extern 声明避免依赖头文件搜索路径。
 extern void slGuestJournalMarkStage(const char *stage);
+/// guest 收到切后台通知时记一条标记：证明进程真的活着跑起来过，
+/// 用来把「用户点启动后立刻划掉」和「进去即死」区分开（见 SLGuestJournal.h）。
+extern void slGuestJournalMarkBackground(void);
 /// guest 抛未捕获异常时把原因写进 journal。LC 原来只把 reason 写进 lcUserDefaults，
 /// 但 SIGABRT 后信号处理器 _exit(70)，LiveContainerMain 永不返回，宿主读不到那份 error。
 /// 这是「只看到 SIGABRT、看不到真正异常原因」的根因，必须在这里转发。
@@ -763,6 +766,28 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Go!
     slGuestJournalMarkStage("entered-main");
+
+    // 切后台标记：用户点启动后立刻上划杀掉 APP 时，下面 2 秒心跳还没到点，
+    // 单靠 alive 会把这种「主动离开」误判成「进去即死」。
+    // didEnterBackground 是 UIKit 发给真正活着的应用的通知，内核 cs_invalid_page
+    // 在 guest 第一条指令就 SIGKILL，绝不可能走到这里；所以它是最可靠的成功信号。
+    // observer token 存在静态变量里保活，guest 进程生命周期内都有效。
+    static id bgObserverToken = nil;
+    static dispatch_once_t bgOnce;
+    dispatch_once(&bgOnce, ^{
+        bgObserverToken = [NSNotificationCenter.defaultCenter
+            addObserverForName:@"UIApplicationDidEnterBackgroundNotification"
+                        object:nil
+                           queue:[NSOperationQueue mainQueue]
+                      usingBlock:^(NSNotification * __unused note) {
+            // 只写 G 标记（ranSuccessfully 靠它成立），不伪造 alive stage 污染阶段序列。
+            // 必须清 intent：否则下次冷启动时 constructor 见 intent 仍停在 entering、
+            // 且 journal 判定为成功（无报告），会另报一条「上次接管被终止」的误报。
+            slGuestJournalMarkBackground();
+            slClearGuestIntentMarker();
+        }];
+    });
+
     // 心跳：2 秒后进程还活着说明 guest 真的被内核允许执行了。
     // 下一次启动只有看到这条才认为"上次是正常运行过"，否则判定为"进了 main 就死"。
     // 用后台队列而不是主队列：某些 app 的 main 会长时间占住主线程。

@@ -150,12 +150,17 @@ enum AppTweakStore {
         return result
     }
 
-    /// 文件夹是否已对该 App 全部生效（文件夹内模块全部勾选）
+    /// 文件夹开关对该 App 是否为开：文件夹内**只要有一个**模块被勾选就算开。
+    ///
+    /// 不用 allSatisfy：那样关掉文件夹里任意一个插件，开关会立刻跟着关掉，
+    /// 用户只是想关某个插件、并不想动整个文件夹。LiveContainer 本身也没有
+    /// "文件夹整体开关"，只有逐个插件勾选；这里的开关只是批量入口。
+    /// 用 anySatisfy 后，关单个插件不会误关文件夹，关掉最后一个才变关。
     static func isFolderEnabled(_ folder: String, for app: ContainerApp) -> Bool {
         let mods = modules(in: folder)
         guard !mods.isEmpty else { return false }
         let enabled = enabledModuleNames(for: app)
-        return mods.allSatisfy { enabled.contains($0) }
+        return mods.contains { enabled.contains($0) }
     }
 
     /// 一键勾选/取消整个文件夹对该 App 生效。
@@ -245,13 +250,14 @@ enum AppTweakStore {
         return result
     }
 
-    /// 全局作用域下，文件夹是否已整体启用（里面所有模块都没加 .disabled）。
+    /// 全局作用域下文件夹开关是否为开：里面**只要有一个**模块没加 .disabled 就算开。
+    /// 与 isFolderEnabled 同理：关单个插件不该联动关掉文件夹开关。
     /// 空文件夹返回 false，避免开关一个空文件夹给用户"生效了"的错觉。
     static func isFolderGloballyEnabled(_ folder: String) -> Bool {
         let mods = allModules(in: folder)
         guard !mods.isEmpty else { return false }
         let fm = FileManager.default
-        return mods.allSatisfy { mod in
+        return mods.contains { mod in
             fm.fileExists(atPath: globalRoot.appendingPathComponent(mod).path)
         }
     }

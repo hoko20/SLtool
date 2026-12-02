@@ -28,6 +28,12 @@ void slGuestJournalResetLoadMode(void);
 /// 标记当前阶段（在 LCBootstrap 里逐段调用）
 void slGuestJournalMarkStage(const char *stage);
 
+/// guest 收到 didEnterBackground 时调用：这是「进程真的活着跑起来过」的强证据。
+/// 内核 cs_invalid_page 在 guest 第一条指令就杀进程，绝不可能走到切后台。
+/// 用户点启动后立刻划掉 APP 时，alive 心跳可能还没到点，靠这条把「主动离开」
+/// 和「进去即死」区分开，避免误报启动失败。
+void slGuestJournalMarkBackground(void);
+
 /// guest 抛未捕获异常时调用（由 LCBootstrap 的 exceptionHandler 转发）。
 /// 必须写 journal 文件：LC 原来只把 reason 写进 guest 域的 defaults，
 /// SIGABRT 后信号处理器直接 _exit(70)，LiveContainerMain 不会返回，
