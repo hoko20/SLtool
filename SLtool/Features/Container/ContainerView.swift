@@ -375,7 +375,7 @@ struct ContainerView: View {
             Button {
                 modulesForApp = app
             } label: {
-                Label("模块（只对这个应用生效）", systemImage: "building.columns")
+                Label("注入插件", systemImage: "building.columns")
             }
 
             Button {

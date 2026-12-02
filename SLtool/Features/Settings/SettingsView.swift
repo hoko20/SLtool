@@ -12,6 +12,7 @@ struct SettingsView: View {
                 accountSection
                 deviceSection
                 installSection
+                containerSection
                 toolsSection
 
                 Section {
@@ -216,16 +217,23 @@ struct SettingsView: View {
         return "已固定 · \(URL(string: model.settings.pinnedAnisetteServer)?.host ?? model.settings.pinnedAnisetteServer)"
     }
 
-    private var toolsSection: some View {
-        Section("其他") {
+    /// 容器相关的功能单独成组。
+    /// 插件（dylib 注入）本质是"往容器里塞东西"，和登录、安装、设备不是一类，
+    /// 放在"其他"里用户根本找不到。
+    private var containerSection: some View {
+        Section("容器") {
             NavigationLink {
                 SLModulesView()
             } label: {
                 SLRow(icon: "building.columns.fill",
-                      title: "模块管理",
-                      subtitle: "导入并启用 dylib 插件，注入所有容器应用")
+                      title: "插件",
+                      subtitle: "导入 dylib / framework，注入所有容器应用")
             }
+        }
+    }
 
+    private var toolsSection: some View {
+        Section("其他") {
             NavigationLink {
                 BackupView()
             } label: {

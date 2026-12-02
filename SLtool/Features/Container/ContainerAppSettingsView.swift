@@ -86,11 +86,11 @@ struct ContainerAppSettingsView: View {
                                             in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("模块")
+                                Text("注入插件")
                                     .font(.system(size: 14, weight: .medium))
                                 Text(enabledModulesCount == 0
-                                     ? "选择只对 \(app.name) 生效的模块"
-                                     : "已启用 \(enabledModulesCount) 个模块")
+                                     ? "选择只对 \(app.name) 生效的插件"
+                                     : "已启用 \(enabledModulesCount) 个插件")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                             }
@@ -103,9 +103,9 @@ struct ContainerAppSettingsView: View {
                     }
                     .buttonStyle(.plain)
                 } header: {
-                    Text("模块")
+                    Text("插件")
                 } footer: {
-                    Text("这里勾选的模块只对当前应用生效，不影响其它容器应用。")
+                    Text("这里勾选的插件只对当前应用生效，不影响其它容器应用。")
                 }
 
                 Section("签名") {

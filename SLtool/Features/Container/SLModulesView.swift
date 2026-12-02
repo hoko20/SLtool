@@ -145,7 +145,7 @@ struct SLModulesView: View {
                                         Text(name)
                                             .font(.system(size: 13, weight: .medium))
                                             .foregroundStyle(.primary)
-                                        Text("\(moduleCount(in: name)) 个模块")
+                                        Text("\(moduleCount(in: name)) 个插件")
                                             .font(.system(size: 10.5))
                                             .foregroundStyle(.tertiary)
                                     }
@@ -164,11 +164,11 @@ struct SLModulesView: View {
                 Section {
                     if items.isEmpty {
                         SLEmptyState(icon: "building.columns",
-                                     title: "还没有模块",
+                                     title: "还没有插件",
                                      message: isAppScope
-                                        ? "点右上角 + 导入模块，导入后在这里勾选对本应用生效"
+                                        ? "点右上角 + 导入插件，导入后在这里勾选对本应用生效"
                                         : (folder != nil
-                                           ? "这个文件夹里还没有模块，点右上角 + 导入"
+                                           ? "这个文件夹里还没有插件，点右上角 + 导入"
                                            : "点右上角 + 导入 .dylib 或 .framework，导入后自动用容器证书签名"))
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowSeparator(.hidden)
@@ -240,9 +240,9 @@ struct SLModulesView: View {
                     }
                 } footer: {
                     Text(isAppScope
-                         ? "勾选后只对「\(app?.name ?? "")」生效，模块文件仍在全局库里，不会复制。"
+                         ? "勾选后只对「\(app?.name ?? "")」生效，插件文件仍在全局库里，不会复制。"
                          + "标红表示上次加载失败，标黄表示缺运行时依赖。"
-                         : "这里勾选的模块对所有容器应用生效，也可以在单个应用的设置里单独启用。"
+                         : "这里勾选的插件对所有容器应用生效，也可以在单个应用的设置里单独启用。"
                          + "标红＝上次加载失败；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -259,7 +259,7 @@ struct SLModulesView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
-            .navigationTitle(isAppScope ? "应用模块" : (folder ?? "模块管理"))
+            .navigationTitle(isAppScope ? "应用插件" : (folder ?? "插件"))
             .navigationBarTitleDisplayMode(.inline)
             .overlay(alignment: .top) {
                 if let toast {
@@ -338,7 +338,7 @@ struct SLModulesView: View {
             } message: {
                 Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后可用「导入到文件夹」把模块放进去。")
             }
-            .alert("重命名模块", isPresented: Binding(get: { renameItem != nil },
+            .alert("重命名插件", isPresented: Binding(get: { renameItem != nil },
                                                    set: { if !$0 { renameItem = nil; renameText = "" } })) {
                 TextField("名称", text: $renameText)
                 Button("重命名") {
@@ -398,7 +398,7 @@ struct SLModulesView: View {
             set: { newValue in
                 guard let app else { return }
                 let ok = AppTweakStore.setFolder(folder, enabled: newValue, for: app)
-                if !ok { error = "操作失败：文件夹「\(folder)」里没有可勾选的模块" }
+                if !ok { error = "操作失败：文件夹「\(folder)」里没有可勾选的插件" }
                 reload()
             }
         )
@@ -576,7 +576,7 @@ struct SLModulesView: View {
             error = nil
             withAnimation { toast = "已重命名为 \(name)" }
         } else {
-            error = "重命名失败：同名模块已存在或文件不可写"
+            error = "重命名失败：同名插件已存在或文件不可写"
         }
         reload()
     }
