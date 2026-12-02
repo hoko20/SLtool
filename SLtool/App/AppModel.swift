@@ -939,9 +939,12 @@ final class AppModel: ObservableObject {
             return nil
         }
         do {
-            return try await device.connect(pairing: pairing, settings: settings)
+            let id = try await device.connect(pairing: pairing, settings: settings)
+            // 连接成功后清掉上次失败留下的横幅，避免"好了还在报错"
+            banner = nil
+            return id
         } catch {
-            banner = error.localizedDescription
+            banner = "设备连接失败：\(error.localizedDescription)"
             return nil
         }
     }

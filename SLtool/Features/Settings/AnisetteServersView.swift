@@ -14,6 +14,8 @@ struct AnisetteServersView: View {
     @State private var listURL = ""
     @State private var syncing = false
     @State private var syncNote: String?
+    @State private var showOverridesEditor = false
+    @State private var overrideDraft = ""
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
@@ -87,6 +89,14 @@ struct AnisetteServersView: View {
                     }
                 }
                 .disabled(syncing)
+
+                Button {
+                    overrideDraft = model.settings.anisetteOverrides
+                    showOverridesEditor = true
+                } label: {
+                    Label("手动编辑客户端信息", systemImage: "square.and.pencil")
+                        .font(.system(size: 13))
+                }
 
                 if hasOverrides {
                     Button(role: .destructive) {
@@ -199,6 +209,7 @@ struct AnisetteServersView: View {
             }
         }
         .sheet(isPresented: $showAdd) { addSheet }
+        .sheet(isPresented: $showOverridesEditor) { overridesEditor }
         .task {
             listURL = model.settings.anisetteListURL
             servers = AnisetteServerCatalog.shared.servers
@@ -277,6 +288,61 @@ struct AnisetteServersView: View {
         }
     }
 
+    /// 自定义客户端信息：直接编辑同步下来的 JSON（client_info / user_agent /
+    /// custom_* 都可以改）。自动同步拿不到、或需要固定某个版本时用这个。
+    private var overridesEditor: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $overrideDraft)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(minHeight: 220)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("JSON")
+                } footer: {
+                    Text("键名支持 client_info、user_agent、custom_device_id、custom_local_user_id、custom_locale、custom_time_zone、custom_serial_number、custom_routing_info、custom_xcode_version。留空即清除覆盖。")
+                }
+            }
+            .navigationTitle("客户端信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showOverridesEditor = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { saveOverridesDraft() }
+                }
+            }
+        }
+    }
+
+    private func saveOverridesDraft() {
+        let text = overrideDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            clearOverrides()
+            showOverridesEditor = false
+            return
+        }
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let dict = object as? [String: String] else {
+            error = "格式不对：需要是 JSON 对象，且值都是字符串"
+            return
+        }
+        let sorted = (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? text
+        model.settings.anisetteOverrides = sorted
+        model.saveSettings()
+        if let address = syncSourceAddress {
+            AnisetteService.shared.clearBlob(for: address)
+        }
+        syncNote = "已保存自定义客户端信息，请重新登录"
+        error = nil
+        showOverridesEditor = false
+    }
+
     private var addSheet: some View {
         NavigationStack {
             Form {
@@ -300,12 +366,15 @@ struct AnisetteServersView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("添加") {
                         do {
-                            try AnisetteServerCatalog.shared.addCustom(name: customName, address: customAddress)
+                            let address = customAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                            try AnisetteServerCatalog.shared.addCustom(name: customName, address: address)
                             servers = AnisetteServerCatalog.shared.servers
                             customName = ""
                             customAddress = ""
                             error = nil
                             showAdd = false
+                            // 新加的节点直接选中并同步，少一步手动操作
+                            select(address)
                         } catch {
                             self.error = error.localizedDescription
                         }
@@ -328,8 +397,8 @@ struct AnisetteServersView: View {
         return servers.first?.address
     }
 
-    private func syncClientInfo() async {
-        guard let address = syncSourceAddress else {
+    private func syncClientInfo(from explicitAddress: String? = nil) async {
+        guard let address = explicitAddress ?? syncSourceAddress else {
             error = "先在列表里选一个服务器"
             return
         }
@@ -343,10 +412,11 @@ struct AnisetteServersView: View {
             }
             model.saveSettings()
             AnisetteService.shared.clearBlob(for: address)
-            syncNote = "已同步 \(URL(string: address)?.host ?? address)，请重新登录"
+            syncNote = "已从 \(URL(string: address)?.host ?? address) 同步，请重新登录"
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            // 自动同步失败不算致命：节点仍已固定，用户还可以手动编辑或换节点
+            self.error = "自动同步客户端信息失败：\(error.localizedDescription)"
         }
     }
 
@@ -357,10 +427,15 @@ struct AnisetteServersView: View {
         error = nil
     }
 
-    private func select(_ address: String) {
+    /// 选中节点 = 固定它 + 自动从它同步客户端信息。
+    /// 不同节点的 clientInfo/User-Agent 不同，固定后如果继续用上一个节点的覆盖，
+    /// Apple 会判指纹不一致（503/401）。这里选完就同步，省掉一次手动点击。
+    private func select(_ address: String, autoSync: Bool = true) {
         model.settings.pinnedAnisetteServer = address
         model.saveSettings()
         error = nil
+        guard autoSync, !address.isEmpty else { return }
+        Task { await syncClientInfo(from: address) }
     }
 
     private func applyListURL() async {

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 import Minimuxer
 
 /// 隧道参数（由 minimuxer 在连接过程中回填）
@@ -44,6 +45,23 @@ final class DeviceService: ObservableObject {
     private var didStart = false
     /// 当前连接使用的配对内容，换了配对文件必须重建通道
     private var activePairing: String?
+
+    private init() {
+        // 上一次连接失败的红字不应该一直挂到下次手动重试：
+        // 用户切出去打开 LocalDevVPN 再回来时，状态应回到「未连接」，
+        // 由下一次连接给出新的结论，而不是继续显示旧错误。
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                               object: nil,
+                                               queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if case .failed = self.state {
+                    self.state = .idle
+                    LogStore.shared.info("回到前台，清除上一次设备连接失败状态")
+                }
+            }
+        }
+    }
 
     var isReady: Bool { state == .ready }
 
@@ -216,7 +234,9 @@ final class DeviceService: ObservableObject {
             return "下载开发者磁盘镜像（DDI）失败，通常是访问 GitHub 受限。到「设置 → 连接与高级」把 DDI 镜像切成 ghproxy 或填自定义前缀后重试"
         }
         if raw.contains("NoDevice") || raw.localizedCaseInsensitiveContains("tunnel peer IP") {
-            return "隧道已建立，但找不到设备地址。确认 LocalDevVPN 显示已连接；仍失败就到「设置 → 连接与高级」把「覆盖隧道对端 IP」填成 10.7.0.1"
+            // 设置页那一行只有两行高度，长句会被截成半截、看起来像"一直挂着"。
+            // 完整操作步骤放到「连接与高级」，这里只给最短结论。
+            return "找不到设备地址 · 检查 LocalDevVPN 或覆盖 IP 10.7.0.1"
         }
         return raw
     }
