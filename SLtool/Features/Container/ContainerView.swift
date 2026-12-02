@@ -669,7 +669,7 @@ struct ContainerView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("这是什么")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("容器应用是把 IPA 主程序当动态库加载进当前进程运行的，失败时系统会把 dyld 的原始结论整段抛回来。下面这段就是系统原文。")
+                        Text("下面这段是系统返回的原始错误。容器应用是把 IPA 主程序加载进当前进程运行，多窗口则是在一个独立进程里运行，两种方式的失败原因都会原样保留在这里。")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -684,33 +684,23 @@ struct ContainerView: View {
 
                     // 失败之后必须能一步重来：连续失败保护会拦住下一次启动，
                     // 而以前它只会在后台悄悄放弃，用户完全不知道该点什么。
-                    HStack(spacing: 10) {
-                        Button {
-                            showErrorDetail = false
-                            guard let app = lastFailureApp else { return }
-                            Task { await launch(app) }
-                        } label: {
-                            Label("再试一次", systemImage: "arrow.clockwise")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(SLTheme.accent)
-                        .disabled(lastFailureApp == nil)
-
-                        Button {
-                            SLContainerRuntime.resetLaunchGuard()
-                            showErrorDetail = false
-                            error = nil
-                            toast = "已重置启动保护，可以再试一次"
-                        } label: {
-                            Text("重置启动保护")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(SLTheme.accent)
+                    // 「重置启动保护」不再单独占一个按钮。
+                    // 它是"连续失败后系统会拦住下一次启动"的内部机制，
+                    // 用户没必要理解，更不该为此多点一次 —— 重试时顺手解除即可。
+                    Button {
+                        SLContainerRuntime.resetLaunchGuard()
+                        showErrorDetail = false
+                        guard let app = lastFailureApp else { return }
+                        Task { await launch(app) }
+                    } label: {
+                        Label("再试一次", systemImage: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(SLTheme.accent)
+                    .disabled(lastFailureApp == nil)
                 }
                 .padding(16)
             }

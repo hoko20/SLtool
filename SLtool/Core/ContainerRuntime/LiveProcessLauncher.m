@@ -130,9 +130,15 @@ static NSError *SLLiveProcessError(NSString *message) {
             finish(0, error ?: SLLiveProcessError(@"系统没有发现 LiveProcess.appex"));
             return;
         }
+        // environment 必须传 nil。
+        // 只要传了非 nil（哪怕空字典），系统就判定这是"向扩展传递环境变量"，
+        // 要求主 App 具备 com.apple.developer.pluginkit.provide-environment，
+        // 而我们拿不到这个 entitlement —— 会直接抛
+        // "Transmission of environment variables requires ... host entitlement"。
+        // 环境变量本就由 appex 自己按 guest 重新设置，不需要在这里传。
         [(SLLiveProcessHostStub *)host readyPlugIns:plugins.allObjects
                                      synchronously:NO
-                                       environment:@{}
+                                       environment:nil
                                          languages:@[@"en"]
                                            persona:nil
                                            sandbox:nil
