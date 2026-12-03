@@ -24,12 +24,6 @@ static Class SLPrivateClass(NSString *name) {
     return NSClassFromString(name);
 }
 
-static void SLSetBool(id object, NSString *selectorName, BOOL value) {
-    SEL sel = NSSelectorFromString(selectorName);
-    if (![object respondsToSelector:sel]) return;
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(object, sel, value);
-}
-
 static void SLSetInteger(id object, NSString *selectorName, NSInteger value) {
     SEL sel = NSSelectorFromString(selectorName);
     if (![object respondsToSelector:sel]) return;
@@ -42,21 +36,25 @@ static id SLObject(id object, NSString *selectorName) {
     return ((id (*)(id, SEL))objc_msgSend)(object, sel);
 }
 
-static void SLSetObject(id object, NSString *selectorName, id value) {
-    SEL sel = NSSelectorFromString(selectorName);
-    if (![object respondsToSelector:sel]) return;
-    ((void (*)(id, SEL, id))objc_msgSend)(object, sel, value);
-}
-
 static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets value) {
     SEL sel = NSSelectorFromString(selectorName);
     if (![object respondsToSelector:sel]) return;
     ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(object, sel, value);
 }
 
+static UIEdgeInsets SLRotateInsets(UIEdgeInsets insets, UIInterfaceOrientation orientation) {
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeLeft:
+            return UIEdgeInsetsMake(insets.left, 0, insets.right, insets.bottom);
+        case UIInterfaceOrientationLandscapeRight:
+            return UIEdgeInsetsMake(insets.left, insets.bottom, insets.right, 0);
+        default:
+            return insets;
+    }
+}
+
 /// 上游 UIKitHooks.m 的等价实现：swizzle FBScene 的 _performUpdateWithoutActivation:，
-/// 用 superview 的 safeAreaInsets 除以缩放比例写回 guest。iOS 18+ 的
-/// hostingController 路径必须带这个 swizzle，否则安全区错乱/FrontBoard 回调异常。
+/// 用 superview 的 safeAreaInsets 除以缩放比例写回 guest。iOS 18+ hosting 路径必须带。
 static BOOL SLHasRemoteSheetProviderSelector = NO;
 
 static void SLHookFBScenePerformUpdateWithoutActivation(id self, SEL _cmd,
@@ -84,14 +82,25 @@ static void SLHookFBScenePerformUpdateWithoutActivation(id self, SEL _cmd,
         updateBlock(settings, context);
         CGAffineTransform transform = view.transform;
         UIEdgeInsets orig = view.superview.safeAreaInsets;
+        NSInteger orientation = 0;
+        SEL oiSel = NSSelectorFromString(@"interfaceOrientation");
+        if ([settings respondsToSelector:oiSel]) {
+            orientation = ((NSInteger (*)(id, SEL))objc_msgSend)(settings, oiSel);
+        }
+        if (SLHasRemoteSheetProviderSelector &&
+            UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)orientation)) {
+            orig.top = 0;
+        }
         CGFloat sx = fabs(transform.a) > 0.01 ? fabs(transform.a) : 1.0;
         CGFloat sy = fabs(transform.d) > 0.01 ? fabs(transform.d) : 1.0;
         UIEdgeInsets insets = UIEdgeInsetsMake(orig.top / sy, orig.left / sx,
                                               orig.bottom / sy, orig.right / sx);
-        SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortrait:", insets);
-        if ([settings respondsToSelector:NSSelectorFromString(@"setSafeAreaEdgeInsets:")]) {
-            SLSetEdgeInsets(settings, @"setSafeAreaEdgeInsets:", insets);
+        SEL edgeSel = NSSelectorFromString(@"setSafeAreaEdgeInsets:");
+        if ([settings respondsToSelector:edgeSel]) {
+            ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(settings, edgeSel, insets);
         }
+        SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortrait:",
+                        SLRotateInsets(insets, (UIInterfaceOrientation)orientation));
     };
     ((void (*)(id, SEL, id))objc_msgSend)(
         self, NSSelectorFromString(@"hook__performUpdateWithoutActivation:"), wrapped);
@@ -115,6 +124,40 @@ static void SLUIKitFixesInit(void) {
     });
 }
 
+#pragma mark - SLVirtualWindowsHostView
+
+/// 对应上游 VirtualWindowsHostView：点空白区域把触摸透传给下面的 SwiftUI 界面。
+@implementation SLVirtualWindowsHostView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return (hit == self) ? nil : hit;
+}
+@end
+
+#pragma mark - 缩放手柄（对应上游 ResizeHandleView）
+
+@interface SLResizeHandleView : UIView
+@end
+@implementation SLResizeHandleView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.layer.masksToBounds = YES;
+        self.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
+                                UIViewAutoresizingFlexibleTopMargin;
+        UIView *bg = [[UIView alloc] initWithFrame:
+            CGRectMake(0, 0, frame.size.width * 1.414, frame.size.height * 1.414)];
+        bg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.2];
+        bg.center = CGPointMake(frame.size.width, frame.size.height);
+        bg.transform = CGAffineTransformMakeRotation(M_PI_4);
+        [self addSubview:bg];
+    }
+    return self;
+}
+@end
+
+#pragma mark - SLMultitaskSceneHost
+
 @interface SLMultitaskSceneHost ()
 @property (nonatomic) pid_t guestPID;
 @property (nonatomic, copy) NSString *dataUUID;
@@ -130,6 +173,19 @@ static void SLUIKitFixesInit(void) {
 @property (nonatomic) BOOL shutdownCalled;
 @property (nonatomic) BOOL hostingStarted;
 @property (nonatomic) NSInteger resizeToken;
+
+// 装饰层（对应 DecoratedAppSceneViewController）
+@property (nonatomic, strong) UIStackView *stackView;
+@property (nonatomic, strong) UINavigationBar *navigationBar;
+@property (nonatomic, strong) UINavigationItem *navigationItem;
+@property (nonatomic, strong) UIView *fixedPositionContentView;
+@property (nonatomic, strong) UIView *sceneHostView;
+@property (nonatomic, strong) SLResizeHandleView *resizeHandle;
+@property (nonatomic, strong) UIBarButtonItem *maximizeButton;
+@property (nonatomic) BOOL isMaximized;
+@property (nonatomic) CGRect originalFrame;
+@property (nonatomic) CGFloat scaleRatio;
+@property (nonatomic, strong) NSArray<NSLayoutConstraint *> *activatedVerticalConstraints;
 @end
 
 @implementation SLMultitaskSceneHost
@@ -142,47 +198,105 @@ static void SLUIKitFixesInit(void) {
         _guestPID = pid;
         _dataUUID = [dataUUID copy] ?: @"";
         _displayName = [displayName copy] ?: @"";
-        // 初始值：iOS 18+ 路径会用 presenter.identifier 覆盖。
         _sceneID = [NSString stringWithFormat:@"sceneID:LiveProcess-%@", _dataUUID];
+        _scaleRatio = 1.0;
+        _isMaximized = NO;
     }
     return self;
 }
 
+/// 对齐上游 setupDecoratedView：窗口是 UIStackView（导航栏 + 内容区），初始居中
+/// 320x480（竖）/ 480x320（横）+ 44 导航栏。
+- (void)loadView {
+    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.axis = UILayoutConstraintAxisVertical;
+    self.view = stack;
+    self.stackView = stack;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.blackColor;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SLUIKitFixesInit(); });
 
-    // 上游 AppSceneViewController：contentView 就是 hostingController.sceneViewController.view，
-    // 不再额外包一层 UIView。这里不创建 contentView，由 setUpHostingController 赋值。
-    // 黑底兜底由 self.view.backgroundColor 承担。
+    CGFloat navBarHeight = 44;
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIApplication.sharedApplication.statusBarOrientation);
+    CGRect frame = CGRectMake(0, 0, isLandscape ? 480 : 320, (isLandscape ? 320 : 480) + navBarHeight);
+    CGPoint center = self.view.superview.center;
+    if (center.x == 0 && center.y == 0) {
+        center = CGPointMake(UIScreen.mainScreen.bounds.size.width / 2,
+                             UIScreen.mainScreen.bounds.size.height / 2);
+    }
+    frame.origin = CGPointMake(center.x - frame.size.width / 2, center.y - frame.size.height / 2);
 
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setTitle:@"关闭" forState:UIControlStateNormal];
-    [close setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    close.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
-    close.layer.cornerRadius = 15;
-    close.translatesAutoresizingMaskIntoConstraints = NO;
-    [close addTarget:self action:@selector(shutdown) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:close];
+    self.view.frame = frame;
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.layer.cornerRadius = 10;
+    self.view.layer.masksToBounds = YES;
+    self.view.layer.borderWidth = 1;
+    self.view.layer.borderColor = UIColor.secondarySystemBackgroundColor.CGColor;
 
-    UILabel *title = [[UILabel alloc] init];
-    title.text = self.displayName;
-    title.textColor = [UIColor colorWithWhite:1 alpha:0.86];
-    title.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.userInteractionEnabled = NO;
-    [self.view addSubview:title];
+    // 导航栏：标题 + 关闭(红)/最大化(绿)/最小化(黄)
+    UINavigationBar *nav = [[UINavigationBar alloc]
+        initWithFrame:CGRectMake(0, 0, frame.size.width, navBarHeight)];
+    nav.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UINavigationItem *item = [[UINavigationItem alloc] initWithTitle:self.displayName];
+    nav.items = @[item];
+    self.navigationBar = nav;
+    self.navigationItem = item;
 
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [close.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [close.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [close.widthAnchor constraintEqualToConstant:58],
-        [close.heightAnchor constraintEqualToConstant:30],
-        [title.leadingAnchor constraintEqualToAnchor:close.trailingAnchor constant:8],
-        [title.centerYAnchor constraintEqualToAnchor:close.centerYAnchor],
-    ]];
+    UIBarButtonItem *minimize = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"minus.circle"]
+                style:UIBarButtonItemStylePlain target:self action:@selector(minimizeWindow)];
+    minimize.tintColor = UIColor.systemYellowColor;
+    UIImage *maxImage = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
+    self.maximizeButton = [[UIBarButtonItem alloc]
+        initWithImage:maxImage style:UIBarButtonItemStylePlain
+               target:self action:@selector(maximizeWindow)];
+    self.maximizeButton.tintColor = UIColor.systemGreenColor;
+    UIBarButtonItem *close = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+                              target:self action:@selector(shutdown)];
+    close.tintColor = UIColor.systemRedColor;
+    item.rightBarButtonItems = @[close, self.maximizeButton, minimize];
+
+    UIPanGestureRecognizer *move = [[UIPanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(moveWindow:)];
+    move.minimumNumberOfTouches = 1;
+    move.maximumNumberOfTouches = 1;
+    [nav addGestureRecognizer:move];
+
+    // 内容区：fixedPositionContentView（占满剩余）+ sceneHostView（guest 场景容器）
+    CGRect contentFrame = CGRectMake(0, 0, frame.size.width, frame.size.height - navBarHeight);
+    UIView *fixed = [[UIView alloc] initWithFrame:contentFrame];
+    fixed.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    UIView *sceneHost = [[UIView alloc] initWithFrame:contentFrame];
+    // 对齐上游 _appSceneVC.view：关掉 autoresizing，交给 updateVerticalConstraints 的
+    // Auto Layout 约束控制尺寸（否则两套布局系统冲突，guest 拿到的 bounds 会错）。
+    sceneHost.translatesAutoresizingMaskIntoConstraints = NO;
+    self.sceneHostView = sceneHost;
+    [fixed addSubview:sceneHost];
+    self.fixedPositionContentView = fixed;
+
+    self.stackView.axis = UILayoutConstraintAxisVertical;
+    [self.stackView addArrangedSubview:nav];
+    [self.stackView addArrangedSubview:fixed];
+    [self.stackView sendSubviewToBack:fixed];
+
+    // 缩放手柄
+    UIPanGestureRecognizer *resize = [[UIPanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(resizeWindow:)];
+    resize.minimumNumberOfTouches = 1;
+    resize.maximumNumberOfTouches = 1;
+    self.resizeHandle = [[SLResizeHandleView alloc]
+        initWithFrame:CGRectMake(frame.size.width - navBarHeight,
+                                 frame.size.height - navBarHeight, navBarHeight, navBarHeight)];
+    [self.resizeHandle addGestureRecognizer:resize];
+    [self.view addSubview:self.resizeHandle];
+
+    [self updateVerticalConstraints];
+    self.originalFrame = frame;
 }
 
 - (void)startHosting {
@@ -203,12 +317,11 @@ static void SLUIKitFixesInit(void) {
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"多窗口场景创建失败"}];
 }
 
-/// 本 App 最低支持 iOS 26，移除 iOS 18 以下兼容分支：只走上游 iOS 18+
-/// 的 _UISceneHostingController 路径（逐行对齐 AppSceneViewController.m）。
+#pragma mark - Scene 托管（对齐上游 AppSceneViewController hosting 路径）
+
 - (void)setUpScene {
     if (self.shutdownCalled) return;
     @try {
-        SLUIKitFixesInit();
         if (self.guestPID <= 0) {
             [self reportReady:[self errorWithMessage:@"LiveProcess 没有返回有效 PID"]];
             return;
@@ -236,7 +349,6 @@ static void SLUIKitFixesInit(void) {
             return;
         }
 
-        // 强类型注册 audit token：audit_token_t 是结构体，避免 objc_msgSend 变参错位。
         SLFBProcessManager *manager = (SLFBProcessManager *)((id (*)(id, SEL))objc_msgSend)(
             managerClass, NSSelectorFromString(@"sharedInstance"));
         audit_token_t token = processHandle.auditToken;
@@ -263,7 +375,6 @@ static void SLUIKitFixesInit(void) {
     }
 }
 
-/// 逐行对照上游 setUpAppPresenter 的 iOS 18+ 分支。
 - (void)setUpHostingControllerWithProcessIdentity:(id)processIdentity
                                    specification:(id)specification {
     Class configClass = SLPrivateClass(@"_UISceneHostingControllerAdvancedConfiguration");
@@ -273,7 +384,6 @@ static void SLUIKitFixesInit(void) {
         return;
     }
 
-    // 上游：先 alloc 再调实例方法 initWithProcessIdentity:。
     id configInstance = ((id (*)(id, SEL))objc_msgSend)(
         configClass, NSSelectorFromString(@"alloc"));
     SLSLSceneHostingControllerAdvancedConfiguration *config =
@@ -285,16 +395,13 @@ static void SLUIKitFixesInit(void) {
     }
     config.sceneSpecification = specification;
 
-    // 上游：iOS 18–26 需要这个扩展修复事件延迟；27 起系统自动加。
     if (@available(iOS 27.0, *)) {
-        // no additionalExtensions
+        // 27 起系统自动加 event deferring，不需要 additionalExtensions
     } else {
         Class deferring = SLPrivateClass(@"_UISceneHostingEventDeferringExtension");
         if (deferring) config.additionalExtensions = [NSOrderedSet orderedSetWithObject:deferring];
     }
 
-    // 关键修复：initWithAdvancedConfiguration: 是实例方法，必须先 alloc。
-    // 之前直接在 Class 上调用，报 unrecognized selector sent to class。
     id hostingInstance = ((id (*)(id, SEL))objc_msgSend)(
         hostingClass, NSSelectorFromString(@"alloc"));
     id hosting = ((id (*)(id, SEL, id))objc_msgSend)(
@@ -305,7 +412,7 @@ static void SLUIKitFixesInit(void) {
     }
     self.hostingController = hosting;
 
-    // 上游明确警告：不要用 hostingController.sceneView，会破坏 iOS 26 的键盘焦点。
+    // 上游明确警告：不要用 hostingController.sceneView（破坏 iOS 26 键盘焦点）。
     UIViewController *sceneVC = ((id (*)(id, SEL))objc_msgSend)(
         hosting, NSSelectorFromString(@"sceneViewController"));
     UIView *sceneView = sceneVC.view;
@@ -314,7 +421,6 @@ static void SLUIKitFixesInit(void) {
         return;
     }
     self.sceneViewController = sceneVC;
-    // 上游：contentView 就是 sceneViewController.view（不是额外包一层）。
     self.contentView = sceneView;
     sceneView.clipsToBounds = NO;
 
@@ -369,8 +475,6 @@ static void SLUIKitFixesInit(void) {
             parameters, NSSelectorFromString(@"updateClientSettingsWithBlock:"), updateClientSettings);
     }];
 
-    // 上游：iOS 27 需要 _UISceneEventDeferringHostComponent 才能让键盘焦点工作。
-    // 26 上取到组件但不改属性（上游只在 27 分支设置）。
     id component = SLObject(hosting, @"_eventDeferringComponent");
     if (@available(iOS 27.0, *)) {
         if (component) {
@@ -379,53 +483,88 @@ static void SLUIKitFixesInit(void) {
         }
     }
 
-    // 上游顺序：先 addChild + addSubview，再 anchorPoint/position=0，
-    // 再由 appSceneVCWillActivateScene delegate 设初始 frame（我们直接算）。
+    // 装饰层：sceneHostView 等价上游 appSceneVC.view（被 Auto Layout 约束），
+    // sceneView 等价上游 contentView（hosting sceneViewController.view）——只用 frame，
+    // 不能再加 Auto Layout 约束，否则会覆盖 activateSceneWithBlock 写回的 frame。
     [self addChildViewController:sceneVC];
-    [self.view insertSubview:sceneView atIndex:0];
+    [self.sceneHostView insertSubview:sceneView atIndex:0];
     [sceneVC didMoveToParentViewController:self];
 
-    // 上游 235-236 行：去掉这层会导致 guest 内容偏移/黑屏。
-    sceneView.layer.anchorPoint = CGPointMake(0, 0);
-    sceneView.layer.position = CGPointMake(0, 0);
-
-    // 初始 frame：iOS 18+ 路径必须写 contentView.frame，hostingController 会同步给 guest。
-    [self applyInitialFrameToScene];
+    // 上游 appSceneVCWillActivateScene：完整设置 frame / insets / orientation / foreground。
+    [self activateSceneWithBlock:nil];
 
     [self registerSettingsDiffAction];
 
-    NSLog(@"[SLtool] 多窗口场景已建立（hosting）pid=%d uuid=%@ sceneID=%@",
+    NSLog(@"[SLtool] 多窗口场景已建立（virtualWindow）pid=%d uuid=%@ sceneID=%@",
           self.guestPID, self.dataUUID, self.sceneID);
     [self reportReady:nil];
 }
 
-/// 严格对齐上游 AppSceneViewController 的 `updateSettingsWithBlock:`（315-335 行）：
-/// hosting 路径（_hostingController 存在）时，绝大多数 settings 由 hostingController
-/// 自动管理，我们唯一要做的是把计算出的 frame 写到 contentView.frame —— hostingController
-/// 内部会把 view.frame 同步给 guest 场景。**绝不能**在这里直接对 FBScene 调
-/// updateSettingsWithBlock 改 frame，那样 hostingController 不认，guest 会拿到错误尺寸而黑屏。
-- (void)applyInitialFrameToScene {
+/// 对齐上游 DecoratedAppSceneViewController 的 appSceneVC/didUpdateFromSettings：
+/// 在临时 settings 上跑完整 block，再按 updateSettingsWithBlock（315-335 行）把 frame
+/// 写回 contentView.frame（hosting 路径不直接对 FBScene 改 frame）。
+- (void)activateSceneWithBlock:(void (^ _Nullable)(SLSLApplicationSceneSettings *))extraBlock {
+    id scene = self.scene;
     UIView *contentView = self.contentView;
-    if (!contentView) return;
+    if (!scene || !contentView) return;
+
+    // 保证 sceneHostView.bounds 已由 Auto Layout 算出，否则 frame 为 0 → guest 黑屏。
+    [self.view layoutIfNeeded];
 
     NSInteger interfaceOrientation =
-        (NSInteger)self.view.window.windowScene.interfaceOrientation;
-    if (interfaceOrientation == 0) {
-        interfaceOrientation = (NSInteger)UIApplication.sharedApplication.statusBarOrientation;
+        (NSInteger)UIApplication.sharedApplication.statusBarOrientation;
+    UIEdgeInsets windowInsets = self.view.window.safeAreaInsets;
+
+    void (^update)(SLSLApplicationSceneSettings *) = ^(SLSLApplicationSceneSettings *settings) {
+        settings.userInterfaceStyle = (NSInteger)self.view.traitCollection.userInterfaceStyle;
+        settings.interfaceOrientation = interfaceOrientation;
+        settings.deviceOrientation = (NSInteger)UIDevice.currentDevice.orientation;
+        settings.foreground = YES;
+
+        if (self.isMaximized) {
+            settings.peripheryInsets = UIEdgeInsetsMake(0, windowInsets.left,
+                                                        windowInsets.bottom, windowInsets.right);
+            settings.safeAreaInsetsPortrait = SLRotateInsets(windowInsets,
+                                                             (UIInterfaceOrientation)interfaceOrientation);
+        } else {
+            // 上游 569-570：窗口模式清掉 insets，避免挡住 app 顶部
+            settings.peripheryInsets = UIEdgeInsetsZero;
+            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
+        }
+
+        CGRect bounds = self.sceneHostView.bounds;
+        CGRect frame;
+        if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)interfaceOrientation)) {
+            frame = CGRectMake(0, 0, bounds.size.height, bounds.size.width);
+        } else {
+            frame = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
+        }
+        settings.frame = frame;
+        if (extraBlock) extraBlock(settings);
+    };
+
+    // 上游：[self.presenter.scene.settings mutableCopy]，在副本上跑 block，不动原 settings。
+    id rawSettings = SLObject(scene, @"settings");
+    SLSLApplicationSceneSettings *temp = nil;
+    if ([rawSettings respondsToSelector:NSSelectorFromString(@"mutableCopy")]) {
+        temp = (SLSLApplicationSceneSettings *)[rawSettings mutableCopy];
     }
-    CGRect frame = self.view.bounds;
+    if (!temp) {
+        temp = (SLSLApplicationSceneSettings *)[[SLPrivateClass(@"UIMutableApplicationSceneSettings") alloc] init];
+    }
+    update(temp);
+    CGRect frame = temp.frame;
     if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)interfaceOrientation)) {
-        frame = CGRectMake(0, 0, frame.size.height, frame.size.width);
-    } else {
-        frame = CGRectMake(0, 0, frame.size.width, frame.size.height);
+        frame = CGRectMake(frame.origin.x, frame.origin.y, frame.size.height, frame.size.width);
     }
-    // 上游 329 行：discard position。配合 anchorPoint=(0,0)，view 从左上角铺满。
     frame.origin = CGPointZero;
     contentView.frame = frame;
 }
 
-/// 对齐上游 viewWillLayoutSubviews -> updateFrameWithSettingsBlock：宿主窗口
-/// 尺寸变化（旋转/分屏）时同步 guest 场景 frame。0.05 秒防抖，避免连续布局抖动。
+- (void)applyInitialFrameToScene {
+    [self activateSceneWithBlock:nil];
+}
+
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     if (self.shutdownCalled || !self.scene) return;
@@ -434,7 +573,7 @@ static void SLUIKitFixesInit(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (token == self.resizeToken && !self.shutdownCalled) {
-            [self applyInitialFrameToScene];
+            [self activateSceneWithBlock:nil];
         }
     });
 }
@@ -448,7 +587,6 @@ static void SLUIKitFixesInit(void) {
     }
 }
 
-/// 对应 UIScene 的 _UISceneSettingsDiffAction，宿主窗口变化时把新 frame 交给 guest。
 - (void)_performActionsForUIScene:(UIScene *)scene
              withUpdatedFBSScene:(id)fbsScene
                      settingsDiff:(id)diff
@@ -457,24 +595,129 @@ static void SLUIKitFixesInit(void) {
                lifecycleActionType:(uint32_t)actionType {
     if (self.shutdownCalled || !self.scene) return;
     if (!diff) return;
-    [self applyInitialFrameToScene];
+    [self activateSceneWithBlock:nil];
 }
+
+#pragma mark - 装饰窗口交互（对齐 DecoratedAppSceneViewController）
+
+- (void)moveWindow:(UIPanGestureRecognizer *)sender {
+    if (self.isMaximized) return;
+    CGPoint point = [sender translationInView:self.view];
+    [sender setTranslation:CGPointZero inView:self.view];
+    CGPoint center = self.view.center;
+    self.view.center = CGPointMake(center.x + point.x, center.y + point.y);
+    [self updateOriginalFrame];
+}
+
+- (void)resizeWindow:(UIPanGestureRecognizer *)sender {
+    if (self.isMaximized) return;
+    CGPoint point = [sender translationInView:self.view];
+    [sender setTranslation:CGPointZero inView:self.view];
+    CGRect frame = self.view.frame;
+    frame.size.width = MAX(50, frame.size.width + point.x);
+    frame.size.height = MAX(50, frame.size.height + point.y);
+    self.view.frame = frame;
+    [self updateOriginalFrame];
+}
+
+- (void)updateOriginalFrame {
+    if (self.isMaximized) return;
+    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+    if (maxFrame.size.width <= 0 || maxFrame.size.height <= 0) return;
+    CGRect f = self.view.frame;
+    self.originalFrame = CGRectMake(f.origin.x / maxFrame.size.width,
+                                    f.origin.y / maxFrame.size.height,
+                                    f.size.width, f.size.height);
+}
+
+- (void)updateVerticalConstraints {
+    [self.view layoutIfNeeded];
+    CGFloat navBarHeight = 44;
+    self.navigationBar.alpha = 1;
+    self.navigationBar.hidden = NO;
+    [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
+    self.activatedVerticalConstraints = @[
+        [self.sceneHostView.topAnchor constraintEqualToAnchor:self.fixedPositionContentView.topAnchor],
+        [self.sceneHostView.bottomAnchor constraintEqualToAnchor:self.fixedPositionContentView.bottomAnchor],
+        [self.sceneHostView.leadingAnchor constraintEqualToAnchor:self.fixedPositionContentView.leadingAnchor],
+        [self.sceneHostView.trailingAnchor constraintEqualToAnchor:self.fixedPositionContentView.trailingAnchor],
+        [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight],
+    ];
+    [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
+    [self.view layoutIfNeeded];
+}
+
+- (void)minimizeWindow {
+    if (self.view.hidden) return;
+    [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        self.view.alpha = 0;
+        self.view.transform = CGAffineTransformMakeScale(0.1, 0.1);
+    } completion:^(BOOL finished) {
+        if (!finished) return;
+        self.view.hidden = YES;
+        self.view.transform = CGAffineTransformIdentity;
+        [self.view.superview sendSubviewToBack:self.view];
+    }];
+}
+
+- (void)maximizeWindow {
+    [self.view layoutIfNeeded];
+    if (self.isMaximized) {
+        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+        CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width,
+                                     self.originalFrame.origin.y * maxFrame.size.height,
+                                     self.originalFrame.size.width, self.originalFrame.size.height);
+        [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            self.view.frame = newFrame;
+            self.view.layer.borderWidth = 1;
+            self.resizeHandle.alpha = 1;
+            [self activateSceneWithBlock:nil];
+            [self.view layoutIfNeeded];
+        } completion:^(BOOL finished) {
+            self.isMaximized = NO;
+            self.maximizeButton.image = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
+        }];
+    } else {
+        [self updateOriginalFrame];
+        [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            self.isMaximized = YES;
+            self.view.layer.borderWidth = 0;
+            self.resizeHandle.alpha = 0;
+            CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+            self.view.frame = maxFrame;
+            [self activateSceneWithBlock:nil];
+            [self.view layoutIfNeeded];
+        } completion:^(BOOL finished) {
+            self.maximizeButton.image = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle"];
+        }];
+    }
+}
+
+- (void)bringToFront {
+    if (!self.view.window) return;
+    self.view.hidden = NO;
+    self.view.alpha = 1;
+    [self.view.superview bringSubviewToFront:self.view];
+}
+
+- (void)setMinimized:(BOOL)minimized {
+    if (minimized) {
+        self.view.hidden = YES;
+    } else {
+        [self bringToFront];
+    }
+}
+
+#pragma mark - 清理（对齐上游 appTerminationCleanUp）
 
 - (void)shutdown {
     if (self.shutdownCalled) return;
     self.shutdownCalled = YES;
 
-    // 上游 appTerminationCleanUp：所有 scene 拆链放进 dispatch_async 主队列，
-    // 避免在当前触摸事件 / dealloc 栈里同步销毁 scene 造成重入崩溃。
-    // 这里用强引用捕获 self：launcher.terminate 会拆 window.rootViewController，
-    // 移除 window 对 host 的持有；block 强持有可保证 cleanup 执行时 self 仍存活。
-    // 一次性 GCD block 执行完即释放，不构成循环引用。
     dispatch_async(dispatch_get_main_queue(), ^{
         [self cleanupScene];
     });
 
-    // 触发 launcher 的完整回收（kill 进程 + 移除快捷栏图标 + 拆 window + 恢复 key window）。
-    // 先置 nil 再调局部 block，避免 launcher.terminate → sceneHost.shutdown 重入。
     void (^onTerminate)(void) = self.onTerminate;
     self.onTerminate = nil;
     @try { if (onTerminate) onTerminate(); }
@@ -483,8 +726,6 @@ static void SLUIKitFixesInit(void) {
     }
 }
 
-/// 对齐上游 appTerminationCleanUp 内部：先 destroyScene，再 invalidate hostingController，
-/// 再 removeFromParentViewController。顺序不能反。
 - (void)cleanupScene {
     @try {
         UIScene *hostScene = self.view.window.windowScene;
@@ -497,7 +738,7 @@ static void SLUIKitFixesInit(void) {
     }
 
     @try {
-        // 1) 先 destroy scene（上游 348 行）
+        // 上游顺序：先 destroyScene，再 invalidate hostingController，再 removeFromParent。
         if (self.sceneID.length > 0) {
             Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
             if (sceneManagerClass) {
@@ -510,13 +751,11 @@ static void SLUIKitFixesInit(void) {
                 }
             }
         }
-        // 2) 再 invalidate hostingController（上游 352 行）
         if (self.hostingController &&
             [self.hostingController respondsToSelector:NSSelectorFromString(@"invalidate")]) {
             ((void (*)(id, SEL))objc_msgSend)(self.hostingController,
                                              NSSelectorFromString(@"invalidate"));
         }
-        // 3) 最后 removeFromParentViewController（上游 353 行）
         [self.sceneViewController removeFromParentViewController];
     } @catch (NSException *exception) {
         NSLog(@"[SLtool] 多窗口场景销毁异常（已忽略）：%@", exception.reason ?: @"-");
