@@ -604,7 +604,10 @@ final class ContainerManager: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    func remove(_ app: ContainerApp) {
+    /// 卸载应用。目录删除放在后台，完成后回调 `completion`（主线程），
+    /// 调用方必须在回调里刷新缓存统计 —— 之前是「点删除 → 立刻 refreshCacheSize」，
+    /// 统计跑在删除前面，缓存页就会继续显示已经卸载的「容器应用副本」。
+    func remove(_ app: ContainerApp, completion: (() -> Void)? = nil) {
         // 老记录的 folder 可能是空串 —— 那时 appendingPathComponent("") 得到的就是 root 本身，
         // 一删就是把整个容器清空。先兜底推导，再确认目标不是 root。
         let folder = app.folder.isEmpty
@@ -619,6 +622,7 @@ final class ContainerManager: ObservableObject {
         // dataUUID(for:) 会回退去读应用包里的 LCAppInfo.plist，所以必须在删目录前收集。
         // 用 existingDataDirectory 而不是 dataDirectory：后者不存在时会新建空目录。
         let dataDir = existingDataDirectory(for: app)
+        let symlinkName = folder
 
         // 顺序很关键：先把记录摘掉并落盘，再删目录。
         // 以前是「先同步删目录、后保存」，容器动辄几百 MB、几万个文件，
@@ -633,23 +637,28 @@ final class ContainerManager: ObservableObject {
 
         // 这个 App 的专属插件目录（LCTweakFolder）也一并清掉
         AppTweakStore.removeData(for: app)
-        // 即使应用包目录因为兜底保护不能删（folder 为空指向 root），
+
+        // 目录删除完成后统一做一次孤儿清理 + 回调。即使 folder 为空指向 root，
         // guest 数据容器仍要清理 —— 它是独立路径，删它不会误伤容器根目录。
-        guard safeToDelete else {
-            if let dataDir {
-                let label = dataDir.lastPathComponent
-                Task.detached(priority: .utility) {
-                    ContainerManager.deleteDirectory(dataDir)
-                    LogStore.shared.info("guest 数据容器已清理：\(label)")
-                }
-            }
-            return
-        }
+        let dataRoot = self.dataRoot
+        let keepUUIDs = Set(self.apps.compactMap { self.dataUUID(for: $0) })
         Task.detached(priority: .utility) {
-            ContainerManager.deleteDirectory(dir)
+            if safeToDelete {
+                ContainerManager.deleteDirectory(dir)
+            }
             if let dataDir {
                 ContainerManager.deleteDirectory(dataDir)
                 LogStore.shared.info("guest 数据容器已清理：\(dataDir.lastPathComponent)")
+            }
+            // 多窗口启动会在 ~/Documents/Applications/<folder> 建一条符号链接，
+            // 卸载时必须一起删掉，否则缓存页的目录枚举还会碰到它。
+            ContainerManager.deleteDirectory(
+                AppPaths.documents.appendingPathComponent("Applications", isDirectory: true)
+                    .appendingPathComponent(symlinkName, isDirectory: true)
+            )
+            ContainerManager.pruneOrphanDataDirectories(dataRoot: dataRoot, keepUUIDs: keepUUIDs)
+            if let completion {
+                Task { @MainActor in completion() }
             }
         }
     }
@@ -682,14 +691,27 @@ final class ContainerManager: ObservableObject {
         }
     }
 
-    /// 清空容器（缓存管理页「容器应用副本」使用）
-    func removeAll() {
+    /// 清掉没有应用记录引用的 guest 数据目录。
+    /// 卸载的单次删除可能失败（只读 / 正在被进程占用），缓存页就会一直显示副本；
+    /// 这里按"记录里还有没有这个 UUID"再兜一次底。
+    private nonisolated static func pruneOrphanDataDirectories(dataRoot: URL, keepUUIDs: Set<String>) {
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(at: dataRoot,
+                                                         includingPropertiesForKeys: nil) else { return }
+        for dir in children where !keepUUIDs.contains(dir.lastPathComponent) {
+            deleteDirectory(dir)
+        }
+    }
+
+    /// 清空容器（缓存管理页「容器应用副本」使用）。
+    /// 同样在删除完成后回调，缓存页必须等回调再统计，否则会显示清理前的旧体积。
+    func removeAll(completion: (() -> Void)? = nil) {
         let root = self.root
         let dataRoot = self.dataRoot
         // 记录一删，UI 上就再没有入口能删 guest 数据目录了，必须趁现在收集好。
         // 只删 Documents/Apps 会把聊天记录、图片缓存这些真正占空间的东西
         // 变成永久孤儿目录，缓存页显示"已释放 X MB"但空间不见少。
-        let dataDirs = apps.compactMap { dataDirectory(for: $0) }
+        let dataDirs = apps.compactMap { existingDataDirectory(for: $0) }
         apps.removeAll()
         save()
         // 同样：先清记录再后台删目录，避免主线程被几万个文件拖到被系统杀掉
@@ -699,7 +721,12 @@ final class ContainerManager: ObservableObject {
             for dir in dataDirs {
                 ContainerManager.deleteDirectory(dir)
             }
+            // 清掉历史遗留的孤儿数据容器（记录早就没了，但目录还在）
+            ContainerManager.pruneOrphanDataDirectories(dataRoot: dataRoot, keepUUIDs: [])
             try? FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+            if let completion {
+                Task { @MainActor in completion() }
+            }
         }
         LogStore.shared.info("容器副本与 \(dataDirs.count) 个 guest 数据目录已清理")
     }

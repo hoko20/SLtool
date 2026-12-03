@@ -136,6 +136,9 @@ struct CacheView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(SLTheme.background)
+        // 每次进页面都重新量一次：后台删除已完成、但页面还停留在旧尺寸时，
+        // 这里会把「容器应用副本」纠正成真实的 0，而不是让用户以为没卸载干净。
+        .onAppear { model.refreshCacheSize() }
         .navigationTitle("缓存管理")
         .navigationBarTitleDisplayMode(.inline)
         .overlay {

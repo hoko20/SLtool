@@ -337,6 +337,15 @@ static void SLUIKitFixesInit(void) {
 - (void)startHosting {
     if (self.hostingStarted || self.shutdownCalled) return;
     self.hostingStarted = YES;
+    // 上游 DecoratedAppSceneViewController 在 setupDecoratedView 末尾就 layoutIfNeeded，
+    // scene 初始化前必须让 Auto Layout 把 sceneHostView 撑出真实尺寸；
+    // 否则首帧 frame 是 0×0，guest 只闪一下就什么都没有。
+    [self.view layoutIfNeeded];
+    SLHostTrace(@"startHosting pid=%d view=%@ sceneHost=%@ nav=%@",
+                self.guestPID,
+                NSStringFromCGRect(self.view.frame),
+                NSStringFromCGRect(self.sceneHostView.frame),
+                NSStringFromCGRect(self.navigationBar.frame));
     [self setUpScene];
 }
 
@@ -544,6 +553,20 @@ static void SLUIKitFixesInit(void) {
     // 否则 FBSSceneObserver 优先级问题会让 guest 停在非活跃态 → 白屏。
     [self forceForeground];
 
+    // 上游靠 FBSSceneObserver 连续推送 settings 来维持前台；宿主侧初次建场景时
+    // 这些事件可能还没到，guest 先显示一下就退回非活跃态（用户看到"闪一下消失"）。
+    // 在关键时间窗补几次 foreground + frame，token 保证窗口关闭/缩放后不会写脏数据。
+    NSInteger token = self.resizeToken;
+    for (NSNumber *delay in @[@0.1, @0.5, @1.5]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (self.shutdownCalled || token != self.resizeToken) return;
+            [self forceForeground];
+            [self activateSceneWithBlock:nil];
+        });
+    }
+
     NSLog(@"[SLtool] 多窗口场景已建立（virtualWindow）pid=%d uuid=%@ sceneID=%@",
           self.guestPID, self.dataUUID, self.sceneID);
     // 宿主侧 scene 已建好；若仍白屏，说明 guest 进程没把 window 绑到这个 scene。
@@ -663,7 +686,8 @@ static void SLUIKitFixesInit(void) {
 
 - (void)registerSettingsDiffAction {
     SEL registerSel = NSSelectorFromString(@"_registerSettingsDiffActionArray:forKey:");
-    UIScene *hostScene = self.view.window.windowScene;
+    UIScene *hostScene = self.view.window.windowScene
+        ?: UIApplication.sharedApplication.keyWindow.windowScene;
     if ([hostScene respondsToSelector:registerSel]) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(
             hostScene, registerSel, @[self], self.sceneID);
@@ -677,10 +701,12 @@ static void SLUIKitFixesInit(void) {
                  transitionContext:(id)context
                lifecycleActionType:(uint32_t)actionType {
     if (self.shutdownCalled) return;
-    // 上游 AppSceneViewController 250-253：进程已退出时自动清理。
+    // 上游在场景事件里检查 isAppRunning；但 SLtool 的 PID 来自 NSExtension/XPC 两条
+    // 不同链路，挂起瞬间 kill(pid,0) 会短暂失败。之前在这里直接 shutdown，正是
+    // "窗口显示一下又消失"的来源。进程真正退出由 XPC/NSExtension 回调收尾，
+    // 这里只记 trace，不主动拆窗口。
     if (self.guestPID > 0 && kill(self.guestPID, 0) != 0) {
-        [self shutdown];
-        return;
+        SLHostTrace(@"场景事件时 guest 进程暂不可达 pid=%d（不主动关闭窗口）", self.guestPID);
     }
     if (!diff) return;
     // 收到宿主 scene 的 settings 变化时，同样把 guest 拉回前台（对齐上游
@@ -880,6 +906,7 @@ static void SLUIKitFixesInit(void) {
     // 对齐上游 appSceneVCAppDidExit：最后才把装饰窗口从层级移除。
     UIView *view = self.view;
     if (view.superview) [view removeFromSuperview];
+    if (self.parentViewController) [self removeFromParentViewController];
 }
 
 - (void)dealloc {

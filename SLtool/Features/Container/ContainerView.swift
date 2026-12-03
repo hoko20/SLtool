@@ -890,8 +890,12 @@ struct ContainerView: View {
         confirmDelete = nil
         // 先让弹窗退场，再驱动行删除：两步同时在一次布局里发生最容易出现残影
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            manager.remove(app)
-            model.refreshCacheSize()
+            // 删除走后台任务，缓存统计必须等目录删完再做，否则卸载后
+            // 「容器应用副本」还会显示旧体积。
+            let model = self.model
+            manager.remove(app) {
+                model.refreshCacheSize()
+            }
         }
     }
 

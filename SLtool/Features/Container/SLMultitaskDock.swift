@@ -3,25 +3,13 @@ import SwiftUI
 import UIKit
 import Darwin
 
-/// 快捷栏窗口默认整屏透明；这个容器只允许快捷栏那一小块接收点击，
-/// 其余区域必须把触摸透传给下面的 guest 窗口，否则 guest 整个界面都点不动。
-private final class SLDockHitView: UIView {
-    var hitFrame: CGRect = .zero
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        hitFrame.contains(point)
-    }
-}
-
-private final class SLDockContainerViewController: UIViewController {
-    let hitView = SLDockHitView()
-    override func loadView() { view = hitView }
-}
-
 /// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
 ///
-/// 与 LiveContainer 一致：点「在新窗口打开」的那一刻就把图标挂到快捷栏，
-/// 启动中显示占位（半透明 + 转圈），成功后再绑定真实进程，失败则移除。
-/// 这样启动过程也有可见反馈，窗口一旦被盖住也随时能从快捷栏找回来。
+/// 这里严格按上游实现：不另建 UIWindow，而是把 hostingController.view 直接加到
+/// 当前前台 UIWindow 上。之前用「新建透明窗口 + 不 makeKeyAndVisible」的方式，
+/// iOS 不会稳定地把根视图渲染出来，表现就是图标完全不显示；而且 hitFrame 用的是
+/// 屏幕坐标，UIKit 传入的是视图自身坐标，点整个栏都收不到事件。
+/// 直接挂到 keyWindow 后，视图本身就是 74pt 宽的条，命中区域天然正确。
 @MainActor
 final class SLMultitaskDock: ObservableObject {
 
@@ -40,8 +28,8 @@ final class SLMultitaskDock: ObservableObject {
     @Published private(set) var apps: [Entry] = []
     @Published var isCollapsed = false
 
-    private var window: UIWindow?
-    private var container: SLDockContainerViewController?
+    /// 这里只是「当前主窗口」的弱引用，不再创建独立窗口。
+    private weak var window: UIWindow?
     private var hosting: UIHostingController<AnyView>?
     private var watchdog: Timer?
 
@@ -49,7 +37,7 @@ final class SLMultitaskDock: ObservableObject {
     func addPending(id: String, name: String, icon: Data?) {
         guard !apps.contains(where: { $0.id == id }) else { return }
         apps.append(Entry(id: id, name: name, icon: icon, launcher: nil, pending: true))
-        ensureWindow()
+        ensureDockView()
         layout()
         startWatchdog()
     }
@@ -64,6 +52,7 @@ final class SLMultitaskDock: ObservableObject {
             apps.append(Entry(id: id, name: id, icon: nil, launcher: launcher, pending: false))
         }
         installCallbacks(id: id, launcher: launcher)
+        ensureDockView()
         layout()
     }
 
@@ -103,7 +92,7 @@ final class SLMultitaskDock: ObservableObject {
             apps[index].minimized = true
             launcher.setMinimized(true)
         }
-        if let front = UIApplication.shared.windows.first(where: { $0.windowLevel == UIWindow.Level.normal }) {
+        if let front = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) {
             front.makeKeyAndVisible()
         }
     }
@@ -129,8 +118,36 @@ final class SLMultitaskDock: ObservableObject {
         UIView.animate(withDuration: 0.18) { hosting.view.frame = frame }
     }
 
+    /// 把快捷栏视图挂到主窗口。与上游 MultitaskDockManager.showDock 一致。
+    private func ensureDockView() {
+        // 前台可能刚切换过窗口，每次都重新找一次 keyWindow，避免挂在已废弃的窗口上。
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first
+        let key = scene?.windows.first(where: { $0.isKeyWindow })
+            ?? scene?.windows.first
+            ?? UIApplication.shared.windows.first(where: { $0.isKeyWindow })
+        guard let key else { return }
+
+        if hosting == nil {
+            let controller = UIHostingController(
+                rootView: AnyView(SLMultitaskDockView().environmentObject(self))
+            )
+            controller.view.backgroundColor = .clear
+            hosting = controller
+        }
+        guard let view = hosting?.view else { return }
+        if view.superview !== key {
+            key.addSubview(view)
+        }
+        // 上游把 dock 加在 keyWindow 上（在 rootViewController.view 之上），
+        // 这样它永远盖住 guest 虚拟窗口，不需要额外的 UIWindow / windowLevel。
+        window = key
+    }
+
     /// 重新计算窗口尺寸/位置。没有窗口时（全部关闭）直接隐藏。
     func layout() {
+        ensureDockView()
         guard let hosting, let window else { return }
         let icon: CGFloat = 44
         let button: CGFloat = 34
@@ -147,34 +164,8 @@ final class SLMultitaskDock: ObservableObject {
             ? screen.width - width - 4 : 4
         let y = min(max(56, screen.height - height - 24),
                    max(56, frame.isEmpty ? (screen.height - height) / 2 : frame.midY - height / 2))
-        let targetFrame = CGRect(x: x, y: y, width: width, height: height)
-        hosting.view.frame = targetFrame
-        container?.hitView.hitFrame = targetFrame
-        window.isHidden = apps.isEmpty
-    }
-
-    private func ensureWindow() {
-        guard window == nil,
-              let scene = UIApplication.shared.connectedScenes
-                  .compactMap({ $0 as? UIWindowScene }).first else { return }
-        let dockWindow = UIWindow(windowScene: scene)
-        dockWindow.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 3)
-        dockWindow.backgroundColor = .clear
-        let controller = UIHostingController(rootView: AnyView(SLMultitaskDockView().environmentObject(self)))
-        controller.view.backgroundColor = .clear
-        let containerVC = SLDockContainerViewController()
-        containerVC.view.backgroundColor = .clear
-        containerVC.addChild(controller)
-        containerVC.view.addSubview(controller.view)
-        controller.didMove(toParent: containerVC)
-        dockWindow.rootViewController = containerVC
-        dockWindow.frame = scene.coordinateSpace.bounds
-        dockWindow.isHidden = true
-        window = dockWindow
-        hosting = controller
-        container = containerVC
-        // 刻意不 makeKey：快捷栏只要浮在 guest 窗口之上就能响应点击，
-        // 抢了 keyWindow 会把 guest 的键盘焦点夺走。
+        hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
+        hosting.view.isHidden = apps.isEmpty
     }
 
     private func startWatchdog() {

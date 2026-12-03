@@ -491,6 +491,22 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     };
 
     [hostingView addSubview:host.view];
+
+    // 上游 DecoratedAppSceneViewController init 里有一句 [rootVC addChildViewController:self]。
+    // 少了这一步，装饰 VC 只有 view 在层级里、VC 本身不在宿主层级里，trait/safeArea 无法正常
+    // 传递，guest 场景会先闪一下再消失，或者直接白屏。这里严格补上。
+    UIWindow *hostWindow = hostingView.window
+        ?: UIApplication.sharedApplication.keyWindow
+        ?: UIApplication.sharedApplication.windows.firstObject;
+    UIViewController *rootVC = hostWindow.rootViewController;
+    if (rootVC) {
+        [rootVC addChildViewController:host];
+        [host didMoveToParentViewController:rootVC];
+    }
+    SLMultiTaskTrace(@"装饰窗口入层级 pid=%d hostFrame=%@ parent=%@ window=%@",
+                     pid, NSStringFromCGRect(host.view.frame),
+                     NSStringFromClass(rootVC.class), NSStringFromClass(hostWindow.class));
+
     self.sceneHost = host;
     self->_pid = pid;
 

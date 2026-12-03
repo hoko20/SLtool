@@ -1952,7 +1952,12 @@ final class AppModel: ObservableObject {
     func cleanCache(_ item: CacheItem) -> String {
         switch item {
         case .ipa: try? FileManager.default.removeItem(at: AppPaths.ipaCache)
-        case .container: ContainerManager.shared.removeAll()
+        case .container:
+            // 容器删除是后台异步的；必须等目录真的删完再刷新，
+            // 否则缓存页会继续显示"容器应用副本 X MB"，像没清掉一样。
+            ContainerManager.shared.removeAll { [weak self] in
+                self?.refreshCacheSize()
+            }
         case .staging: try? FileManager.default.removeItem(at: AppPaths.staging)
         case .work: try? FileManager.default.removeItem(at: AppPaths.work)
         case .logs: LogStore.shared.clear()
