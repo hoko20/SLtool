@@ -23,6 +23,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// 用户点了托管窗口上的「关闭」。宿主靠它回收进程与多任务快捷栏条目。
 @property (nonatomic, copy, nullable) void (^onTerminate)(void);
 
+/// 场景建立入口。严格对齐 LiveContainer：launch 拿到 PID、窗口进入层级后
+/// 立刻调用，中间不再多绕 runloop（多绕一次会让 guest 在 FrontBoard 注册前
+/// 就被系统回收，表现为 handleForPredicate 报 "Process is no longer running"）。
+/// 幂等，重复调用只会建一次场景。
+- (void)startHosting;
+
 /// 结束子进程并关闭窗口。
 - (void)shutdown;
 
