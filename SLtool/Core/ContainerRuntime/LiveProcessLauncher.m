@@ -101,6 +101,50 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     return [NSBundle bundleWithPath:path];
 }
 
+/// LiveProcess 的启动配置。NSExtension 与 PKHost/XPC 两条路共用同一份。
+/// 关键：appex 的 NSExtensionMain 会先 bootstrap_look_up XPC service，
+/// 只要宿主 startServer 过（全局 dispatch_once），appex 就走 LivePlugInMain
+/// 从 XPC 取配置；没 startServer 才走原生 NSExtensionMain 从 userInfo 取。
+/// 所以两条路都必须提供配置，缺一条 guest 就拿不到参数而秒退。
+- (NSDictionary *)livePlugInConfigurationWithGuest:(NSBundle *)guest
+                                        bundlePath:(NSString *)bundlePath
+                                     containerPath:(NSString *)containerPath
+                                       selectedKey:(NSString *)selectedKey
+                                          dataUUID:(NSString *)dataUUID {
+    NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+    for (NSURL *url in @[guest.bundleURL,
+                         [NSURL fileURLWithPath:containerPath isDirectory:YES],
+                         [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Tweaks"]
+                                     isDirectory:YES]]) {
+        NSData *bookmark = [url bookmarkDataWithOptions:(NSURLBookmarkCreationOptions)(1 << 11)
+                         includingResourceValuesForKeys:nil
+                                          relativeToURL:nil
+                                                  error:nil];
+        if (bookmark) [bookmarks addObject:bookmark];
+    }
+    NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:
+                             [guest.bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
+    NSString *appGroupPath = @"";
+    NSString *group = [LCSharedUtils appGroupID];
+    if (group.length > 0) {
+        NSURL *url = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+        if (url) appGroupPath = url.path;
+    }
+    return @{
+        @"bundlePath": bundlePath,
+        @"containerPath": containerPath,
+        @"bookmarks": bookmarks,
+        @"guestAppInfo": appInfo,
+        @"guestContainerInfo": @{},
+        @"appGroupPath": appGroupPath,
+        @"parentContainerPath": NSHomeDirectory(),
+        @"lcHomePath": NSHomeDirectory(),
+        @"selected": selectedKey ?: @"",
+        @"selectedContainer": dataUUID ?: @"",
+        @"hostUrlScheme": @"",
+    };
+}
+
 - (void)launchGuestAtBundlePath:(NSString *)bundlePath
                   containerPath:(NSString *)containerPath
                      completion:(void (^)(pid_t, NSError * _Nullable))completion {
@@ -239,6 +283,19 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     ((void (*)(id, SEL, id))objc_msgSend)(extension,
         NSSelectorFromString(@"setRequestInterruptionBlock:"), interrupt);
 
+    // 关键（对齐 LiveContainer hook_readyPlugIns）：先启动 XPC server 并注册
+    // 一份 LCLivePlugIn 配置。appex 的 NSExtensionMain 一旦看到宿主有这个
+    // service，就走 LivePlugInMain 从 XPC 取配置；不注册的话 guest 连回来
+    // 拿不到 bundlePath/containerPath，立刻退出，宿主拿到的就是一个"有 PID
+    // 但进程已不存在"的死进程。startServer 内部 dispatch_once，重复调用安全。
+    NSError *serverError = [LCLivePlugIn startupError];
+    if (serverError) {
+        // 没有 App Group 时 XPC service 注册不上，但此时 appex 会退回原生
+        // NSExtensionMain 从 userInfo 读配置，依然能起。只记日志不中断。
+        SLMultiTaskTrace(@"XPC server 未启动（%@），guest 将走 NSExtension userInfo 路径",
+                         serverError.localizedDescription ?: @"-");
+    }
+
     __weak typeof(self) weakSelf = self;
     __block NSInteger attempts = 0;
     __block void (^beginRequest)(void);
@@ -257,8 +314,16 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
                 if (sceneReported) return;
                 sceneReported = YES;
                 if (sceneError) {
+                    // guest 侧若已通过 cancelRequestWithError 报告了真实死因
+                    // （如 JITLess/证书/容器访问失败），透传出来，别只显示
+                    // RunningBoard 那句笼统的 "Process is no longer running"。
+                    NSString *detail = sceneError.localizedDescription;
+                    NSString *realCause = requestError.localizedDescription;
+                    if (realCause.length > 0 && ![realCause isEqualToString:detail]) {
+                        detail = [NSString stringWithFormat:@"%@ · guest：%@", detail, realCause];
+                    }
                     [strongSelf terminate];
-                    finish(0, sceneError);
+                    finish(0, SLLiveProcessError(detail));
                 } else {
                     strongSelf->_pid = pid;
                     finish(pid, nil);
@@ -323,6 +388,23 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
                 finish(0, SLLiveProcessError(@"LiveProcess 进程没有起来（PID 无效）"));
                 return;
             }
+
+            // 对齐上游 hook_readyPlugIns：拿到 PID 后立刻把配置和进程绑定
+            // 并放行等待中的 XPC 请求。必须在建场景前完成，guest 一连回来
+            // 就能取到 bundlePath/containerPath，不会空转退出。
+            if (!serverError) {
+                NSDictionary *config = [strongSelf livePlugInConfigurationWithGuest:guest
+                                                                        bundlePath:bundlePath
+                                                                     containerPath:containerPath
+                                                                       selectedKey:selectedKey
+                                                                          dataUUID:dataUUID ?: @""];
+                LCLivePlugIn *plugIn = [[LCLivePlugIn alloc] initWithUUID:identifier
+                                                            configuration:config];
+                plugIn.pid = pid;
+                strongSelf.xpcProcess = plugIn;
+                [LCLivePlugIn resolvePendingRequests];
+                SLMultiTaskTrace(@"已注册 XPC 配置 pid=%d uuid=%@", pid, identifier);
+            }
             presentAndFinish(pid);
         };
         ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
@@ -385,6 +467,9 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     self.sceneHost = host;
     self->_pid = pid;
     [window makeKeyAndVisible];
+    // 窗口已经进层级，立刻建场景。与 LiveContainer 一致：从拿到 PID 到建
+    // 场景只有这一次主线程跳转，不再多绕，避免 guest 在等待中退出。
+    [host startHosting];
 }
 
 #pragma mark - 回退：PKHost + XPC
