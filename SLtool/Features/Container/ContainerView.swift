@@ -838,6 +838,9 @@ struct ContainerView: View {
         let launcher = LiveProcessLauncher()
         multiTaskLaunchers.append(launcher)
         withAnimation { multiTaskLaunching = app.name }
+        // 和 LiveContainer 一样：点「在新窗口打开」的那一刻就把图标挂到快捷栏，
+        // 启动中显示占位（半透明 + 转圈），成功绑定真实进程，失败移除。
+        SLMultitaskDock.shared.addPending(id: app.id, name: app.name, icon: app.icon)
         // Swift 会把 ObjC 的 launchGuestAtBundlePath:containerPath:completion:
         // 按 omit-needless-words 规则导入成 launchGuest(atBundlePath:...)
         launcher.launchGuest(atBundlePath: bundle.path,
@@ -847,6 +850,7 @@ struct ContainerView: View {
             withAnimation { multiTaskLaunching = nil }
             if let error {
                 let detail = error.localizedDescription
+                SLMultitaskDock.shared.remove(id: app.id)
                 presentError("多任务启动失败：\(detail)")
                 // 记进应用内日志：launchd 的拒绝原因只在 cancellationBlock 里，
                 // 之前只 NSLog 到系统日志，用户和排查都看不到。
@@ -855,13 +859,13 @@ struct ContainerView: View {
             } else {
                 do {
                     try MultiTaskRegistry.shared.register(bundleID: app.id, name: app.name, pid: pid)
-                    // 和 LiveContainer 一样，把这次窗口登记到常驻快捷栏：
-                    // 图标就是用户刚点的那个应用，点它可以把窗口重新提到前面。
-                    SLMultitaskDock.shared.add(name: app.name, icon: app.icon, launcher: launcher)
+                    // 启动成功：把占位图标绑定到真实进程，点它可把窗口重新提到前面。
+                    SLMultitaskDock.shared.bind(id: app.id, launcher: launcher)
                     LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
                     withAnimation { toast = "\(app.name) 已在新窗口启动（PID \(pid)）" }
                 } catch {
                     // 登记失败（已达上限）：刚起的这个进程没人管了，立刻收掉
+                    SLMultitaskDock.shared.remove(id: app.id)
                     kill(pid, SIGKILL)
                     presentError(error.localizedDescription)
                 }
