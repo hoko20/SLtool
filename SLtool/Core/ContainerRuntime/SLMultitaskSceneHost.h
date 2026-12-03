@@ -33,6 +33,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 用户点了装饰窗口的「关闭」。宿主靠它回收进程与多任务快捷栏条目。
 @property (nonatomic, copy, nullable) void (^onTerminate)(void);
 
+/// 装饰窗口最小化 / 恢复（点窗口的「-」或从快捷栏点回来）。宿主靠它同步快捷栏图标状态。
+@property (nonatomic, copy, nullable) void (^onMinimized)(BOOL minimized);
+
 /// 场景建立入口。严格对齐 LiveContainer：launch 拿到 PID、窗口进入层级后
 /// 立刻调用，中间不再多绕 runloop。幂等，重复调用只会建一次场景。
 - (void)startHosting;
