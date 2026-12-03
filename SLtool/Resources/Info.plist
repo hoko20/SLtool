@@ -40,6 +40,14 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<!-- LiveContainer 多窗口的基础设施：宿主必须声明支持多场景，
+	     FrontBoard 才允许 createSceneWithDefinition 为 guest 进程托管场景。
+	     0.6.123 之前的 createScene 一直返回 nil，根因就是这里缺失。 -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
