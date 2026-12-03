@@ -677,8 +677,10 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     SLDecoratedAppSceneViewController *window = self.windowController;
     if (window) {
         // 上游 closeWindow：有进程走 terminate，没进程直接走清理；窗口移除后
-        // onExit → handleWindowExit 统一收尾，避免这里和 AppScene 双重 kill。
+        // onExit → handleWindowExit 统一收尾。这里不能立刻回调 onTerminated，
+        // 否则快捷栏图标没了、窗口还留在屏幕上。
         [window closeWindow];
+        return;
     }
 
     // 没有窗口（启动中途失败）或 AppScene 没有触发退出时，兜底杀进程。

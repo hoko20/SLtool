@@ -19,6 +19,14 @@
 @property (nonatomic) CGRect originalFrame;
 @property (nonatomic) BOOL didExit;
 @property (nonatomic) BOOL readyReported;
+- (void)setupDecoratedView;
+- (CGRect)usableMaxFrame;
+- (void)updateMaximizedSafeAreaWithSettings:(SLSLApplicationSceneSettings *)settings;
+- (void)updateMaximizedFrameWithSettings:(SLSLApplicationSceneSettings *)settings;
+- (void)updateWindowedFrameWithSettings:(SLSLApplicationSceneSettings *)settings;
+- (void)moveWindow:(UIPanGestureRecognizer *)sender;
+- (void)resizeWindow:(UIPanGestureRecognizer *)sender;
+- (void)updateOriginalFrame;
 @end
 
 @implementation SLDecoratedAppSceneViewController
@@ -134,9 +142,11 @@
     self.fixedPositionContentView = fixed;
 
     // 上游 120-139：UIStackView 只装 nav + fixed；appSceneVC.view 用约束叠加。
-    self.view.axis = UILayoutConstraintAxisVertical;
-    [self.view addArrangedSubview:nav];
-    [self.view addArrangedSubview:fixed];
+    // self.view 静态类型是 UIView*，需要显式转成 UIStackView 才能用 arranged API。
+    UIStackView *stackView = (UIStackView *)self.view;
+    stackView.axis = UILayoutConstraintAxisVertical;
+    [stackView addArrangedSubview:nav];
+    [stackView addArrangedSubview:fixed];
     [self.view sendSubviewToBack:fixed];
 
     // 上游 151-158：右下角缩放手柄。

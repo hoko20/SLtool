@@ -411,6 +411,12 @@ static NSError *SLSceneError(NSString *message) {
                    dispatch_get_main_queue(), ^{
         if (kill(pid, 0) == 0) kill(pid, SIGKILL);
     });
+    // 进程被 SIGKILL 后不一定会再推一次 scene 事件；这里兜底走清理，
+    // 保证窗口一定会从层级里移除（否则快捷栏/窗口会残留）。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self appTerminationCleanUp];
+    });
 }
 
 - (void)appTerminationCleanUp {
