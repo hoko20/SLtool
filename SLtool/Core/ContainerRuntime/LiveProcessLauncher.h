@@ -46,6 +46,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, copy) NSString *dataUUID;
 /// 窗口被关闭（用户点关闭按钮 / 宿主主动 terminate）后回调，主线程
 @property (nonatomic, copy, nullable) void (^onTerminated)(void);
+/// 窗口被最小化 / 恢复（点窗口的「-」按钮）后回调，主线程，用于同步快捷栏图标状态
+@property (nonatomic, copy, nullable) void (^onMinimized)(BOOL minimized);
 
 @end
 
