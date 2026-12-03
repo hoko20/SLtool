@@ -201,7 +201,7 @@ static NSError *SLSceneError(NSString *message) {
             if (cornerClass && [cornerClass instancesRespondToSelector:cornerSel]) {
                 CGFloat radius = self.view.layer.cornerRadius;
                 SLBSCornerRadiusConfiguration *corner =
-                    (SLBSCornerRadiusConfiguration *)((id (*)(id, SEL))objc_msgSend)(
+                    (SLBSCornerRadiusConfiguration *)((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
                         ((id (*)(id, SEL))objc_msgSend)(cornerClass, NSSelectorFromString(@"alloc")),
                         cornerSel, radius, radius, radius, radius);
                 if (corner) settings.cornerRadiusConfiguration = corner;
@@ -301,7 +301,7 @@ static NSError *SLSceneError(NSString *message) {
         if (currentToken != self.resizeDebounceToken || self.cleanupCalled) return;
         [self updateSettingsWithBlock:^(SLSLApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
-            UIScene *hostScene = self.view.window.windowScene
+            UIWindowScene *hostScene = self.view.window.windowScene
                 ?: UIApplication.sharedApplication.keyWindow.windowScene;
             settings.interfaceOrientation = (NSInteger)hostScene.interfaceOrientation;
             CGRect frame = self.view.frame;
