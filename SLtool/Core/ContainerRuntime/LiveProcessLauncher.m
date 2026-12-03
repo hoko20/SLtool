@@ -10,7 +10,8 @@
 #import <sys/types.h>
 #import <unistd.h>
 
-#import "SLMultitaskSceneHost.h"
+#import "SLDecoratedAppSceneViewController.h"
+#import "SLVirtualWindowsHostView.h"
 #import "LivePlugInSupport/LivePlugInServer.h"
 #import "LCSharedUtils.h"
 
@@ -74,7 +75,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 @interface LiveProcessLauncher ()
 @property (nonatomic, strong) id extension;
 @property (nonatomic, strong) NSUUID *requestIdentifier;
-@property (nonatomic, strong) SLMultitaskSceneHost *sceneHost;
+@property (nonatomic, strong) SLDecoratedAppSceneViewController *windowController;
 @property (nonatomic, strong) LCLivePlugIn *xpcProcess;
 @property (nonatomic, copy) NSString *dataUUID;
 @end
@@ -456,17 +457,31 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         hostingView.frame = UIScreen.mainScreen.bounds;
     }
 
-    SLMultitaskSceneHost *host = [[SLMultitaskSceneHost alloc] initWithPID:pid
-                                                                  dataUUID:dataUUID
-                                                               displayName:displayName];
+    UIWindow *hostWindow = hostingView.window
+        ?: UIApplication.sharedApplication.keyWindow
+        ?: UIApplication.sharedApplication.windows.firstObject;
+    UIViewController *rootVC = hostWindow.rootViewController;
+    if (!rootVC) {
+        completion(SLLiveProcessError(@"宿主编排窗口没有 rootViewController，无法挂载虚拟窗口"));
+        return;
+    }
+
+    // 完全按上游 DecoratedAppSceneViewController init 的顺序：
+    //   self.view = UIStackView → 加到 windowHostingView → rootVC addChild → 建 AppSceneVC。
+    SLDecoratedAppSceneViewController *window =
+        [[SLDecoratedAppSceneViewController alloc] initWithWindowName:displayName
+                                                             bundleId:@""
+                                                             dataUUID:dataUUID
+                                                               rootVC:rootVC
+                                                             hostView:hostingView
+                                                                  pid:pid];
     __weak typeof(self) weakSelf = self;
-    host.onReady = ^(NSError * _Nullable error) {
-        // 对齐上游 AppSceneViewController.m:196-201：hostingController 路径下，
-        // 场景激活事件由 FBSSceneObserver 驱动，必须移除 NSExtension 对宿主
-        // UIApplication 生命周期通知的转发。否则 guest 收到宿主的
-        // WillResignActive/DidEnterBackground，误判自己进后台 → 界面白屏。
-        if (!error) {
-            LiveProcessLauncher *strongSelf = weakSelf;
+    window.onReady = ^(NSError * _Nullable error) {
+        LiveProcessLauncher *strongSelf = weakSelf;
+        if (!error && strongSelf) {
+            // 对齐上游 AppSceneViewController.m:196-201：hostingController 路径下，
+            // 场景激活事件由 FBSSceneObserver 驱动，必须移除 NSExtension 对宿主
+            // UIApplication 生命周期通知的转发，否则 guest 会误判进后台 → 白屏。
             id ext = strongSelf.extension;
             if (ext) {
                 NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -480,38 +495,20 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         }
         completion(error);
     };
-    // 装饰窗口上的「关闭」按钮也走同一条回收链，否则进程还在、快捷栏图标还在。
-    host.onTerminate = ^{
-        [weakSelf terminate];
+    // 用户点关闭 / guest 进程退出：窗口自己已移除，这里只做 launcher 侧收尾。
+    window.onExit = ^{
+        [weakSelf handleWindowExit];
     };
-    // 装饰窗口自己的「-」按钮最小化时，同步快捷栏图标的 minimized 状态。
-    host.onMinimized = ^(BOOL minimized) {
+    window.onMinimized = ^(BOOL minimized) {
         void (^cb)(BOOL) = weakSelf.onMinimized;
         if (cb) cb(minimized);
     };
 
-    [hostingView addSubview:host.view];
-
-    // 上游 DecoratedAppSceneViewController init 里有一句 [rootVC addChildViewController:self]。
-    // 少了这一步，装饰 VC 只有 view 在层级里、VC 本身不在宿主层级里，trait/safeArea 无法正常
-    // 传递，guest 场景会先闪一下再消失，或者直接白屏。这里严格补上。
-    UIWindow *hostWindow = hostingView.window
-        ?: UIApplication.sharedApplication.keyWindow
-        ?: UIApplication.sharedApplication.windows.firstObject;
-    UIViewController *rootVC = hostWindow.rootViewController;
-    if (rootVC) {
-        [rootVC addChildViewController:host];
-        [host didMoveToParentViewController:rootVC];
-    }
-    SLMultiTaskTrace(@"装饰窗口入层级 pid=%d hostFrame=%@ parent=%@ window=%@",
-                     pid, NSStringFromCGRect(host.view.frame),
-                     NSStringFromClass(rootVC.class), NSStringFromClass(hostWindow.class));
-
-    self.sceneHost = host;
+    self.windowController = window;
     self->_pid = pid;
-
-    // view 已进层级，立刻建场景（与 LiveContainer 一致，不多绕 runloop）。
-    [host startHosting];
+    SLMultiTaskTrace(@"装饰窗口已创建 pid=%d frame=%@ parent=%@ window=%@",
+                     pid, NSStringFromCGRect(window.view.frame),
+                     NSStringFromClass(rootVC.class), NSStringFromClass(hostWindow.class));
 }
 
 #pragma mark - 回退：PKHost + XPC
@@ -645,34 +642,51 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     });
 }
 
+- (UIWindow *)guestWindow {
+    return self.windowController.view.window;
+}
+
 - (void)bringToFront {
-    [self.sceneHost bringToFront];
+    [self.windowController bringToFront];
 }
 
 - (void)setMinimized:(BOOL)minimized {
-    [self.sceneHost setMinimized:minimized];
+    [self.windowController setMinimized:minimized];
+}
+
+/// 窗口已经自己从层级里移除（AppSceneVC 清理完成）后，launcher 只做引用与回调收尾。
+- (void)handleWindowExit {
+    self.windowController = nil;
+    if (self->_pid > 0) {
+        pid_t pidToKill = self->_pid;
+        self->_pid = 0;
+        // 兜底：AppScene 已发 SIGTERM，这里只确保僵尸进程不会挂太久。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (kill(pidToKill, 0) == 0) kill(pidToKill, SIGKILL);
+        });
+    }
+    if (self.onTerminated) {
+        void (^callback)(void) = self.onTerminated;
+        self.onTerminated = nil;
+        callback();
+    }
 }
 
 - (void)terminate {
-    SLMultitaskSceneHost *host = self.sceneHost;
-    self.sceneHost = nil;
-    if (host) {
-        host.onTerminate = nil;
-        host.onMinimized = nil;
-        // shutdown 内部已按上游顺序拆 scene 并把装饰窗口从层级移除，
-        // 这里不要再 removeFromSuperview，否则 scene 还在用 view 时会 use-after-free。
-        [host shutdown];
+    SLDecoratedAppSceneViewController *window = self.windowController;
+    if (window) {
+        // 上游 closeWindow：有进程走 terminate，没进程直接走清理；窗口移除后
+        // onExit → handleWindowExit 统一收尾，避免这里和 AppScene 双重 kill。
+        [window closeWindow];
     }
 
-    if (_pid > 0) {
-        // 关闭闪退根因：block 里直接读 ivar _pid 会隐式强捕获 self。
-        // 下面的 onTerminated 回调会让 dock 移除 Entry、释放 launcher；
-        // 1.5 秒后 block 执行时 self 已是野指针 → 整个 App SIGSEGV。
-        // 先把 PID 拷成本地值，block 只捕获这个标量，不碰 self。
-        pid_t pidToKill = _pid;
-        _pid = 0;
+    // 没有窗口（启动中途失败）或 AppScene 没有触发退出时，兜底杀进程。
+    if (self->_pid > 0) {
+        pid_t pidToKill = self->_pid;
+        self->_pid = 0;
         kill(pidToKill, SIGTERM);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             if (kill(pidToKill, 0) == 0) kill(pidToKill, SIGKILL);
         });
