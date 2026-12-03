@@ -86,12 +86,12 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         _guestPID = pid;
         _dataUUID = [dataUUID copy] ?: @"";
         _displayName = [displayName copy] ?: @"";
-        // LiveContainer 的 sceneID 规则：LiveProcess-<容器 UUID>。
-        // 追加 PID：FrontBoard 把 sceneID 当唯一键，同一容器反复启动时，
-        // 上一次崩溃残留的同名 scene 会让 createSceneWithDefinition 直接返回 nil。
-        // guest 侧不读 sceneID（只 hook URL scheme），所以后缀不影响 guest 认领，
-        // 前缀仍严格保持 LiveContainer 格式。
-        _sceneID = [NSString stringWithFormat:@"sceneID:LiveProcess-%@-%d", _dataUUID, pid];
+        // 严格对齐 LiveContainer：sceneID = sceneID:LiveProcess-<dataUUID>。
+        // 0.6.122 曾自作主张追加 PID 后缀，破坏了这个固定映射——guest 侧
+        // appTerminationCleanUp / 宿主自己的场景恢复都按 dataUUID 认领，
+        // 带 PID 的 sceneID 与它们对不上，createSceneWithDefinition 返回 nil。
+        // 残留同名 scene 改由 createScene 前的幂等 destroy 清理（见下）。
+        _sceneID = [NSString stringWithFormat:@"sceneID:LiveProcess-%@", _dataUUID];
     }
     return self;
 }
@@ -184,8 +184,25 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         return;
     }
 
-    // sceneID 与 persistenceIdentifier 都带 PID，每次启动都是全新场景，
-    // 不会被上次残留的同名 scene 顶掉，因此不需要（也不应该）在这里 destroy。
+    // 去掉 PID 后缀后，同一容器反复启动会撞同名 sceneID。上游靠
+    // appTerminationCleanUp 在每次退出时 destroy；我们的终止链没那么完整，
+    // 所以在创建前补一次幂等 destroy，把上次残留的同名 scene 清掉。
+    // 这一步对应上游 appTerminationCleanUp 里的 destroyScene:withTransitionContext:。
+    Class cleanupManagerClass = SLPrivateClass(@"FBSceneManager");
+    if (cleanupManagerClass && self.sceneID.length > 0) {
+        @try {
+            id cleanupManager = ((id (*)(id, SEL))objc_msgSend)(
+                cleanupManagerClass, NSSelectorFromString(@"sharedInstance"));
+            SEL destroySel = NSSelectorFromString(@"destroyScene:withTransitionContext:");
+            if ([cleanupManager respondsToSelector:destroySel]) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(
+                    cleanupManager, destroySel, self.sceneID, nil);
+            }
+        } @catch (NSException *exception) {
+            NSLog(@"[SLtool] 残留场景清理异常（已忽略）：%@", exception.reason ?: @"-");
+        }
+    }
+
     // 严格对齐 LiveContainer 的 setUpAppPresenter：所有私有类在运行期解析，
     // 但通过 SLFrontBoardPrivate.h 的强类型接口调用。
     // 关键：audit_token_t / CGRect / UIEdgeInsets 这些结构体参数必须由编译器
@@ -308,10 +325,8 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     }
     settings.frame = frame;                       // 强类型：CGRect 结构体正确编码
     settings.level = 1;
-    // persistenceIdentifier 和 sceneID 一样是 FrontBoard 的唯一键。
-    // 固定用 dataUUID 会让上次崩溃残留的场景顶住新场景，createScene 返回 nil。
-    // 追加 PID 保证每次启动都是全新场景；guest 侧不读这个字段，不影响认领。
-    settings.persistenceIdentifier = [NSString stringWithFormat:@"%@-%d", self.dataUUID, self.guestPID];
+    // 严格对齐上游：persistenceIdentifier = dataUUID（与 sceneID 用同一个标识）。
+    settings.persistenceIdentifier = self.dataUUID;
     settings.statusBarDisabled = YES;             // 非 native 窗口，等价于 !isNativeWindow
     // 与上游一致：非 native 窗口不触碰任何 insets。
     parameters.settings = settings;
