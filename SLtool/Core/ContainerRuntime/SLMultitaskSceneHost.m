@@ -1,4 +1,5 @@
 #import "SLMultitaskSceneHost.h"
+#import "SLFrontBoardPrivate.h"
 
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -199,6 +200,17 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         return;
     }
 
+    // 对齐上游 appTerminationCleanUp 的效果：创建前无条件销毁同名 scene。
+    // 上游在 cancellation / interruption / viewDidMoveToWindow 三处都保证
+    // scene 不残留；我们的终止链与之不完全一致，一旦上次失败残留同名
+    // sceneID，createSceneWithDefinition 会直接返回 nil（"创建场景失败"）。
+    [self destroyStaleScene];
+
+    // 严格对齐 LiveContainer 的 setUpAppPresenter：所有私有类在运行期解析，
+    // 但通过 SLFrontBoardPrivate.h 的强类型接口调用。
+    // 关键：audit_token_t / CGRect / UIEdgeInsets 这些结构体参数必须由编译器
+    // 按正确 ABI 生成调用，不能走 objc_msgSend 变参转发（arm64 上会错位，
+    // 导致 registerProcessForAuditToken 注册到错误的 token，createScene 据此返回 nil）。
     Class predicateClass = SLPrivateClass(@"RBSProcessPredicate");
     Class handleClass = SLPrivateClass(@"RBSProcessHandle");
     Class managerClass = SLPrivateClass(@"FBProcessManager");
@@ -221,10 +233,11 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         return;
     }
 
+    // 类方法返回对象指针（不涉及结构体），用 objc_msgSend 完全安全。
     id predicate = ((id (*)(id, SEL, id))objc_msgSend)(
         predicateClass, NSSelectorFromString(@"predicateMatchingIdentifier:"), @(self.guestPID));
     NSError *handleError = nil;
-    id processHandle = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
+    SLRBSProcessHandle *processHandle = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
         handleClass, NSSelectorFromString(@"handleForPredicate:error:"), predicate, &handleError);
     if (!processHandle) {
         [self reportReady:[self errorWithMessage:
@@ -233,48 +246,53 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         return;
     }
 
-    id manager = ((id (*)(id, SEL))objc_msgSend)(managerClass, NSSelectorFromString(@"sharedInstance"));
-    audit_token_t token = ((audit_token_t (*)(id, SEL))objc_msgSend)(
-        processHandle, NSSelectorFromString(@"auditToken"));
-    ((void (*)(id, SEL, audit_token_t))objc_msgSend)(
-        manager, NSSelectorFromString(@"registerProcessForAuditToken:"), token);
+    // 关键修复：audit_token_t 是 32 字节结构体。之前用 objc_msgSend 变参转发，
+    // arm64 上 token 会错位，FBProcessManager 注册到错误的审计令牌，
+    // 于是 clientIdentity 对不上，createSceneWithDefinition 直接返回 nil。
+    // 这里改成强类型读取 + 强类型注册，让编译器生成正确的结构体 ABI。
+    SLFBProcessManager *manager = (SLFBProcessManager *)((id (*)(id, SEL))objc_msgSend)(
+        managerClass, NSSelectorFromString(@"sharedInstance"));
+    audit_token_t token = ((SLRBSProcessHandle *)processHandle).auditToken;
+    [manager registerProcessForAuditToken:token];
 
-    id processIdentity = SLObject(processHandle, @"identity");
+    id processIdentity = ((SLRBSProcessHandle *)processHandle).identity;
     if (!processIdentity) {
         [self reportReady:[self errorWithMessage:@"LiveProcess 没有可用的 process identity"]];
         return;
     }
 
     // FBSMutableSceneDefinition：identity / clientIdentity / specification 三件事缺一不可。
-    // 漏掉 clientIdentity 时 FrontBoard 会把场景当成宿主自己的场景，UI 画不出来。
-    id definition = ((id (*)(id, SEL))objc_msgSend)(definitionClass, NSSelectorFromString(@"definition"));
-    SLSetObject(definition, @"setIdentity:", ((id (*)(id, SEL, id))objc_msgSend)(
-        identityClass, NSSelectorFromString(@"identityForIdentifier:"), self.sceneID));
-    SLSetObject(definition, @"setClientIdentity:", ((id (*)(id, SEL, id))objc_msgSend)(
-        clientIdentityClass, NSSelectorFromString(@"identityForProcessIdentity:"), processIdentity));
-    id specification = ((id (*)(id, SEL))objc_msgSend)(
-        specClass, NSSelectorFromString(@"specification"));
-    SLSetObject(definition, @"setSpecification:", specification);
+    SLFBSMutableSceneDefinition *definition = (SLFBSMutableSceneDefinition *)((id (*)(id, SEL))objc_msgSend)(
+        definitionClass, NSSelectorFromString(@"definition"));
+    definition.identity = ((id (*)(id, SEL, id))objc_msgSend)(
+        identityClass, NSSelectorFromString(@"identityForIdentifier:"), self.sceneID);
+    definition.clientIdentity = ((id (*)(id, SEL, id))objc_msgSend)(
+        clientIdentityClass, NSSelectorFromString(@"identityForProcessIdentity:"), processIdentity);
+    id specification = ((id (*)(id, SEL))objc_msgSend)(specClass, NSSelectorFromString(@"specification"));
+    definition.specification = specification;
 
-    id parameters = ((id (*)(id, SEL, id))objc_msgSend)(
+    SLFBSMutableSceneParameters *parameters = (SLFBSMutableSceneParameters *)((id (*)(id, SEL, id))objc_msgSend)(
         parametersClass, NSSelectorFromString(@"parametersForSpecification:"), specification);
 
-    id settings = ((id (*)(id, SEL))objc_msgSend)(settingsClass, NSSelectorFromString(@"new"));
-    SLSetBool(settings, @"setCanShowAlerts:", YES);
-    // 圆角是可选美化：initWithTopLeft:... 是**实例**方法，必须先 alloc。
-    // 之前直接对 class 发消息，iOS 26 上报 "unrecognized selector sent to class"，
-    // 整个场景创建被中断。这里加实例方法检查，系统改了签名也只是少了圆角。
+    // 与上游逐行一致：settings 用强类型属性赋值。CGRect frame 也是结构体，
+    // 必须让编译器按 ABI 生成 setFrame: 调用（objc_msgSend 变参转发会错位）。
+    SLSLApplicationSceneSettings *settings = (SLSLApplicationSceneSettings *)((id (*)(id, SEL))objc_msgSend)(
+        settingsClass, NSSelectorFromString(@"new"));
+    settings.canShowAlerts = YES;
+
+    // 上游无条件创建圆角配置（哪怕 radius=0）。initWithTopLeft:... 是实例方法，
+    // 必须先 alloc；保留实例方法检查，系统改签名时只少圆角、不崩。
     SEL cornerInitSel = NSSelectorFromString(@"initWithTopLeft:bottomLeft:bottomRight:topRight:");
     CGFloat radius = self.view.layer.cornerRadius;
-    if (cornerClass && radius > 0 && [cornerClass instancesRespondToSelector:cornerInitSel]) {
-        id cornerInstance = ((id (*)(id, SEL))objc_msgSend)(
-            cornerClass, NSSelectorFromString(@"alloc"));
-        id corner = ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
-            cornerInstance, cornerInitSel, radius, radius, radius, radius);
-        if (corner) SLSetObject(settings, @"setCornerRadiusConfiguration:", corner);
+    if (cornerClass && [cornerClass instancesRespondToSelector:cornerInitSel]) {
+        SLBSCornerRadiusConfiguration *corner =
+            (SLBSCornerRadiusConfiguration *)((id (*)(id, SEL))objc_msgSend)(cornerClass, NSSelectorFromString(@"alloc"));
+        corner = [corner initWithTopLeft:radius bottomLeft:radius bottomRight:radius topRight:radius];
+        if (corner) settings.cornerRadiusConfiguration = corner;
     }
 
-    // displayConfiguration：UIScreen 的私有方法与 FBDisplayManager 两条路都试一下。
+    // displayConfiguration：UIScreen.mainScreen.displayConfiguration（iOS 16+ 公开）。
+    // 取不到时退回 FBDisplayManager.mainConfiguration，和上游等价。
     id display = nil;
     SEL displaySel = NSSelectorFromString(@"displayConfiguration");
     if ([UIScreen.mainScreen respondsToSelector:displaySel]) {
@@ -288,62 +306,53 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
             display = SLObject(displayManager, @"mainConfiguration");
         }
     }
-    if (display) SLSetObject(settings, @"setDisplayConfiguration:", display);
+    if (display) settings.displayConfiguration = display;
 
-    SLSetBool(settings, @"setForeground:", YES);
-    NSInteger deviceOrientation = (NSInteger)UIDevice.currentDevice.orientation;
+    settings.foreground = YES;
+    settings.deviceOrientation = (NSInteger)UIDevice.currentDevice.orientation;
     NSInteger interfaceOrientation = (NSInteger)UIApplication.sharedApplication.statusBarOrientation;
-    SLSetInteger(settings, @"setDeviceOrientation:", deviceOrientation);
-    SLSetInteger(settings, @"setInterfaceOrientation:", interfaceOrientation);
-    // 关键：托管窗口是 initWithWindowScene 建的，初始 frame 为 CGRectZero；
-    // viewDidLoad 后一个 runloop 里 view 往往还没布局完，view.bounds 仍是 0。
-    // 用 CGRectZero 调 createSceneWithDefinition 会直接返回 nil（宿主日志里
-    // 表现为「FBSceneManager 创建场景失败」）。按 view → window → 屏幕逐级兜底。
+    settings.interfaceOrientation = interfaceOrientation;
+
+    // frame 兜底：view -> window -> 场景坐标空间 -> 屏幕，保证非零；
+    // 再按上游规则强制 origin=(0,0)，横屏交换宽高。
     CGRect frame = self.view.bounds;
+    if (frame.size.width < 1 || frame.size.height < 1) frame = self.view.window.bounds;
     if (frame.size.width < 1 || frame.size.height < 1) {
-        frame = self.view.window.bounds;
+        frame = self.view.window.windowScene.coordinateSpace.bounds;
     }
-    if (frame.size.width < 1 || frame.size.height < 1) {
-        UIWindowScene *scene = self.view.window.windowScene;
-        frame = scene.coordinateSpace.bounds;
-    }
-    if (frame.size.width < 1 || frame.size.height < 1) {
-        frame = UIScreen.mainScreen.bounds;
-    }
+    if (frame.size.width < 1 || frame.size.height < 1) frame = UIScreen.mainScreen.bounds;
     if (UIInterfaceOrientationIsLandscape(interfaceOrientation)) {
         frame = CGRectMake(0, 0, frame.size.height, frame.size.width);
+    } else {
+        frame = CGRectMake(0, 0, frame.size.width, frame.size.height);
     }
-    SLSetRect(settings, @"setFrame:", frame);
-    SLSetInteger(settings, @"setLevel:", 1);
-    SLSetObject(settings, @"setPersistenceIdentifier:", self.dataUUID);
-    SLSetBool(settings, @"setStatusBarDisabled:", YES);
-    // 自定义窗口没有系统安全区：把 insets 清零，guest 才会铺满整个托管区。
-    SLSetEdgeInsets(settings, @"setPeripheryInsets:", UIEdgeInsetsZero);
-    SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortrait:", UIEdgeInsetsZero);
-    SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortraitUpsideDown:", UIEdgeInsetsZero);
-    SLSetEdgeInsets(settings, @"setSafeAreaInsetsLandscapeLeft:", UIEdgeInsetsZero);
-    SLSetEdgeInsets(settings, @"setSafeAreaInsetsLandscapeRight:", UIEdgeInsetsZero);
-    SLSetObject(parameters, @"setSettings:", settings);
+    settings.frame = frame;                       // 强类型：CGRect 结构体正确编码
+    settings.level = 1;
+    settings.persistenceIdentifier = self.dataUUID;
+    settings.statusBarDisabled = YES;             // 非 native 窗口，等价于 !isNativeWindow
+    // 与上游一致：非 native 窗口不触碰任何 insets。
+    parameters.settings = settings;
 
-    id clientSettings = ((id (*)(id, SEL))objc_msgSend)(clientSettingsClass, NSSelectorFromString(@"new"));
-    SLSetInteger(clientSettings, @"setInterfaceOrientation:", UIInterfaceOrientationPortrait);
-    SLSetInteger(clientSettings, @"setStatusBarStyle:", 0);
-    SLSetObject(parameters, @"setClientSettings:", clientSettings);
+    SLSLApplicationSceneClientSettings *clientSettings =
+        (SLSLApplicationSceneClientSettings *)((id (*)(id, SEL))objc_msgSend)(clientSettingsClass, NSSelectorFromString(@"new"));
+    clientSettings.interfaceOrientation = UIInterfaceOrientationPortrait;
+    clientSettings.statusBarStyle = 0;
+    parameters.clientSettings = clientSettings;
 
-    id sceneManager = ((id (*)(id, SEL))objc_msgSend)(
+    SLFBSceneManager *sceneManager = (SLFBSceneManager *)((id (*)(id, SEL))objc_msgSend)(
         sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
-    id scene = ((id (*)(id, SEL, id, id))objc_msgSend)(
-        sceneManager, NSSelectorFromString(@"createSceneWithDefinition:initialParameters:"),
-        definition, parameters);
+    id scene = [sceneManager createSceneWithDefinition:definition initialParameters:parameters];
     if (!scene) {
-        // 与上游一致：createSceneWithDefinition 返回 nil 就直接失败，不重试。
-        // 之前加的「残留清理 + 3 次重试」会额外拖 1 秒，guest 进程在这段时间
-        // 里已经被回收，反而把可恢复的时序抖动变成确定的失败。
+        // 诊断：把 identity / clientIdentity / specification / display 是否齐全带出来，
+        // 一次定位到底哪一环缺。createScene 一次成败，不重试（对齐上游）。
         [self reportReady:[self errorWithMessage:
             [NSString stringWithFormat:
-             @"FBSceneManager 创建场景失败（PID %d，scene %@，frame %.0fx%.0f，display=%@）",
+             @"FBSceneManager 创建场景失败（PID %d，scene %@，frame %.0fx%.0f，display=%@，id=%@，client=%@，spec=%@）",
              self.guestPID, self.sceneID,
-             frame.size.width, frame.size.height, display ? @"有" : @"无"]]];
+             frame.size.width, frame.size.height, display ? @"有" : @"无",
+             definition.identity ? @"有" : @"无",
+             definition.clientIdentity ? @"有" : @"无",
+             definition.specification ? @"有" : @"无"]]];
         return;
     }
     self.scene = scene;
