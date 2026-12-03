@@ -178,6 +178,19 @@ jobs:
             echo "未找到 LiveProcess 产物，跳过 appex 组装"
           fi
 
+          # 必须先把 PlugIns 里的 appex 单独签一遍。
+          # codesign --deep 在我们的包上并没有递归签进 LiveProcess.appex
+          # （对比 LiveContainer 官方 IPA，它的 appex 内有 _CodeSignature，
+          # 我们的没有），未签名的 appex 会被 launchd 在入口前直接杀掉。
+          APPEX_DIR="Payload/SLtool.app/PlugIns/LiveProcess.appex"
+          if [ -d "$APPEX_DIR" ]; then
+            codesign --force --sign - --timestamp=none \
+              --entitlements Dependencies/LiveContainerRuntime/LiveProcess/SLtoolLiveProcess.entitlements \
+              "$APPEX_DIR" || true
+            echo "已单独签名 appex:"
+            codesign -dv "$APPEX_DIR" 2>&1 | head -5 || true
+          fi
+
           codesign --force --deep --sign - --timestamp=none \
             --entitlements SLtool/Resources/SLtool.entitlements \
             Payload/SLtool.app || true
