@@ -69,6 +69,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface SLFBScene : NSObject
 - (nullable id)uiPresentationManager;
+- (nullable id)settings;
+- (void)configureParameters:(void (^)(id parameters))block;
+- (void)updateSettingsWithBlock:(void (^)(id settings))block;
 @end
 
 @interface SLFBSceneManager : NSObject
@@ -96,6 +99,39 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) NSInteger level;
 @property (nonatomic, strong, nullable) id persistenceIdentifier;
 @property (nonatomic) BOOL statusBarDisabled;
+@property (nonatomic) UIEdgeInsets safeAreaInsetsPortrait;
+@property (nonatomic) UIEdgeInsets safeAreaInsetsPortraitUpsideDown;
+@property (nonatomic) UIEdgeInsets safeAreaInsetsLandscapeLeft;
+@property (nonatomic) UIEdgeInsets safeAreaInsetsLandscapeRight;
+@property (nonatomic) UIEdgeInsets peripheryInsets;
+@property (nonatomic) NSInteger userInterfaceStyle;
+@end
+
+// iOS 18+ hosting controller 路径（上游 AppSceneViewController 在 18+ 走这条，
+// legacy FBSceneManager createScene 只在 17 及以下使用）。
+@interface SLSLSceneHostingControllerAdvancedConfiguration : NSObject
+- (instancetype)initWithProcessIdentity:(id)identity;
+@property (nonatomic, strong, nullable) id sceneSpecification;
+@property (nonatomic, strong, nullable) NSOrderedSet<Class> *additionalExtensions;
+@end
+
+@interface SLSLSceneHostingController : NSObject
+- (instancetype)initWithAdvancedConfiguration:(SLSLSceneHostingControllerAdvancedConfiguration *)config;
+- (nullable UIViewController *)sceneViewController;
+- (nullable UIView *)sceneView;
+- (nullable id)_eventDeferringComponent;
+- (void)invalidate;
+@end
+
+@interface SLSLSceneEventDeferringHostComponent : NSObject
+@property (nonatomic) NSInteger grantBehavior;
+@property (nonatomic) NSInteger selectionRequestBehavior;
+- (void)setFirstResponderTrackingSelectionPath:(id)path;
+@end
+
+@interface SLSLFBSMutableSceneParameters : NSObject
+- (void)updateSettingsWithBlock:(void (^)(id settings))block;
+- (void)updateClientSettingsWithBlock:(void (^)(id clientSettings))block;
 @end
 
 @interface SLSLApplicationSceneClientSettings : NSObject
