@@ -138,7 +138,10 @@ targets:
         EXECUTABLE_EXTENSION: ""
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
-        OTHER_LDFLAGS: "-ObjC -Wl,-undefined,dynamic_lookup"
+        # ExtensionFoundation 必须链接：NSExtensionMain 的原实现就在里面。
+        # 之前 appex 二进制里 grep 不到 ExtensionFoundation，NSExtensionMain
+        # 的 dlsym(RTLD_NEXT) 拿到 NULL，扩展进程一启动就死。
+        OTHER_LDFLAGS: "-ObjC -Wl,-undefined,dynamic_lookup -framework ExtensionFoundation"
         MARKETING_VERSION: "0.6.6"
         CURRENT_PROJECT_VERSION: "45"
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess"
