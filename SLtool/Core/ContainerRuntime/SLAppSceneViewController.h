@@ -56,6 +56,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)isAppRunning;
 - (void)terminate;
 
+/// 强制把 guest scene 拉回前台。宿主从后台回来/窗口重新前置时调用，
+/// 避免 guest 收到一次 resignActive 后自己把 window 拆掉变白。
+- (void)forceForeground;
+
 /// 上游 appTerminationCleanUp：销毁场景、invalidate hosting、通知 delegate。
 /// 只应由「进程真的退出」或「用户点关闭」触发。
 - (void)appTerminationCleanUp;

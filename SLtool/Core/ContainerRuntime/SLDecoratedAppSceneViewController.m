@@ -17,6 +17,7 @@
 @property (nonatomic, strong) SLResizeHandleView *resizeHandle;
 @property (nonatomic, strong, nullable) NSArray<NSLayoutConstraint *> *activatedVerticalConstraints;
 @property (nonatomic) CGRect originalFrame;
+@property (nonatomic) CGRect pinchStartFrame;
 @property (nonatomic) BOOL didExit;
 @property (nonatomic) BOOL readyReported;
 - (void)setupDecoratedView;
@@ -26,6 +27,9 @@
 - (void)updateWindowedFrameWithSettings:(SLSLApplicationSceneSettings *)settings;
 - (void)moveWindow:(UIPanGestureRecognizer *)sender;
 - (void)resizeWindow:(UIPanGestureRecognizer *)sender;
+- (void)resizeByPinch:(UIPinchGestureRecognizer *)sender;
+- (void)applyWindowSize:(CGSize)size;
+- (void)hostDidBecomeActive;
 - (void)updateOriginalFrame;
 @end
 
@@ -149,17 +153,41 @@
     [stackView addArrangedSubview:fixed];
     [self.view sendSubviewToBack:fixed];
 
-    // 上游 151-158：右下角缩放手柄。
+    // 上游 151-158：右下角缩放手柄。做成可见的深色圆角块，
+    // 否则在白色窗口上几乎看不见，用户会以为不能缩放。
+    CGFloat handleSize = 34;
     self.resizeHandle = [[SLResizeHandleView alloc]
-        initWithFrame:CGRectMake(frame.size.width - navBarHeight,
-                                 frame.size.height - navBarHeight,
-                                 navBarHeight, navBarHeight)];
+        initWithFrame:CGRectMake(frame.size.width - handleSize - 6,
+                                 frame.size.height - handleSize - 6,
+                                 handleSize, handleSize)];
     UIPanGestureRecognizer *resize = [[UIPanGestureRecognizer alloc]
         initWithTarget:self action:@selector(resizeWindow:)];
     resize.minimumNumberOfTouches = 1;
     resize.maximumNumberOfTouches = 1;
     [self.resizeHandle addGestureRecognizer:resize];
     [self.view addSubview:self.resizeHandle];
+
+    // 导航栏双指缩放：不抢 guest 内容区手势，拖动标题栏即可整体缩放。
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
+        initWithTarget:self action:@selector(resizeByPinch:)];
+    [nav addGestureRecognizer:pinch];
+
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(hostDidBecomeActive)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(hostDidBecomeActive)
+                                               name:UIApplicationWillEnterForegroundNotification
+                                             object:nil];
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber *delay in @[@0.8, @2.0, @4.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf.appSceneVC forceForeground];
+        });
+    }
 
     // 上游 163-171：addChild 后再 insert，并加 leading/trailing 约束。
     [self addChildViewController:self.appSceneVC];
@@ -361,12 +389,55 @@
     if (self.isMaximized) return;
     CGPoint point = [sender translationInView:self.view];
     [sender setTranslation:CGPointZero inView:self.view];
+    [self applyWindowSize:CGSizeMake(self.view.frame.size.width + point.x,
+                                    self.view.frame.size.height + point.y)];
+}
+
+- (void)resizeByPinch:(UIPinchGestureRecognizer *)sender {
+    if (self.isMaximized) return;
+    if (sender.state == UIGestureRecognizerStateBegan) {
+        self.pinchStartFrame = self.view.frame;
+    }
+    if (sender.state == UIGestureRecognizerStateChanged) {
+        CGFloat scale = MAX(0.4, MIN(2.2, sender.scale));
+        [self applyWindowSize:CGSizeMake(self.pinchStartFrame.size.width * scale,
+                                        self.pinchStartFrame.size.height * scale)];
+    }
+    if (sender.state == UIGestureRecognizerStateEnded ||
+        sender.state == UIGestureRecognizerStateCancelled) {
+        [self updateOriginalFrame];
+    }
+}
+
+- (void)applyWindowSize:(CGSize)size {
+    CGRect screen = [self usableMaxFrame];
+    CGFloat width = MAX(220, MIN(size.width, screen.size.width));
+    CGFloat height = MAX(260, MIN(size.height, screen.size.height));
     CGRect frame = self.view.frame;
-    frame.size.width = MAX(100, frame.size.width + point.x);
-    frame.size.height = MAX(100, frame.size.height + point.y);
+    frame.size = CGSizeMake(width, height);
+    // 保持右下角在屏幕内，避免缩放后窗口跑出可见区域。
+    if (CGRectGetMaxX(frame) > CGRectGetMaxX(screen)) {
+        frame.origin.x = CGRectGetMaxX(screen) - width;
+    }
+    if (CGRectGetMaxY(frame) > CGRectGetMaxY(screen)) {
+        frame.origin.y = CGRectGetMaxY(screen) - height;
+    }
     self.view.frame = frame;
     [self updateOriginalFrame];
     [self.appSceneVC updateFrameWithSettingsBlock:nil];
+}
+
+- (void)hostDidBecomeActive {
+    [self.appSceneVC forceForeground];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf.appSceneVC forceForeground];
+    });
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {

@@ -128,15 +128,29 @@ void SLUIKitFixesInit(void) {
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.layer.masksToBounds = YES;
         self.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
                                 UIViewAutoresizingFlexibleTopMargin;
-        UIView *bg = [[UIView alloc] initWithFrame:
-            CGRectMake(0, 0, frame.size.width * 1.414, frame.size.height * 1.414)];
-        bg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.2];
-        bg.center = CGPointMake(frame.size.width, frame.size.height);
-        bg.transform = CGAffineTransformMakeRotation(M_PI_4);
-        [self addSubview:bg];
+        self.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.82];
+        self.layer.cornerRadius = 9;
+        self.layer.borderWidth = 0.8;
+        self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.25;
+        self.layer.shadowRadius = 4;
+        self.layer.shadowOffset = CGSizeMake(0, 2);
+
+        UIImageView *icon = [[UIImageView alloc]
+            initWithImage:[UIImage systemImageNamed:@"arrow.down.right"]];
+        icon.tintColor = UIColor.whiteColor;
+        icon.contentMode = UIViewContentModeScaleAspectFit;
+        icon.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:icon];
+        [NSLayoutConstraint activateConstraints:@[
+            [icon.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [icon.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [icon.widthAnchor constraintEqualToConstant:fmax(14, frame.size.width * 0.55)],
+            [icon.heightAnchor constraintEqualToAnchor:icon.widthAnchor],
+        ]];
     }
     return self;
 }

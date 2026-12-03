@@ -418,6 +418,20 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
             // LCLivePlugIn（那会把后续 appex 又拉回 XPC 分支）。
             SLMultiTaskTrace(@"NSExtension 成功 pid=%d uuid=%@（userInfo 路径）",
                              pid, identifier);
+            // NSExtensionContext 会把宿主的 UIApplication 生命周期通知转发给
+            // guest。guest 收到一次 WillResignActive/DidEnterBackground 就会
+            // 把自己的 window 拆掉，表现就是窗口开几秒后变白。拿到 identifier
+            // 就立刻移除这四个观察，不等场景回调。
+            id ext = strongSelf.extension;
+            if (ext) {
+                NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+                UIApplication *app = UIApplication.sharedApplication;
+                [center removeObserver:ext name:UIApplicationDidBecomeActiveNotification object:app];
+                [center removeObserver:ext name:UIApplicationWillResignActiveNotification object:app];
+                [center removeObserver:ext name:UIApplicationDidEnterBackgroundNotification object:app];
+                [center removeObserver:ext name:UIApplicationWillEnterForegroundNotification object:app];
+                SLMultiTaskTrace(@"已移除 NSExtension 生命周期通知观察（identifier 阶段）");
+            }
             presentAndFinish(pid);
         };
         ((void (*)(id, SEL, id, id))objc_msgSend)(extension,

@@ -149,15 +149,15 @@ final class SLMultitaskDock: ObservableObject {
     func layout() {
         ensureDockView()
         guard let hosting, let window else { return }
-        let icon: CGFloat = 44
+        let icon: CGFloat = 46
         let button: CGFloat = 34
-        let spacing: CGFloat = 6
+        let spacing: CGFloat = 8
         let iconCount = isCollapsed ? 0 : apps.count
         let buttons = isCollapsed ? 1 : 2
-        let height = 16 + CGFloat(buttons) * button
+        let height = 18 + CGFloat(buttons) * button
             + CGFloat(max(0, buttons + iconCount - 1)) * spacing
             + CGFloat(iconCount) * icon
-        let width: CGFloat = 74
+        let width: CGFloat = 76
         let screen = window.bounds
         var frame = hosting.view.frame
         let x: CGFloat = frame.isEmpty || frame.midX >= screen.width / 2
@@ -166,6 +166,9 @@ final class SLMultitaskDock: ObservableObject {
                    max(56, frame.isEmpty ? (screen.height - height) / 2 : frame.midY - height / 2))
         hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
         hosting.view.isHidden = apps.isEmpty
+        // 必须压在 guest 虚拟窗口之上；keyWindow.addSubview 默认已在 rootVC 之上，
+        // 这里再抬一次，避免某些 SwiftUI 重建把 dock 盖回去。
+        hosting.view.superview?.bringSubviewToFront(hosting.view)
     }
 
     private func startWatchdog() {
@@ -210,7 +213,7 @@ struct SLMultitaskDockView: View {
                     dock.activate(id: app.id)
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        SLAppIcon(data: app.icon, size: 44)
+                        SLAppIcon(data: app.icon, size: 46)
                             .opacity(app.pending ? 0.5 : 1)
                         if app.pending {
                             ProgressView()
@@ -225,7 +228,7 @@ struct SLMultitaskDockView: View {
                                 .offset(x: 4, y: 4)
                         }
                     }
-                    .frame(width: 44, height: 44)
+                    .frame(width: 46, height: 46)
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
@@ -258,12 +261,18 @@ struct SLMultitaskDockView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 8)
-        .frame(width: 74)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.vertical, 9)
+        .frame(width: 76)
+        // 深色实底：ultraThinMaterial 在白底页面上几乎透明，
+        // 白色图标/按钮会“消失”，看起来就像快捷栏没显示。
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.black.opacity(0.72))
+                .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 4)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
         )
         .gesture(
             DragGesture(minimumDistance: 8)
