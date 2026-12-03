@@ -266,23 +266,24 @@ static void SLUIKitFixesInit(void) {
     move.maximumNumberOfTouches = 1;
     [nav addGestureRecognizer:move];
 
-    // 内容区：fixedPositionContentView（占满剩余）+ sceneHostView（guest 场景容器）
+    // 对齐上游 132-138：fixedPositionContentView 是占位的 arranged subview，
+    // 只负责把 stackView 撑出内容区高度，guest 视图不是它的子视图。
     CGRect contentFrame = CGRectMake(0, 0, frame.size.width, frame.size.height - navBarHeight);
     UIView *fixed = [[UIView alloc] initWithFrame:contentFrame];
-    fixed.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.fixedPositionContentView = fixed;
 
+    // 对齐上游 163-171：sceneHostView 等价 appSceneVC.view，直接 insert 到
+    // stackView 的 index 0（不是 arranged subview），用 Auto Layout 约束到
+    // stackView 的 top+navBar / bottom / leading / trailing。
     UIView *sceneHost = [[UIView alloc] initWithFrame:contentFrame];
-    // 对齐上游 _appSceneVC.view：关掉 autoresizing，交给 updateVerticalConstraints 的
-    // Auto Layout 约束控制尺寸（否则两套布局系统冲突，guest 拿到的 bounds 会错）。
     sceneHost.translatesAutoresizingMaskIntoConstraints = NO;
     self.sceneHostView = sceneHost;
-    [fixed addSubview:sceneHost];
-    self.fixedPositionContentView = fixed;
 
     self.stackView.axis = UILayoutConstraintAxisVertical;
     [self.stackView addArrangedSubview:nav];
     [self.stackView addArrangedSubview:fixed];
     [self.stackView sendSubviewToBack:fixed];
+    [self.view insertSubview:sceneHost atIndex:0];
 
     // 缩放手柄
     UIPanGestureRecognizer *resize = [[UIPanGestureRecognizer alloc]
@@ -462,6 +463,7 @@ static void SLUIKitFixesInit(void) {
         settings.foreground = YES;
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
+        // 虚拟窗口模式 = 上游 !isNativeWindow → statusBarDisabled = YES
         settings.statusBarDisabled = YES;
     };
     void (^updateClientSettings)(SLSLApplicationSceneClientSettings *) = ^(SLSLApplicationSceneClientSettings *clientSettings) {
@@ -483,15 +485,17 @@ static void SLUIKitFixesInit(void) {
         }
     }
 
-    // 装饰层：sceneHostView 等价上游 appSceneVC.view（被 Auto Layout 约束），
-    // sceneView 等价上游 contentView（hosting sceneViewController.view）——只用 frame，
-    // 不能再加 Auto Layout 约束，否则会覆盖 activateSceneWithBlock 写回的 frame。
+    // 上游 193：先按初始 settings 设 frame（delegate appSceneVCWillActivateScene），
+    // 此时 contentView 还没挂载到层级，但 frame 已经算好。
+    [self activateSceneWithBlock:nil];
+
+    // 上游 194 + 222：addChild + 把 contentView 加到 appSceneVC.view（=sceneHostView）。
     [self addChildViewController:sceneVC];
     [self.sceneHostView insertSubview:sceneView atIndex:0];
+    // 上游 235-236：hosting 视图的 anchorPoint / position 归零，frame 才是真实位置。
+    sceneView.layer.anchorPoint = CGPointZero;
+    sceneView.layer.position = CGPointZero;
     [sceneVC didMoveToParentViewController:self];
-
-    // 上游 appSceneVCWillActivateScene：完整设置 frame / insets / orientation / foreground。
-    [self activateSceneWithBlock:nil];
 
     [self registerSettingsDiffAction];
 
@@ -500,20 +504,25 @@ static void SLUIKitFixesInit(void) {
     [self reportReady:nil];
 }
 
-/// 对齐上游 DecoratedAppSceneViewController 的 appSceneVC/didUpdateFromSettings：
-/// 在临时 settings 上跑完整 block，再按 updateSettingsWithBlock（315-335 行）把 frame
-/// 写回 contentView.frame（hosting 路径不直接对 FBScene 改 frame）。
+/// 对齐上游 AppSceneViewController updateSettingsWithBlock（301-335）+ 装饰层
+/// didUpdateFromSettings（380-400）：在 settings 副本上跑 block，取 frame 写回
+/// contentView.frame（hosting 路径不直接改 FBScene）。
 - (void)activateSceneWithBlock:(void (^ _Nullable)(SLSLApplicationSceneSettings *))extraBlock {
     id scene = self.scene;
     UIView *contentView = self.contentView;
     if (!scene || !contentView) return;
 
-    // 保证 sceneHostView.bounds 已由 Auto Layout 算出，否则 frame 为 0 → guest 黑屏。
-    [self.view layoutIfNeeded];
-
     NSInteger interfaceOrientation =
         (NSInteger)UIApplication.sharedApplication.statusBarOrientation;
     UIEdgeInsets windowInsets = self.view.window.safeAreaInsets;
+    CGFloat navBarHeight = self.navigationBar.frame.size.height / MAX(self.scaleRatio, 0.01);
+    if (navBarHeight <= 0) navBarHeight = 44;
+
+    // 上游 392：frame 来自装饰窗口的 view.bounds（已显式设 frame，不依赖 Auto Layout），
+    // 减去导航栏高度。用 sceneHostView.bounds 会在 startHosting 时为 0 → guest 白屏。
+    CGRect newFrame = CGRectMake(0, 0,
+        self.view.bounds.size.width,
+        self.view.bounds.size.height - navBarHeight);
 
     void (^update)(SLSLApplicationSceneSettings *) = ^(SLSLApplicationSceneSettings *settings) {
         settings.userInterfaceStyle = (NSInteger)self.view.traitCollection.userInterfaceStyle;
@@ -532,14 +541,11 @@ static void SLUIKitFixesInit(void) {
             settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
         }
 
-        CGRect bounds = self.sceneHostView.bounds;
-        CGRect frame;
         if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)interfaceOrientation)) {
-            frame = CGRectMake(0, 0, bounds.size.height, bounds.size.width);
+            settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
         } else {
-            frame = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
+            settings.frame = newFrame;
         }
-        settings.frame = frame;
         if (extraBlock) extraBlock(settings);
     };
 
@@ -593,7 +599,12 @@ static void SLUIKitFixesInit(void) {
                       fromSettings:(id)settings
                  transitionContext:(id)context
                lifecycleActionType:(uint32_t)actionType {
-    if (self.shutdownCalled || !self.scene) return;
+    if (self.shutdownCalled) return;
+    // 上游 AppSceneViewController 250-253：进程已退出时自动清理。
+    if (self.guestPID > 0 && kill(self.guestPID, 0) != 0) {
+        [self shutdown];
+        return;
+    }
     if (!diff) return;
     [self activateSceneWithBlock:nil];
 }
@@ -618,6 +629,7 @@ static void SLUIKitFixesInit(void) {
     frame.size.height = MAX(50, frame.size.height + point.y);
     self.view.frame = frame;
     [self updateOriginalFrame];
+    [self activateSceneWithBlock:nil];
 }
 
 - (void)updateOriginalFrame {
@@ -637,10 +649,10 @@ static void SLUIKitFixesInit(void) {
     self.navigationBar.hidden = NO;
     [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
     self.activatedVerticalConstraints = @[
-        [self.sceneHostView.topAnchor constraintEqualToAnchor:self.fixedPositionContentView.topAnchor],
-        [self.sceneHostView.bottomAnchor constraintEqualToAnchor:self.fixedPositionContentView.bottomAnchor],
-        [self.sceneHostView.leadingAnchor constraintEqualToAnchor:self.fixedPositionContentView.leadingAnchor],
-        [self.sceneHostView.trailingAnchor constraintEqualToAnchor:self.fixedPositionContentView.trailingAnchor],
+        [self.sceneHostView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:navBarHeight],
+        [self.sceneHostView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.sceneHostView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.sceneHostView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight],
     ];
     [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
@@ -657,6 +669,8 @@ static void SLUIKitFixesInit(void) {
         self.view.hidden = YES;
         self.view.transform = CGAffineTransformIdentity;
         [self.view.superview sendSubviewToBack:self.view];
+        void (^cb)(BOOL) = self.onMinimized;
+        if (cb) cb(YES);
     }];
 }
 
@@ -671,8 +685,8 @@ static void SLUIKitFixesInit(void) {
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
             self.resizeHandle.alpha = 1;
-            [self activateSceneWithBlock:nil];
             [self.view layoutIfNeeded];
+            [self activateSceneWithBlock:nil];
         } completion:^(BOOL finished) {
             self.isMaximized = NO;
             self.maximizeButton.image = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
@@ -685,8 +699,8 @@ static void SLUIKitFixesInit(void) {
             self.resizeHandle.alpha = 0;
             CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
             self.view.frame = maxFrame;
-            [self activateSceneWithBlock:nil];
             [self.view layoutIfNeeded];
+            [self activateSceneWithBlock:nil];
         } completion:^(BOOL finished) {
             self.maximizeButton.image = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle"];
         }];
@@ -694,10 +708,12 @@ static void SLUIKitFixesInit(void) {
 }
 
 - (void)bringToFront {
-    if (!self.view.window) return;
     self.view.hidden = NO;
     self.view.alpha = 1;
-    [self.view.superview bringSubviewToFront:self.view];
+    self.view.transform = CGAffineTransformIdentity;
+    if (self.view.superview) [self.view.superview bringSubviewToFront:self.view];
+    void (^cb)(BOOL) = self.onMinimized;
+    if (cb) cb(NO);
 }
 
 - (void)setMinimized:(BOOL)minimized {
@@ -708,22 +724,28 @@ static void SLUIKitFixesInit(void) {
     }
 }
 
-#pragma mark - 清理（对齐上游 appTerminationCleanUp）
+#pragma mark - 清理（对齐上游 appTerminationCleanUp：先清 scene，再拆 view）
 
 - (void)shutdown {
     if (self.shutdownCalled) return;
     self.shutdownCalled = YES;
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self cleanupScene];
-    });
+    // 关键：onTerminate 会让 launcher 把 sceneHost 置 nil，若 self 只被它强持有
+    // 就会在方法执行中途 dealloc → use-after-free 闪退（之前点 x 崩溃的根因）。
+    // 局部强引用保证整个 shutdown 期间 self 存活。
+    __strong typeof(self) strongSelf = self;
 
-    void (^onTerminate)(void) = self.onTerminate;
-    self.onTerminate = nil;
+    // 上游 closeWindow → terminate：先通知宿主结束 guest 进程。
+    void (^onTerminate)(void) = strongSelf.onTerminate;
+    strongSelf.onTerminate = nil;
     @try { if (onTerminate) onTerminate(); }
     @catch (NSException *exception) {
         NSLog(@"[SLtool] 多窗口终止回调异常（已忽略）：%@", exception.reason ?: @"-");
     }
+
+    // 上游 appTerminationCleanUp：destroyScene → invalidate → removeFromParent → 摘 view。
+    // 回调返回后再拆，避免 view 还被 guest 使用时被移除。
+    [strongSelf cleanupScene];
 }
 
 - (void)cleanupScene {
@@ -738,7 +760,6 @@ static void SLUIKitFixesInit(void) {
     }
 
     @try {
-        // 上游顺序：先 destroyScene，再 invalidate hostingController，再 removeFromParent。
         if (self.sceneID.length > 0) {
             Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
             if (sceneManagerClass) {
@@ -766,6 +787,10 @@ static void SLUIKitFixesInit(void) {
     self.hostingController = nil;
     self.sceneViewController = nil;
     self.contentView = nil;
+
+    // 对齐上游 appSceneVCAppDidExit：最后才把装饰窗口从层级移除。
+    UIView *view = self.view;
+    if (view.superview) [view removeFromSuperview];
 }
 
 - (void)dealloc {
