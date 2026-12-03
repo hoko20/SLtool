@@ -350,14 +350,17 @@ struct MyAppsView: View {
             .padding(.top, 2)
 
             HStack(spacing: 8) {
+                // 两个 chip 等宽：证书日期变成 2026-12-2 后也不会把 App ID 挤小。
                 quotaChip(icon: "seal.fill",
                           title: "证书",
                           value: model.certificateCompactText,
                           tint: certificateTint)
+                    .frame(maxWidth: .infinity)
                 quotaChip(icon: "app.badge.checkmark",
                           title: "App ID",
                           value: model.appIDUsageText,
                           tint: .white)
+                    .frame(maxWidth: .infinity)
             }
         }
         .padding(18)
