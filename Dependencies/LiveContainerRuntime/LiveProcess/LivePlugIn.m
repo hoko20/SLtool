@@ -185,16 +185,68 @@ static xpc_connection_t hostConnection;
 
 extern NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], char *envp[], char *apple[]);
 
+static NSString *LCEnv(NSString *key) {
+    const char *value = getenv(key.UTF8String);
+    return value ? @(value) : nil;
+}
+
+/// XPC 服务连不上时的兜底：宿主机已经把同一份配置放进 PKHost 的 environment。
+/// 这条路径不依赖 App Group、不依赖 XPCExtensionHostPID，也不依赖 XPC 握手。
+static NSDictionary *LCConfigFromEnvironment(void) {
+    NSString *bundlePath = LCEnv(@"SL_BUNDLE_PATH");
+    NSString *containerPath = LCEnv(@"SL_CONTAINER_PATH");
+    if (bundlePath.length == 0 || containerPath.length == 0) return nil;
+
+    NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+    NSString *encodedList = LCEnv(@"SL_BOOKMARKS_B64");
+    if (encodedList.length > 0) {
+        for (NSString *encoded in [encodedList componentsSeparatedByString:@","]) {
+            if (encoded.length == 0) continue;
+            NSData *data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+            if (data) [bookmarks addObject:data];
+        }
+    }
+
+    NSDictionary *guestAppInfo = [NSDictionary dictionaryWithContentsOfFile:
+        [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
+    NSDictionary *guestContainerInfo = [NSDictionary dictionaryWithContentsOfFile:
+        [containerPath stringByAppendingPathComponent:@"LCContainerInfo.plist"]] ?: @{};
+    NSString *lcHome = LCEnv(@"SL_LC_HOME") ?: NSHomeDirectory();
+
+    return @{
+        @"bundlePath": bundlePath,
+        @"containerPath": containerPath,
+        @"bookmarks": bookmarks,
+        @"guestAppInfo": guestAppInfo,
+        @"guestContainerInfo": guestContainerInfo,
+        @"appGroupPath": LCEnv(@"SL_APP_GROUP_PATH") ?: @"",
+        @"parentContainerPath": lcHome,
+        @"lcHomePath": lcHome,
+        @"selected": LCEnv(@"SL_SELECTED") ?: @"",
+        @"selectedContainer": LCEnv(@"SL_DATA_UUID") ?: @"",
+        @"hostUrlScheme": @"",
+        @"certificatePassword": LCEnv(@"SL_CERT_PASSWORD") ?: @"",
+    };
+}
+
 int LivePlugInMain(int argc, char *argv[], char *envp[], char *apple[]) {
     LCEarlyTrace(@"enter pid=%d", getpid());
     NSString* configError = [LivePlugInHandler retrieveLaunchConfiguration];
+    NSDictionary *appInfo = nil;
     if (configError) {
         LCEarlyTrace(@"config failed: %@", configError);
+        appInfo = LCConfigFromEnvironment();
+        if (appInfo) {
+            LCEarlyTrace(@"using environment config bundle=%@", appInfo[@"bundlePath"] ?: @"-");
+            configError = nil;
+        }
+    } else {
+        appInfo = LivePlugInHandler.retrievedAppInfo;
+    }
+    if (configError) {
         [LivePlugInHandler reportLivePlugInError:configError];
         return 1;
     }
-
-    NSDictionary *appInfo = LivePlugInHandler.retrievedAppInfo;
     LCEarlyTrace(@"config ok bundle=%@ container=%@",
                  appInfo[@"bundlePath"] ?: @"-", appInfo[@"containerPath"] ?: @"-");
 

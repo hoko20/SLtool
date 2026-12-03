@@ -558,6 +558,25 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
                                                  configuration:configuration];
     self.xpcProcess = process;
 
+    // 第二手准备：把同一份启动参数放进 PKHost 的 environment。
+    // XPC 服务名/扩展属性只要有一处对不上，appex 就会在拿到配置前退出；
+    // environment 不依赖 XPC，appex 可以直接从 getenv 重建整份配置。
+    NSMutableArray<NSString *> *bookmarkStrings = [NSMutableArray array];
+    for (NSData *data in bookmarks) {
+        NSString *encoded = [data base64EncodedStringWithOptions:0];
+        if (encoded.length > 0) [bookmarkStrings addObject:encoded];
+    }
+    NSDictionary *environment = @{
+        @"SL_BUNDLE_PATH": bundlePath ?: @"",
+        @"SL_CONTAINER_PATH": containerPath ?: @"",
+        @"SL_SELECTED": selectedKey ?: @"",
+        @"SL_DATA_UUID": dataUUID ?: @"",
+        @"SL_LC_HOME": NSHomeDirectory() ?: @"",
+        @"SL_APP_GROUP_PATH": appGroupPath ?: @"",
+        @"SL_CERT_PASSWORD": [LCSharedUtils certificatePassword] ?: @"",
+        @"SL_BOOKMARKS_B64": [bookmarkStrings componentsJoinedByString:@","] ?: @"",
+    };
+
     Class hostClass = NSClassFromString(@"PKHost");
     if (!hostClass) {
         dlopen("/System/Library/PrivateFrameworks/PlugInKit.framework/PlugInKit",
@@ -617,7 +636,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         };
         ((void (*)(id, SEL, id, BOOL, id, id, id, id, id))objc_msgSend)(
             host, NSSelectorFromString(@"readyPlugIns:synchronously:environment:languages:persona:sandbox:ready:"),
-            @[instance], NO, nil, @[@"en"], nil, nil, ready);
+            @[instance], NO, environment, @[@"en"], nil, nil, ready);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (finished) return;
