@@ -129,11 +129,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setFirstResponderTrackingSelectionPath:(id)path;
 @end
 
-@interface SLSLFBSMutableSceneParameters : NSObject
-- (void)updateSettingsWithBlock:(void (^)(id settings))block;
-- (void)updateClientSettingsWithBlock:(void (^)(id clientSettings))block;
-@end
-
 @interface SLSLApplicationSceneClientSettings : NSObject
 @property (nonatomic) NSInteger interfaceOrientation;
 @property (nonatomic) NSInteger statusBarStyle;
