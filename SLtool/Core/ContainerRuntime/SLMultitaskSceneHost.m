@@ -24,6 +24,29 @@ static Class SLPrivateClass(NSString *name) {
     return NSClassFromString(name);
 }
 
+/// 与 LiveProcessLauncher 的 SLMultiTaskTrace 写同一个文件，方便一条日志看完整链路。
+static void SLHostTrace(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (body.length == 0) return;
+    NSLog(@"[SLtool][scene] %@", body);
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-multitask-trace.log"];
+    NSString *line = [NSString stringWithFormat:@"%.2f %@", [[NSDate date] timeIntervalSince1970], body];
+    NSMutableString *out = [NSMutableString string];
+    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (existing.length > 0) {
+        NSArray<NSString *> *lines = [existing componentsSeparatedByString:@"\n"];
+        NSUInteger start = lines.count > 120 ? lines.count - 120 : 0;
+        for (NSUInteger i = start; i < lines.count; i++) {
+            if (lines[i].length > 0) [out appendFormat:@"%@\n", lines[i]];
+        }
+    }
+    [out appendFormat:@"%@\n", line];
+    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void SLSetInteger(id object, NSString *selectorName, NSInteger value) {
     SEL sel = NSSelectorFromString(selectorName);
     if (![object respondsToSelector:sel]) return;
@@ -201,6 +224,11 @@ static void SLUIKitFixesInit(void) {
                 displayName:(NSString *)displayName {
     self = [super initWithNibName:nil bundle:nil];
     if (self) {
+        // 对齐上游 AppSceneViewController init（36-40 行）：UIKitFixesInit 必须在
+        // beginExtensionRequest 之前装好。之前放在 viewDidLoad 里太晚 —— guest scene
+        // 连进来触发 _performUpdateWithoutActivation 时 hook 还没装，safeArea / 视图更新
+        // 丢失。SLUIKitFixesInit 内部是 dispatch_once，viewDidLoad 里那次调用可保留兜底。
+        SLUIKitFixesInit();
         _guestPID = pid;
         _dataUUID = [dataUUID copy] ?: @"";
         _displayName = [displayName copy] ?: @"";
@@ -518,6 +546,12 @@ static void SLUIKitFixesInit(void) {
 
     NSLog(@"[SLtool] 多窗口场景已建立（virtualWindow）pid=%d uuid=%@ sceneID=%@",
           self.guestPID, self.dataUUID, self.sceneID);
+    // 宿主侧 scene 已建好；若仍白屏，说明 guest 进程没把 window 绑到这个 scene。
+    // 这行写进 trace，用户下次能直接确认卡在宿主侧还是 guest 侧。
+    SLHostTrace(@"宿主场景已建立 pid=%d sceneID=%@ contentView=%@ hostFrame=%@",
+                self.guestPID, self.sceneID,
+                NSStringFromCGRect(self.contentView.frame),
+                NSStringFromCGRect(self.sceneHostView.frame));
     [self reportReady:nil];
 }
 
@@ -591,9 +625,16 @@ static void SLUIKitFixesInit(void) {
 /// 算 frame，不会写回真实 scene，所以要单独走这条直写通道。
 - (void)forceForeground {
     id scene = self.scene;
-    if (!scene) return;
+    if (!scene) {
+        SLHostTrace(@"forceForeground 跳过：scene 为空");
+        return;
+    }
     SEL sel = NSSelectorFromString(@"updateSettingsWithBlock:");
-    if (![scene respondsToSelector:sel]) return;
+    if (![scene respondsToSelector:sel]) {
+        SLHostTrace(@"forceForeground 跳过：scene 不响应 updateSettingsWithBlock:");
+        return;
+    }
+    SLHostTrace(@"forceForeground 直写 pid=%d", self.guestPID);
     void (^update)(id) = ^(id settings) {
         // foreground 用强类型 property 写（BOOL 在 arm64 是 signed char，
         // 不能用 NSInteger 变参转发）；deactivationReasons 头文件未声明，走运行时。
