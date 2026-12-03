@@ -6,9 +6,9 @@ NS_ASSUME_NONNULL_BEGIN
 ///
 /// 只拉起 appex 是不够的：扩展进程可以正常跑 guest，但它的界面需要一个
 /// `UIScene` 才能显示。LiveContainer 的做法是用 FrontBoard 的
-/// `FBProcessManager` 注册子进程，再用 `_UISceneHostingController`（或
-/// `FBSceneManager`）创建并托管子场景。这里移植了同一套链路（只保留
-/// iOS 18+ 的 `_UISceneHostingController` 路径，SLtool 最低 iOS 26）。
+/// `FBProcessManager` 注册子进程，再用 `_UISceneHostingController`（iOS 18+）
+/// 或 `FBSceneManager`（iOS 17 及以下）创建并托管子场景。这里逐行移植了
+/// 上游 AppSceneViewController 的完整分支，并带 UIKitFixesInit swizzle。
 @interface SLMultitaskSceneHost : UIViewController
 
 - (instancetype)initWithPID:(pid_t)pid
