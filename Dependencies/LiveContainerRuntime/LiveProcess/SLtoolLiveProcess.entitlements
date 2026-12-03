@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 与宿主完全相同：appex 通过它注册/查找 LivePlugIn XPC service，
+	     原生 NSExtension 路径下也靠它读取宿主共享配置。
+	     这里用字面量而不是 $(APP_GROUP_*)：SLtool 不使用 SideStore/AltStore 变量。 -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.hoko20.SLtool</string>
+	</array>
+</dict>
+</plist>

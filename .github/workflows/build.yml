@@ -147,11 +147,20 @@ jobs:
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
 
-          # 多任务：把 LiveProcess 可执行文件组装成 PlugIns/LiveProcess.appex。
-          # tool 产物是裸可执行文件，系统要的是带 Info.plist 的 bundle 目录。
-          # appex 的标识必须是「主 id + .LiveProcess」，否则系统装包时前缀校验不过。
+          # 多任务：LiveProcess 现在是真正的 app-extension target，Xcode 会直接产出
+          # LiveProcess.appex。优先用这个完整 bundle（含签名结构/Info.plist），
+          # 不再手工拼 tool 可执行文件。只有拿不到 .appex 时才退回旧的组装逻辑。
+          APPEX_PRODUCT="build/Build/Products/Release-iphoneos/LiveProcess.appex"
           LIVEPROCESS_BIN="build/Build/Products/Release-iphoneos/LiveProcess"
-          if [ -f "$LIVEPROCESS_BIN" ]; then
+          if [ -d "$APPEX_PRODUCT" ]; then
+            APPEX_DIR="Payload/SLtool.app/PlugIns/LiveProcess.appex"
+            mkdir -p "Payload/SLtool.app/PlugIns"
+            rm -rf "$APPEX_DIR"
+            cp -R "$APPEX_PRODUCT" "$APPEX_DIR"
+            echo "已嵌入 app-extension 产物 LiveProcess.appex"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APPEX_DIR/Info.plist" || true
+            ls -la "$APPEX_DIR"
+          elif [ -f "$LIVEPROCESS_BIN" ]; then
             APPEX_DIR="Payload/SLtool.app/PlugIns/LiveProcess.appex"
             mkdir -p "$APPEX_DIR"
             cp "$LIVEPROCESS_BIN" "$APPEX_DIR/LiveProcess"
@@ -166,7 +175,7 @@ jobs:
             echo "已组装 LiveProcess.appex（id=${APPEX_ID}）"
             ls -la "$APPEX_DIR"
           else
-            echo "未找到 LiveProcess 可执行文件，跳过 appex 组装"
+            echo "未找到 LiveProcess 产物，跳过 appex 组装"
           fi
 
           codesign --force --deep --sign - --timestamp=none \
