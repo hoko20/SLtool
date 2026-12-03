@@ -87,8 +87,11 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         _dataUUID = [dataUUID copy] ?: @"";
         _displayName = [displayName copy] ?: @"";
         // LiveContainer 的 sceneID 规则：LiveProcess-<容器 UUID>。
-        // 两个副本各有自己的 dataUUID，所以场景不会互相顶掉。
-        _sceneID = [NSString stringWithFormat:@"sceneID:LiveProcess-%@", _dataUUID];
+        // 追加 PID：FrontBoard 把 sceneID 当唯一键，同一容器反复启动时，
+        // 上一次崩溃残留的同名 scene 会让 createSceneWithDefinition 直接返回 nil。
+        // guest 侧不读 sceneID（只 hook URL scheme），所以后缀不影响 guest 认领，
+        // 前缀仍严格保持 LiveContainer 格式。
+        _sceneID = [NSString stringWithFormat:@"sceneID:LiveProcess-%@-%d", _dataUUID, pid];
     }
     return self;
 }
@@ -175,37 +178,14 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     }
 }
 
-/// 创建场景前先销毁可能残留的同名 scene。
-/// 反复启动同一容器时，上一次闪退没走到 appTerminationCleanUp，
-/// FrontBoard 里同名 sceneID 还在；此时 createSceneWithDefinition 会返回 nil。
-/// 上游在关闭时才 destroy，这里补一次「开前清理」把残留状态收干净。
-- (void)destroyStaleScene {
-    Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
-    if (!sceneManagerClass || self.sceneID.length == 0) return;
-    id sceneManager = ((id (*)(id, SEL))objc_msgSend)(
-        sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
-    SEL destroySel = NSSelectorFromString(@"destroyScene:withTransitionContext:");
-    if (![sceneManager respondsToSelector:destroySel]) return;
-    @try {
-        ((void (*)(id, SEL, id, id))objc_msgSend)(
-            sceneManager, destroySel, self.sceneID, nil);
-    } @catch (NSException *exception) {
-        NSLog(@"[SLtool] 清理残留场景时忽略异常：%@", exception.reason ?: @"-");
-    }
-}
-
 - (void)createScene {
     if (self.guestPID <= 0) {
         [self reportReady:[self errorWithMessage:@"LiveProcess 没有返回有效 PID"]];
         return;
     }
 
-    // 对齐上游 appTerminationCleanUp 的效果：创建前无条件销毁同名 scene。
-    // 上游在 cancellation / interruption / viewDidMoveToWindow 三处都保证
-    // scene 不残留；我们的终止链与之不完全一致，一旦上次失败残留同名
-    // sceneID，createSceneWithDefinition 会直接返回 nil（"创建场景失败"）。
-    [self destroyStaleScene];
-
+    // sceneID 与 persistenceIdentifier 都带 PID，每次启动都是全新场景，
+    // 不会被上次残留的同名 scene 顶掉，因此不需要（也不应该）在这里 destroy。
     // 严格对齐 LiveContainer 的 setUpAppPresenter：所有私有类在运行期解析，
     // 但通过 SLFrontBoardPrivate.h 的强类型接口调用。
     // 关键：audit_token_t / CGRect / UIEdgeInsets 这些结构体参数必须由编译器
@@ -328,7 +308,10 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     }
     settings.frame = frame;                       // 强类型：CGRect 结构体正确编码
     settings.level = 1;
-    settings.persistenceIdentifier = self.dataUUID;
+    // persistenceIdentifier 和 sceneID 一样是 FrontBoard 的唯一键。
+    // 固定用 dataUUID 会让上次崩溃残留的场景顶住新场景，createScene 返回 nil。
+    // 追加 PID 保证每次启动都是全新场景；guest 侧不读这个字段，不影响认领。
+    settings.persistenceIdentifier = [NSString stringWithFormat:@"%@-%d", self.dataUUID, self.guestPID];
     settings.statusBarDisabled = YES;             // 非 native 窗口，等价于 !isNativeWindow
     // 与上游一致：非 native 窗口不触碰任何 insets。
     parameters.settings = settings;
@@ -428,19 +411,27 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     if (self.shutdownCalled) return;
     self.shutdownCalled = YES;
 
-    // 先通知宿主（launcher → 快捷栏），再拆场景。顺序反过来会让图标残留在快捷栏里。
-    if (self.onTerminate) self.onTerminate();
+    // 场景创建失败后 launcher 会立刻走这里清理。任何一步抛异常都不能往外冒，
+    // 否则错误文案刚显示、宿主就闪退。所有操作（含回调、私有 API、拆 window）
+    // 一律包进 @try，并且各自独立，一步失败不影响后续回收。
+    void (^onTerminate)(void) = self.onTerminate;
+    self.onTerminate = nil;
+    @try { if (onTerminate) onTerminate(); }
+    @catch (NSException *exception) {
+        NSLog(@"[SLtool] 多窗口终止回调异常（已忽略）：%@", exception.reason ?: @"-");
+    }
 
-    // 场景创建失败的清理路径上，presenter/scene 可能是 nil，
-    // 直接对不存在的 scene 调 destroyScene 会抛异常并让宿主闪退。
-    // 这里把所有私有 API 调用集中到 @try 里，任何异常都只记日志、不往外抛。
     @try {
         UIScene *hostScene = self.view.window.windowScene;
         SEL unregisterSel = NSSelectorFromString(@"_unregisterSettingsDiffActionArrayForKey:");
         if ([hostScene respondsToSelector:unregisterSel]) {
             ((void (*)(id, SEL, id))objc_msgSend)(hostScene, unregisterSel, self.sceneID);
         }
+    } @catch (NSException *exception) {
+        NSLog(@"[SLtool] 多窗口反注册异常（已忽略）：%@", exception.reason ?: @"-");
+    }
 
+    @try {
         id presenter = self.presenter;
         if (presenter) {
             if ([presenter respondsToSelector:NSSelectorFromString(@"deactivate")]) {
@@ -467,7 +458,7 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         }
         self.scene = nil;
     } @catch (NSException *exception) {
-        NSLog(@"[SLtool] 多窗口场景清理异常（已忽略）：%@", exception.reason ?: @"-");
+        NSLog(@"[SLtool] 多窗口场景销毁异常（已忽略）：%@", exception.reason ?: @"-");
     }
 
     pid_t pid = self.guestPID;
@@ -479,8 +470,9 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         });
     }
 
+    // 不再 dismiss：这个 VC 是 window 的 rootViewController，不是 present 出来的，
+    // iOS 26 上 dismiss 一个正在拆除的 rootVC 会触发崩溃。直接摘掉 root + 隐藏即可。
     UIWindow *window = self.view.window;
-    [self dismissViewControllerAnimated:NO completion:nil];
     window.hidden = YES;
     window.rootViewController = nil;
 }
