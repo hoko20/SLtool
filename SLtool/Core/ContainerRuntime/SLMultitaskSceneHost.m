@@ -72,7 +72,7 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
 @property (nonatomic, strong) UIView *contentView;
 @property (nonatomic) BOOL readyReported;
 @property (nonatomic) BOOL shutdownCalled;
-@property (nonatomic) NSInteger createAttempt;
+@property (nonatomic) BOOL hostingStarted;
 @end
 
 @implementation SLMultitaskSceneHost
@@ -132,10 +132,18 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         [title.centerYAnchor constraintEqualToAnchor:close.centerYAnchor],
     ]];
 
-    // 场景必须在 view 已经进 window 之后再建，否则 presentationView 没有宿主。
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self setUpScene];
-    });
+    // 场景建立由 launcher 在 makeKeyAndVisible 后显式调用 startHosting。
+    // LiveContainer 是在 beginExtensionRequest 的 completion 里直接
+    // dispatch_async(main) setUpAppPresenter，中间只有一次跳转；之前这里
+    // 自己再 dispatch 一次，等于从拿 PID 到建场景绕了三个 runloop，guest
+    // 进程在这个窗口里已经被回收，handleForPredicate 就报进程不存在。
+}
+
+/// 幂等场景入口：由 launcher 在窗口就绪后立即调用，只建一次场景。
+- (void)startHosting {
+    if (self.hostingStarted || self.shutdownCalled) return;
+    self.hostingStarted = YES;
+    [self setUpScene];
 }
 
 - (void)reportReady:(NSError *)error {
@@ -190,9 +198,6 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         [self reportReady:[self errorWithMessage:@"LiveProcess 没有返回有效 PID"]];
         return;
     }
-
-    // 首次尝试前清一次残留场景；重试时由调用方再次清理。
-    if (self.createAttempt == 0) [self destroyStaleScene];
 
     Class predicateClass = SLPrivateClass(@"RBSProcessPredicate");
     Class handleClass = SLPrivateClass(@"RBSProcessHandle");
@@ -331,25 +336,13 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         sceneManager, NSSelectorFromString(@"createSceneWithDefinition:initialParameters:"),
         definition, parameters);
     if (!scene) {
-        // guest 进程刚起来时 FrontBoard 的 client 注册可能还没完成，
-        // createSceneWithDefinition 会短暂返回 nil。清掉残留场景后延时重试，
-        // 最多 3 次，仍失败才报错，避免一次时序抖动就判失败。
-        if (self.createAttempt < 3) {
-            self.createAttempt += 1;
-            NSLog(@"[SLtool] FBSceneManager 场景创建返回 nil，%ld 次后重试", (long)self.createAttempt);
-            __weak typeof(self) weakSelf = self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                [weakSelf destroyStaleScene];
-                // 走 setUpScene 而不是直接 createScene，复用它的 @try 保护。
-                [weakSelf setUpScene];
-            });
-            return;
-        }
+        // 与上游一致：createSceneWithDefinition 返回 nil 就直接失败，不重试。
+        // 之前加的「残留清理 + 3 次重试」会额外拖 1 秒，guest 进程在这段时间
+        // 里已经被回收，反而把可恢复的时序抖动变成确定的失败。
         [self reportReady:[self errorWithMessage:
             [NSString stringWithFormat:
-             @"FBSceneManager 创建场景失败（PID %d，重试 %ld 次，scene %@，frame %.0fx%.0f，display=%@）",
-             self.guestPID, (long)self.createAttempt, self.sceneID,
+             @"FBSceneManager 创建场景失败（PID %d，scene %@，frame %.0fx%.0f，display=%@）",
+             self.guestPID, self.sceneID,
              frame.size.width, frame.size.height, display ? @"有" : @"无"]]];
         return;
     }
