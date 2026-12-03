@@ -74,8 +74,6 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 @interface LiveProcessLauncher ()
 @property (nonatomic, strong) id extension;
 @property (nonatomic, strong) NSUUID *requestIdentifier;
-@property (nonatomic, strong) UIWindow *guestWindow;
-@property (nonatomic, strong) UIWindow *previousKeyWindow;
 @property (nonatomic, strong) SLMultitaskSceneHost *sceneHost;
 @property (nonatomic, strong) LCLivePlugIn *xpcProcess;
 @property (nonatomic, copy) NSString *dataUUID;
@@ -426,30 +424,37 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     });
 }
 
-/// 在宿主里开一个独立 UIWindow，把扩展进程的 UIScene 托管进去。
+/// 宿主主窗口里的虚拟窗口承载层（对齐上游 MultitaskDockManager.windowHostingView / VirtualWindowsHostView）。
+/// 加到主窗口 rootViewController.view 的第一个子视图上，本身透传触摸；所有 guest 装饰窗口
+/// 作为它的子 view 叠加显示，可拖动/缩放/前置。单例，多个 guest 共用。
++ (SLVirtualWindowsHostView *)sharedHostingView {
+    static SLVirtualWindowsHostView *hostingView = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIWindow *keyWindow = UIApplication.sharedApplication.keyWindow
+            ?: UIApplication.sharedApplication.windows.firstObject;
+        UIView *root = keyWindow.rootViewController.view;
+        UIView *base = root.subviews.firstObject ?: root;
+        hostingView = [[SLVirtualWindowsHostView alloc] initWithFrame:base.bounds];
+        hostingView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                       UIViewAutoresizingFlexibleHeight;
+        hostingView.backgroundColor = UIColor.clearColor;
+        [base addSubview:hostingView];
+    });
+    return hostingView;
+}
+
+/// 把扩展进程的 UIScene 以虚拟窗口方式托管进宿主主窗口（virtualWindow 模式，
+/// 对齐上游 DecoratedAppSceneViewController：不是独立全屏 UIWindow）。
 - (void)presentSceneForPID:(pid_t)pid
                   dataUUID:(NSString *)dataUUID
                displayName:(NSString *)displayName
                 completion:(void (^)(NSError * _Nullable))completion {
-    UIWindowScene *windowScene = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if ([scene isKindOfClass:UIWindowScene.class]) {
-            windowScene = (UIWindowScene *)scene;
-            break;
-        }
+    SLVirtualWindowsHostView *hostingView = [LiveProcessLauncher sharedHostingView];
+    // 承载层可能挂在 rootVC.view.subviews.first 上，bounds 为空时兜底用屏幕。
+    if (CGRectIsEmpty(hostingView.frame)) {
+        hostingView.frame = UIScreen.mainScreen.bounds;
     }
-    if (!windowScene) {
-        windowScene = UIApplication.sharedApplication.windows.firstObject.windowScene;
-    }
-
-    UIWindow *window = windowScene
-        ? [[UIWindow alloc] initWithWindowScene:windowScene]
-        : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    window.windowLevel = UIWindowLevelNormal + 1;
-    window.backgroundColor = UIColor.blackColor;
-    // 关闭后要把宿主原来的窗口重新变成 key，否则 SwiftUI 界面会留在后台不接收点击
-    self.previousKeyWindow = UIApplication.sharedApplication.keyWindow
-        ?: UIApplication.sharedApplication.windows.firstObject;
 
     SLMultitaskSceneHost *host = [[SLMultitaskSceneHost alloc] initWithPID:pid
                                                                   dataUUID:dataUUID
@@ -457,18 +462,19 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     host.onReady = ^(NSError * _Nullable error) {
         completion(error);
     };
-    // 托管窗口上的「关闭」按钮也要走同一条回收链，否则进程还在、快捷栏图标还在。
+    // 装饰窗口上的「关闭」按钮也走同一条回收链，否则进程还在、快捷栏图标还在。
     __weak typeof(self) weakSelf = self;
     host.onTerminate = ^{
         [weakSelf terminate];
     };
-    window.rootViewController = host;
-    self.guestWindow = window;
+
+    [self addChildViewController:host];
+    [hostingView addSubview:host.view];
+    [host didMoveToParentViewController:self];
     self.sceneHost = host;
     self->_pid = pid;
-    [window makeKeyAndVisible];
-    // 窗口已经进层级，立刻建场景。与 LiveContainer 一致：从拿到 PID 到建
-    // 场景只有这一次主线程跳转，不再多绕，避免 guest 在等待中退出。
+
+    // view 已进层级，立刻建场景（与 LiveContainer 一致，不多绕 runloop）。
     [host startHosting];
 }
 
@@ -604,39 +610,23 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 }
 
 - (void)bringToFront {
-    UIWindow *window = self.guestWindow;
-    if (!window) return;
-    window.hidden = NO;
-    [window makeKeyAndVisible];
-    [window bringSubviewToFront:window.rootViewController.view];
+    [self.sceneHost bringToFront];
 }
 
 - (void)setMinimized:(BOOL)minimized {
-    UIWindow *window = self.guestWindow;
-    if (!window) return;
-    if (minimized) {
-        window.hidden = YES;
-        UIWindow *previous = self.previousKeyWindow;
-        if (previous) [previous makeKeyAndVisible];
-    } else {
-        [self bringToFront];
-    }
+    [self.sceneHost setMinimized:minimized];
 }
 
 - (void)terminate {
-    if (self.sceneHost) {
-        self.sceneHost.onTerminate = nil;
-        [self.sceneHost shutdown];
-        self.sceneHost = nil;
+    SLMultitaskSceneHost *host = self.sceneHost;
+    self.sceneHost = nil;
+    if (host) {
+        host.onTerminate = nil;
+        [host shutdown];
+        [host willMoveToParentViewController:nil];
+        [host.view removeFromSuperview];
+        [host removeFromParentViewController];
     }
-    UIWindow *window = self.guestWindow;
-    self.guestWindow = nil;
-    window.hidden = YES;
-    window.rootViewController = nil;
-
-    UIWindow *previous = self.previousKeyWindow;
-    self.previousKeyWindow = nil;
-    if (previous) [previous makeKeyAndVisible];
 
     if (_pid > 0) {
         kill(_pid, SIGTERM);
