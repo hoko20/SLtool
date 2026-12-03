@@ -74,11 +74,17 @@ static void SLAssignWindowScenes(NSString *reason) {
 }
 
 // LC 原版把本文件编进 TweakLoader.dylib，constructor 在 guest dlopen 时触发；
-// SLtool 把它链进宿主，所以 constructor 只在宿主冷启动跑一次（那时 lcGuestAppId
-// 为空，直接返回）。真正的初始化由 invokeAppMain 在 NUDGuestHooksInit 之后显式调用。
+// SLtool 把它链进宿主/LiveProcess，constructor 时 lcGuestAppId 尚未赋值会直接
+// return，真正的初始化由 LCRunGuestExtension / invokeAppMain 在赋值后显式调用。
+// 这两条路径互斥（NSExtension / XPC），但 swizzle 用 method_exchangeImplementations
+// 不幂等：一旦未来有代码重复调用，装两次就会互相抵消，导致 UIWindow 的
+// makeKeyAndVisible / _connectUISceneFromFBSScene hook 失效、guest window 绑不上
+// 宿主 scene → 白屏。这里加 dispatch_once 保证只装一次，与 LC 原版单一装载语义一致。
 __attribute__((constructor))
 void UIKitGuestHooksInit() {
     if(!NSUserDefaults.lcGuestAppId) return;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
     swizzle(UIApplication.class, @selector(_applicationOpenURLAction:payload:origin:), @selector(hook__applicationOpenURLAction:payload:origin:));
     swizzle(UIApplication.class, @selector(_connectUISceneFromFBSScene:transitionContext:), @selector(hook__connectUISceneFromFBSScene:transitionContext:));
     swizzle(UIApplication.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
@@ -109,6 +115,7 @@ void UIKitGuestHooksInit() {
         }
 
     }
+    });
 }
 
 NSString* findDefaultContainerWithBundleId(NSString* bundleId) {
