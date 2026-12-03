@@ -63,13 +63,20 @@ final class SLMultitaskDock: ObservableObject {
             // 兜底：占位若已被移除，直接补一条真实条目
             apps.append(Entry(id: id, name: id, icon: nil, launcher: launcher, pending: false))
         }
-        installTermination(id: id, launcher: launcher)
+        installCallbacks(id: id, launcher: launcher)
         layout()
     }
 
-    private func installTermination(id: String, launcher: LiveProcessLauncher) {
+    private func installCallbacks(id: String, launcher: LiveProcessLauncher) {
         launcher.onTerminated = { [weak self] in
             Task { @MainActor in self?.remove(id: id) }
+        }
+        // 装饰窗口自己的「-」按钮最小化 / 恢复时，同步图标角标状态。
+        launcher.onMinimized = { [weak self] minimized in
+            Task { @MainActor in
+                guard let self, let index = self.apps.firstIndex(where: { $0.id == id }) else { return }
+                self.apps[index].minimized = minimized
+            }
         }
     }
 
