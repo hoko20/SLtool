@@ -9,6 +9,7 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <mach-o/dyld.h>
+#include <notify.h>
 #import "utils.h"
 #import "Tweaks.h"
 #import "XPCServer.h"
@@ -230,6 +231,7 @@ static NSDictionary *LCConfigFromEnvironment(void) {
 }
 
 int LivePlugInMain(int argc, char *argv[], char *envp[], char *apple[]) {
+    notify_post("com.hoko20.sltool.lp.main");
     LCEarlyTrace(@"enter pid=%d", getpid());
     NSString* configError = [LivePlugInHandler retrieveLaunchConfiguration];
     NSDictionary *appInfo = nil;
@@ -244,9 +246,11 @@ int LivePlugInMain(int argc, char *argv[], char *envp[], char *apple[]) {
         appInfo = LivePlugInHandler.retrievedAppInfo;
     }
     if (configError) {
+        notify_post("com.hoko20.sltool.lp.configfail");
         [LivePlugInHandler reportLivePlugInError:configError];
         return 1;
     }
+    notify_post("com.hoko20.sltool.lp.configok");
     LCEarlyTrace(@"config ok bundle=%@ container=%@",
                  appInfo[@"bundlePath"] ?: @"-", appInfo[@"containerPath"] ?: @"-");
 

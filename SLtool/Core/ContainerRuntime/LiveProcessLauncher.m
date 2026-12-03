@@ -9,6 +9,7 @@
 #import <sys/stat.h>
 #import <sys/types.h>
 #import <unistd.h>
+#include <notify.h>
 
 #import "SLDecoratedAppSceneViewController.h"
 #import "SLVirtualWindowsHostView.h"
@@ -67,6 +68,27 @@ static void SLMultiTaskTrace(NSString *format, ...) {
     }
     NSString *text = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
     [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+/// appex 是否真的执行到 entry。Darwin notify 不需要 App Group / XPC，
+/// 只要进程能跑第一行代码，宿主就能收到；收不到就是签名/launchd 层被拦。
+static void SLInstallLiveProcessNotifyObservers(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray<NSString *> *names = @[
+            @"com.hoko20.sltool.lp.entry",
+            @"com.hoko20.sltool.lp.main",
+            @"com.hoko20.sltool.lp.configfail",
+            @"com.hoko20.sltool.lp.configok",
+        ];
+        for (NSString *name in names) {
+            int token = 0;
+            notify_register_dispatch(name.UTF8String, &token,
+                                     dispatch_get_main_queue(), ^(int t) {
+                SLMultiTaskTrace(@"appex notify: %@", name);
+            });
+        }
+    });
 }
 
 typedef void (^SLLiveProcessRequestBlock)(NSUUID *identifier);
@@ -166,6 +188,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     };
 
     SLMultiTaskTrace(@"launch guest=%@", bundlePath.lastPathComponent ?: @"-");
+    SLInstallLiveProcessNotifyObservers();
     NSBundle *appex = [LiveProcessLauncher appexBundle];
     if (!appex) {
         finish(0, SLLiveProcessError(@"当前安装包没有包含 LiveProcess.appex（需要 0.6.89 及以后的版本）"));

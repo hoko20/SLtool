@@ -8,6 +8,7 @@
 #import <dlfcn.h>
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
+#include <notify.h>
 #import "utils.h"
 #import "Tweaks.h"
 #import "XPCServer.h"
@@ -133,6 +134,8 @@ static void* hook_dlopen(void* dyldApiInstancePtr, const char* path, int mode) {
 extern int LivePlugInMain(int argc, char *argv[], char *envp[], char *apple[]);
 // Extension entry point
 int NSExtensionMain(int argc, char *argv[], char *envp[], char *apple[]) {
+    // 跨进程握手：不依赖 App Group / XPC。宿主收到就证明 appex 真的执行到了 entry。
+    notify_post("com.hoko20.sltool.lp.entry");
     xpc_object_t properties = launch_copy_extension_properties_for_pid(getpid());
     pid_t expectedHostPID = (pid_t)xpc_dictionary_get_int64(properties, "XPCExtensionHostPID");
 
