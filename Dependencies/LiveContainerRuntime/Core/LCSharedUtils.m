@@ -103,6 +103,17 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         CFRelease(taskSelf);
         
         if(!value) {
+            // LiveProcess.appex 可能被侧载工具重签成「没有宿主 App Group entitlement」，
+            // 但 XPC bootstrap service 名字必须和宿主完全一致，否则 appex 一启动就
+            // bootstrap_look_up 失败、直接退出（宿主只看到 Process is no longer running）。
+            // appex 的 bundle id 固定是「宿主 id + .LiveProcess」，据此推出同一个组名。
+            NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"";
+            if ([bundleID hasSuffix:@".LiveProcess"]) {
+                NSString *hostID = [bundleID stringByDeletingPathExtension];
+                if (hostID.length > 0) {
+                    appGroupID = [@"group" stringByAppendingPathExtension:hostID];
+                }
+            }
             return;
         }
         NSArray* appGroups = (__bridge NSArray *)value;

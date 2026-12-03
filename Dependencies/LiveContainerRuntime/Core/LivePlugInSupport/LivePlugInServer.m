@@ -225,7 +225,30 @@ static NSError *LCProcessError(NSString *description) {
 }
 
 - (void)failWithError:(NSError *)error {
-    [NSUserDefaults.lcUserDefaults setObject:[NSString stringWithFormat:@"LivePlugIn encountered an error: %@", error.localizedDescription] forKey:@"error"];
+    NSString *message = [NSString stringWithFormat:@"LivePlugIn encountered an error: %@",
+                         error.localizedDescription];
+    [NSUserDefaults.lcUserDefaults setObject:message forKey:@"error"];
+    // lcUserDefaults 在宿主里是 App Group suite，界面读不到；standard 也写一份，
+    // 并把原文追加到多任务 trace，用户不用连 Xcode 也能拿到 guest 的真实死因。
+    [NSUserDefaults.standardUserDefaults setObject:message forKey:@"error"];
+    NSLog(@"[SLtool][guest] %@", message);
+
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-multitask-trace.log"];
+    NSString *line = [NSString stringWithFormat:@"%.2f guest-error %@\n",
+                      [[NSDate date] timeIntervalSince1970], message];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) {
+        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
+        handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    if (handle) {
+        @try {
+            [handle seekToEndOfFile];
+            [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+            [handle closeFile];
+        } @catch (__unused NSException *exception) {
+        }
+    }
 }
 
 @end

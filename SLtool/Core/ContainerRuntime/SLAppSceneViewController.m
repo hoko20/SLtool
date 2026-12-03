@@ -1,6 +1,7 @@
 #import "SLAppSceneViewController.h"
 #import "SLFrontBoardPrivate.h"
 #import "SLUISceneSupport.h"
+#import "LCSharedUtils.h"
 
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -33,6 +34,50 @@ static NSError *SLSceneError(NSString *message) {
     return [NSError errorWithDomain:@"SLAppScene"
                                code:2
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"场景初始化失败"}];
+}
+
+/// 把 guest 侧留下的证据拼到错误里：XPC 回报的失败原因 + guest journal 的最后阶段。
+/// 这样「Process is no longer running」后面能直接看到 guest 到底死在证书、配置还是 dlopen。
+static NSString *SLGuestFailureDetail(NSString *dataUUID) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+
+    // LCLivePlugIn.failWithError 会把 guest 通过 XPC 报回来的原文写进 defaults。
+    NSUserDefaults *shared = nil;
+    NSString *group = [LCSharedUtils appGroupID];
+    if (group.length > 0) {
+        shared = [[NSUserDefaults alloc] initWithSuiteName:group];
+    }
+    NSString *xpcError = [shared stringForKey:@"error"]
+        ?: [NSUserDefaults.standardUserDefaults stringForKey:@"error"];
+    if (xpcError.length > 0) {
+        [parts addObject:[NSString stringWithFormat:@"guest 回报：%@", xpcError]];
+    }
+
+    if (dataUUID.length > 0) {
+        NSString *journalPath = [[[[NSHomeDirectory()
+            stringByAppendingPathComponent:@"Documents/Data/Application"]
+            stringByAppendingPathComponent:dataUUID]
+            stringByAppendingPathComponent:@"Library/Caches"]
+            stringByAppendingPathComponent:@"sl-guest.log"];
+        NSString *journal = [NSString stringWithContentsOfFile:journalPath
+                                                     encoding:NSUTF8StringEncoding
+                                                        error:nil];
+        if (journal.length > 0) {
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            for (NSString *line in [journal componentsSeparatedByString:@"\n"]) {
+                if (([line hasPrefix:@"S "] || [line hasPrefix:@"X "] || [line hasPrefix:@"E "])
+                    && lines.count < 10) {
+                    [lines addObject:line];
+                }
+            }
+            if (lines.count > 0) {
+                [parts addObject:[NSString stringWithFormat:@"guest 阶段：%@",
+                                  [lines componentsJoinedByString:@" → "]]];
+            }
+        }
+    }
+
+    return parts.count > 0 ? [parts componentsJoinedByString:@"\n"] : nil;
 }
 
 @interface SLAppSceneViewController ()
@@ -275,10 +320,19 @@ static NSError *SLSceneError(NSString *message) {
 }
 
 - (void)failWithError:(NSError *)error {
-    SLSceneTrace(@"场景失败 pid=%d：%@", self.pid, error.localizedDescription);
-    if (self.onSceneSetUp) self.onSceneSetUp(error);
+    NSString *detail = SLGuestFailureDetail(self.dataUUID);
+    NSError *reported = error;
+    if (detail.length > 0) {
+        NSString *message = [NSString stringWithFormat:@"%@\n\n%@",
+                             error.localizedDescription ?: @"场景初始化失败", detail];
+        reported = [NSError errorWithDomain:error.domain
+                                       code:error.code
+                                   userInfo:@{NSLocalizedDescriptionKey: message}];
+    }
+    SLSceneTrace(@"场景失败 pid=%d：%@", self.pid, reported.localizedDescription);
+    if (self.onSceneSetUp) self.onSceneSetUp(reported);
     if (self.delegate) {
-        [self.delegate slAppSceneVC:self didInitializeWithError:error];
+        [self.delegate slAppSceneVC:self didInitializeWithError:reported];
     }
     [self appTerminationCleanUp];
 }

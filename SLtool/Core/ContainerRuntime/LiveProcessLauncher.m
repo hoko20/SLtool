@@ -142,6 +142,9 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"selected": selectedKey ?: @"",
         @"selectedContainer": dataUUID ?: @"",
         @"hostUrlScheme": @"",
+        // 证书密码必须随配置送进 guest：appex 没有宿主 App Group entitlement 时
+        // 读不到 shared defaults；LiveProcess 在换 HOME 之前读密码，文件兜底也找不到。
+        @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
     };
 }
 
@@ -267,6 +270,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"parentContainerPath": NSHomeDirectory(),
         @"hostUrlScheme": hostScheme ?: @"",
         @"bookmarks": bookmarks,
+        @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
     };
     ((void (*)(id, SEL, id))objc_msgSend)(item, NSSelectorFromString(@"setUserInfo:"), userInfo);
 
@@ -562,6 +566,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"selected": selectedKey ?: @"",
         @"selectedContainer": dataUUID ?: @"",
         @"hostUrlScheme": @"",
+        @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
     };
     LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:[NSUUID UUID]
                                                  configuration:configuration];

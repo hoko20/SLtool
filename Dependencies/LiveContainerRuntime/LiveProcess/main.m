@@ -68,6 +68,13 @@ int LiveProcessMain(int argc, char *argv[]) {
     [lcUserDefaults setObject:appInfo[@"launchAppUrlScheme"] forKey:@"launchAppUrlScheme"];
     [lcUserDefaults setObject:appInfo[@"selected"] forKey:@"selected"];
     [lcUserDefaults setObject:appInfo[@"selectedContainer"] forKey:@"selectedContainer"];
+    // appex 可能没有宿主 App Group entitlement，读不到 shared defaults；
+    // 宿主把证书密码放在 userInfo 里直接带进来。
+    if ([appInfo[@"certificatePassword"] isKindOfClass:NSString.class]
+        && [appInfo[@"certificatePassword"] length] > 0) {
+        [lcUserDefaults setObject:appInfo[@"certificatePassword"] forKey:@"LCCertificatePassword"];
+        [lcUserDefaults synchronize];
+    }
     
     bool access = false;
     NSArray* bookmarks = appInfo[@"bookmarks"];

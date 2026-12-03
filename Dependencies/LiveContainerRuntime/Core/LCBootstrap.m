@@ -23,6 +23,9 @@
 // guest 崩在 dyld 里时进程直接被信号杀掉，宿主拿不到任何返回值，
 // 只能靠这些「最后走到哪一步」的记录来判断死因。用 extern 声明避免依赖头文件搜索路径。
 extern void slGuestJournalMarkStage(const char *stage);
+extern void slGuestJournalBegin(NSString *hostHomeDirectory);
+extern void slGuestJournalActivate(NSString *hostHomeDirectory);
+extern void slGuestJournalFinish(int resultCode);
 /// guest 收到切后台通知时记一条标记：证明进程真的活着跑起来过，
 /// 用来把「用户点启动后立刻划掉」和「进去即死」区分开（见 SLGuestJournal.h）。
 extern void slGuestJournalMarkBackground(void);
@@ -279,6 +282,19 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     guestAppInfo = request[@"guestAppInfo"];
     guestContainerInfo = request[@"guestContainerInfo"];
 
+    // LiveProcess 的 appex 可能读不到宿主的 shared defaults（没 App Group entitlement），
+    // 而 certificatePassword 在换 HOME 之前就要用。宿主把密码直接放进启动配置，
+    // 这里先写进当前进程的 defaults，再让 LCSharedUtils 正常读到。
+    NSString *providedPassword = request[@"certificatePassword"];
+    if ([providedPassword isKindOfClass:NSString.class] && providedPassword.length > 0) {
+        [lcUserDefaults setObject:providedPassword forKey:@"LCCertificatePassword"];
+        [lcUserDefaults synchronize];
+        if (lcSharedDefaults) {
+            [lcSharedDefaults setObject:providedPassword forKey:@"LCCertificatePassword"];
+            [lcSharedDefaults synchronize];
+        }
+    }
+
     static NSMutableArray<NSURL *> *accessedURLs;
     accessedURLs = [NSMutableArray array];
     for (NSData *bookmark in request[@"bookmarks"]) {
@@ -303,6 +319,16 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     setenv("HOME", homePath.fileSystemRepresentation, 1);
     setenv("CFFIXED_USER_HOME", homePath.fileSystemRepresentation, 1);
     setenv("TMPDIR", [[homePath stringByAppendingPathComponent:@"tmp"] stringByAppendingString:@"/"].fileSystemRepresentation, 1);
+
+    // LiveProcess 之前完全没开 guest journal，进程秒退时宿主只能看到
+    // “Process is no longer running”。日记写到 guest 数据容器（宿主可读），
+    // 下一次失败能直接看到卡在 bundle/hooks/dlopen/entry 哪一步。
+    if (homePath.length > 0) {
+        slGuestJournalBegin(homePath);
+        slGuestJournalActivate(homePath);
+        slGuestJournalMarkStage("liveprocess");
+    }
+
     overwriteMainNSBundle(bundle);
     overwriteMainCFBundle();
     const char *executablePath = strdup(bundle.executablePath.fileSystemRepresentation);
