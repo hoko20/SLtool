@@ -48,12 +48,6 @@ static void SLSetObject(id object, NSString *selectorName, id value) {
     ((void (*)(id, SEL, id))objc_msgSend)(object, sel, value);
 }
 
-static void SLSetRect(id object, NSString *selectorName, CGRect value) {
-    SEL sel = NSSelectorFromString(selectorName);
-    if (![object respondsToSelector:sel]) return;
-    ((void (*)(id, SEL, CGRect))objc_msgSend)(object, sel, value);
-}
-
 static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets value) {
     SEL sel = NSSelectorFromString(selectorName);
     if (![object respondsToSelector:sel]) return;
@@ -61,14 +55,14 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
 }
 
 /// 上游 UIKitHooks.m 的等价实现：swizzle FBScene 的 _performUpdateWithoutActivation:，
-/// 用 superview 的 safeAreaInsets 除以缩放比例写回 guest。缺了它，iOS 18+ 的
-/// hostingController 路径会在 FrontBoard 更新 settings 时崩溃/安全区错乱。
+/// 用 superview 的 safeAreaInsets 除以缩放比例写回 guest。iOS 18+ 的
+/// hostingController 路径必须带这个 swizzle，否则安全区错乱/FrontBoard 回调异常。
 static BOOL SLHasRemoteSheetProviderSelector = NO;
 
 static void SLHookFBScenePerformUpdateWithoutActivation(id self, SEL _cmd,
                                                        void (^updateBlock)(id, id)) {
-    // 系统扩展不动（上游用 ui_viewServiceComponent 判断，iOS 26+）。
-    if (SLHasRemoteSheetProviderSelector && [self respondsToSelector:NSSelectorFromString(@"ui_viewServiceComponent")]) {
+    if (SLHasRemoteSheetProviderSelector &&
+        [self respondsToSelector:NSSelectorFromString(@"ui_viewServiceComponent")]) {
         id component = SLObject(self, @"ui_viewServiceComponent");
         if (component) {
             ((void (*)(id, SEL, id))objc_msgSend)(
@@ -77,11 +71,9 @@ static void SLHookFBScenePerformUpdateWithoutActivation(id self, SEL _cmd,
         }
     }
     id controller = SLObject(self, @"delegate");
-    // 上游 UIKitHooks.m 用 controller.sceneView 取缩放后的 hosting view。
     UIView *view = nil;
     if ([controller respondsToSelector:NSSelectorFromString(@"sceneView")]) {
-        view = ((id (*)(id, SEL))objc_msgSend)(
-            controller, NSSelectorFromString(@"sceneView"));
+        view = ((id (*)(id, SEL))objc_msgSend)(controller, NSSelectorFromString(@"sceneView"));
     }
     if (!view) {
         ((void (*)(id, SEL, id))objc_msgSend)(
@@ -137,6 +129,7 @@ static void SLUIKitFixesInit(void) {
 @property (nonatomic) BOOL readyReported;
 @property (nonatomic) BOOL shutdownCalled;
 @property (nonatomic) BOOL hostingStarted;
+@property (nonatomic) NSInteger resizeToken;
 @end
 
 @implementation SLMultitaskSceneHost
@@ -149,8 +142,7 @@ static void SLUIKitFixesInit(void) {
         _guestPID = pid;
         _dataUUID = [dataUUID copy] ?: @"";
         _displayName = [displayName copy] ?: @"";
-        // 上游 legacy 路径：sceneID = sceneID:LiveProcess-<dataUUID>。
-        // iOS 18+ hostingController 路径会用 presenter.identifier 覆盖它。
+        // 初始值：iOS 18+ 路径会用 presenter.identifier 覆盖。
         _sceneID = [NSString stringWithFormat:@"sceneID:LiveProcess-%@", _dataUUID];
     }
     return self;
@@ -213,9 +205,8 @@ static void SLUIKitFixesInit(void) {
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"多窗口场景创建失败"}];
 }
 
-/// 完整对照上游 AppSceneViewController 的 setUpAppPresenter：
-/// iOS 18+ 用 _UISceneHostingController（这是 iOS 26 上唯一能成功的路径）；
-/// iOS 17 及以下才用 FBSceneManager createSceneWithDefinition 的 legacy 路径。
+/// 本 App 最低支持 iOS 26，移除 iOS 18 以下兼容分支：只走上游 iOS 18+
+/// 的 _UISceneHostingController 路径（逐行对齐 AppSceneViewController.m）。
 - (void)setUpScene {
     if (self.shutdownCalled) return;
     @try {
@@ -247,7 +238,7 @@ static void SLUIKitFixesInit(void) {
             return;
         }
 
-        // 强类型注册 audit token：避免 objc_msgSend 变参在 arm64 上错位。
+        // 强类型注册 audit token：audit_token_t 是结构体，避免 objc_msgSend 变参错位。
         SLFBProcessManager *manager = (SLFBProcessManager *)((id (*)(id, SEL))objc_msgSend)(
             managerClass, NSSelectorFromString(@"sharedInstance"));
         audit_token_t token = processHandle.auditToken;
@@ -265,21 +256,14 @@ static void SLUIKitFixesInit(void) {
             return;
         }
 
-        if (@available(iOS 18.0, *)) {
-            [self setUpHostingControllerWithProcessIdentity:processIdentity
-                                             specification:specification];
-        } else {
-            [self createLegacySceneWithProcessIdentity:processIdentity
-                                        specification:specification];
-        }
+        [self setUpHostingControllerWithProcessIdentity:processIdentity
+                                         specification:specification];
     } @catch (NSException *exception) {
         NSLog(@"[SLtool] 多窗口场景创建抛异常：%@", exception.reason ?: @"-");
         [self reportReady:[self errorWithMessage:
             [NSString stringWithFormat:@"多窗口场景创建失败：%@", exception.reason ?: @"未知异常"]]];
     }
 }
-
-#pragma mark - iOS 18+：_UISceneHostingController（上游主线）
 
 /// 逐行对照上游 setUpAppPresenter 的 iOS 18+ 分支。
 - (void)setUpHostingControllerWithProcessIdentity:(id)processIdentity
@@ -291,9 +275,16 @@ static void SLUIKitFixesInit(void) {
         return;
     }
 
+    // 上游：先 alloc 再调实例方法 initWithProcessIdentity:。
+    id configInstance = ((id (*)(id, SEL))objc_msgSend)(
+        configClass, NSSelectorFromString(@"alloc"));
     SLSLSceneHostingControllerAdvancedConfiguration *config =
         (SLSLSceneHostingControllerAdvancedConfiguration *)((id (*)(id, SEL, id))objc_msgSend)(
-            [configClass alloc], NSSelectorFromString(@"initWithProcessIdentity:"), processIdentity);
+            configInstance, NSSelectorFromString(@"initWithProcessIdentity:"), processIdentity);
+    if (!config) {
+        [self reportReady:[self errorWithMessage:@"场景配置初始化失败"]];
+        return;
+    }
     config.sceneSpecification = specification;
 
     // 上游：iOS 18–26 需要这个扩展修复事件延迟；27 起系统自动加。
@@ -304,8 +295,12 @@ static void SLUIKitFixesInit(void) {
         if (deferring) config.additionalExtensions = [NSOrderedSet orderedSetWithObject:deferring];
     }
 
+    // 关键修复：initWithAdvancedConfiguration: 是实例方法，必须先 alloc。
+    // 之前直接在 Class 上调用，报 unrecognized selector sent to class。
+    id hostingInstance = ((id (*)(id, SEL))objc_msgSend)(
+        hostingClass, NSSelectorFromString(@"alloc"));
     id hosting = ((id (*)(id, SEL, id))objc_msgSend)(
-        hostingClass, NSSelectorFromString(@"initWithAdvancedConfiguration:"), config);
+        hostingInstance, NSSelectorFromString(@"initWithAdvancedConfiguration:"), config);
     if (!hosting) {
         [self reportReady:[self errorWithMessage:@"_UISceneHostingController 创建失败"]];
         return;
@@ -339,7 +334,7 @@ static void SLUIKitFixesInit(void) {
     }
     self.scene = scene;
 
-    // 场景 settings：与上游 updateSceneSettings 完全一致。
+    // 场景 settings：与上游 updateSceneSettings / updateClientSettings 完全一致。
     void (^updateSceneSettings)(SLSLApplicationSceneSettings *) = ^(SLSLApplicationSceneSettings *settings) {
         settings.canShowAlerts = YES;
         Class cornerClass = SLPrivateClass(@"BSCornerRadiusConfiguration");
@@ -374,25 +369,23 @@ static void SLUIKitFixesInit(void) {
             parameters, NSSelectorFromString(@"updateClientSettingsWithBlock:"), updateClientSettings);
     }];
 
-    // iOS 27 键盘焦点（上游同样处理；iOS 26 不需要）。
+    // 上游：iOS 27 需要 _UISceneEventDeferringHostComponent 才能让键盘焦点工作。
+    // 26 上取到组件但不改属性（上游只在 27 分支设置）。
+    id component = SLObject(hosting, @"_eventDeferringComponent");
     if (@available(iOS 27.0, *)) {
-        id component = SLObject(hosting, @"_eventDeferringComponent");
         if (component) {
             SLSetInteger(component, @"setGrantBehavior:", 2);
             SLSetInteger(component, @"setSelectionRequestBehavior:", 2);
         }
     }
 
-    // 初始 frame：上游由 delegate 的 appSceneVCWillActivateScene 设置。
+    // 初始 frame：对齐上游 appSceneVCWillActivateScene（delegate 回调里设 frame）。
     [self applyInitialFrameToScene];
 
     [self addChildViewController:sceneVC];
     [self.contentView insertSubview:sceneView atIndex:0];
     [sceneVC didMoveToParentViewController:self];
     sceneView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-
-    sceneView.layer.anchorPoint = CGPointZero;
-    sceneView.layer.position = CGPointZero;
 
     [self registerSettingsDiffAction];
 
@@ -422,117 +415,19 @@ static void SLUIKitFixesInit(void) {
         scene, NSSelectorFromString(@"updateSettingsWithBlock:"), update);
 }
 
-#pragma mark - iOS 17 及以下：legacy FBSceneManager（上游 else 分支）
-
-- (void)createLegacySceneWithProcessIdentity:(id)processIdentity
-                               specification:(id)specification {
-    Class definitionClass = SLPrivateClass(@"FBSMutableSceneDefinition");
-    Class identityClass = SLPrivateClass(@"FBSSceneIdentity");
-    Class clientIdentityClass = SLPrivateClass(@"FBSSceneClientIdentity");
-    Class parametersClass = SLPrivateClass(@"FBSMutableSceneParameters");
-    Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
-    if (!definitionClass || !identityClass || !clientIdentityClass ||
-        !parametersClass || !sceneManagerClass) {
-        [self reportReady:[self errorWithMessage:@"系统缺少 legacy 场景托管类"]];
-        return;
-    }
-
-    // 幂等清理：同名 sceneID 残留时先销毁（对应上游 appTerminationCleanUp）。
-    @try {
-        id cleanupManager = ((id (*)(id, SEL))objc_msgSend)(
-            sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
-        SEL destroySel = NSSelectorFromString(@"destroyScene:withTransitionContext:");
-        if ([cleanupManager respondsToSelector:destroySel]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(
-                cleanupManager, destroySel, self.sceneID, nil);
+/// 对齐上游 viewWillLayoutSubviews -> updateFrameWithSettingsBlock：宿主窗口
+/// 尺寸变化（旋转/分屏）时同步 guest 场景 frame。0.05 秒防抖，避免连续布局抖动。
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (self.shutdownCalled || !self.scene) return;
+    self.resizeToken += 1;
+    NSInteger token = self.resizeToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (token == self.resizeToken && !self.shutdownCalled) {
+            [self applyInitialFrameToScene];
         }
-    } @catch (NSException *exception) {
-        NSLog(@"[SLtool] 残留场景清理异常（已忽略）：%@", exception.reason ?: @"-");
-    }
-
-    SLFBSMutableSceneDefinition *definition =
-        (SLFBSMutableSceneDefinition *)((id (*)(id, SEL))objc_msgSend)(
-            definitionClass, NSSelectorFromString(@"definition"));
-    definition.identity = ((id (*)(id, SEL, id))objc_msgSend)(
-        identityClass, NSSelectorFromString(@"identityForIdentifier:"), self.sceneID);
-    definition.clientIdentity = ((id (*)(id, SEL, id))objc_msgSend)(
-        clientIdentityClass, NSSelectorFromString(@"identityForProcessIdentity:"), processIdentity);
-    definition.specification = specification;
-
-    SLFBSMutableSceneParameters *parameters =
-        (SLFBSMutableSceneParameters *)((id (*)(id, SEL, id))objc_msgSend)(
-            parametersClass, NSSelectorFromString(@"parametersForSpecification:"), specification);
-    void (^updateSceneSettings)(SLSLApplicationSceneSettings *) = ^(SLSLApplicationSceneSettings *settings) {
-        settings.canShowAlerts = YES;
-        id display = nil;
-        SEL displaySel = NSSelectorFromString(@"displayConfiguration");
-        if ([UIScreen.mainScreen respondsToSelector:displaySel]) {
-            display = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, displaySel);
-        }
-        if (display) settings.displayConfiguration = display;
-        settings.foreground = YES;
-        settings.level = 1;
-        settings.persistenceIdentifier = self.dataUUID;
-        settings.statusBarDisabled = YES;
-        settings.safeAreaInsetsPortrait = self.view.safeAreaInsets;
-    };
-    void (^updateClientSettings)(SLSLApplicationSceneClientSettings *) = ^(SLSLApplicationSceneClientSettings *clientSettings) {
-        clientSettings.interfaceOrientation = UIInterfaceOrientationPortrait;
-        clientSettings.statusBarStyle = 0;
-    };
-    ((void (*)(id, SEL, id))objc_msgSend)(
-        parameters, NSSelectorFromString(@"updateSettingsWithBlock:"), updateSceneSettings);
-    ((void (*)(id, SEL, id))objc_msgSend)(
-        parameters, NSSelectorFromString(@"updateClientSettingsWithBlock:"), updateClientSettings);
-
-    SLFBSceneManager *sceneManager = (SLFBSceneManager *)((id (*)(id, SEL))objc_msgSend)(
-        sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
-    id scene = [sceneManager createSceneWithDefinition:definition initialParameters:parameters];
-    if (!scene) {
-        [self reportReady:[self errorWithMessage:
-            [NSString stringWithFormat:@"FBSceneManager 创建场景失败（PID %d，scene %@）",
-             self.guestPID, self.sceneID]]];
-        return;
-    }
-    self.scene = scene;
-
-    id presentationManager = SLObject(scene, @"uiPresentationManager");
-    if (!presentationManager) {
-        [self reportReady:[self errorWithMessage:@"场景没有 uiPresentationManager"]];
-        return;
-    }
-    id presenter = ((id (*)(id, SEL, id))objc_msgSend)(
-        presentationManager, NSSelectorFromString(@"createPresenterWithIdentifier:"), self.sceneID);
-    if (!presenter) {
-        [self reportReady:[self errorWithMessage:@"_UIScenePresenter 创建失败"]];
-        return;
-    }
-    self.presenter = presenter;
-
-    SEL modifySel = NSSelectorFromString(@"modifyPresentationContext:");
-    if ([presenter respondsToSelector:modifySel]) {
-        void (^modify)(id) = ^(id context) {
-            SLSetInteger(context, @"setAppearanceStyle:", 2);
-        };
-        ((void (*)(id, SEL, id))objc_msgSend)(presenter, modifySel, modify);
-    }
-    ((void (*)(id, SEL))objc_msgSend)(presenter, NSSelectorFromString(@"activate"));
-
-    UIView *presentationView = SLObject(presenter, @"presentationView");
-    if (!presentationView) {
-        [self reportReady:[self errorWithMessage:@"场景 presentationView 为空"]];
-        return;
-    }
-    presentationView.frame = self.contentView.bounds;
-    presentationView.autoresizingMask =
-        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.contentView insertSubview:presentationView atIndex:0];
-
-    [self applyInitialFrameToScene];
-    [self registerSettingsDiffAction];
-
-    NSLog(@"[SLtool] 多窗口场景已建立（legacy）pid=%d uuid=%@", self.guestPID, self.dataUUID);
-    [self reportReady:nil];
+    });
 }
 
 - (void)registerSettingsDiffAction {
@@ -578,20 +473,11 @@ static void SLUIKitFixesInit(void) {
     }
 
     @try {
-        if (self.hostingController) {
-            if ([self.hostingController respondsToSelector:NSSelectorFromString(@"invalidate")]) {
-                ((void (*)(id, SEL))objc_msgSend)(self.hostingController,
-                                                 NSSelectorFromString(@"invalidate"));
-            }
-        } else if (self.presenter) {
-            if ([self.presenter respondsToSelector:NSSelectorFromString(@"deactivate")]) {
-                ((void (*)(id, SEL))objc_msgSend)(self.presenter,
-                                                 NSSelectorFromString(@"deactivate"));
-            }
-            if ([self.presenter respondsToSelector:NSSelectorFromString(@"invalidate")]) {
-                ((void (*)(id, SEL))objc_msgSend)(self.presenter,
-                                                 NSSelectorFromString(@"invalidate"));
-            }
+        // 对齐上游 appTerminationCleanUp: hostingController invalidate + destroyScene。
+        if (self.hostingController &&
+            [self.hostingController respondsToSelector:NSSelectorFromString(@"invalidate")]) {
+            ((void (*)(id, SEL))objc_msgSend)(self.hostingController,
+                                             NSSelectorFromString(@"invalidate"));
         }
         if (self.sceneID.length > 0) {
             Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
@@ -605,6 +491,7 @@ static void SLUIKitFixesInit(void) {
                 }
             }
         }
+        [self.sceneViewController removeFromParentViewController];
         self.presenter = nil;
         self.scene = nil;
         self.hostingController = nil;
