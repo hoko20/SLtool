@@ -1121,7 +1121,8 @@ final class AppModel: ObservableObject {
         return formatter.string(from: date)
     }
 
-    /// 首页概览用的短格式：和旁边的 App ID「1/10」一样是一行、同样大小。
+    /// 首页概览用完整日期但不带时间：例如 2026-12-2。
+    /// 不带时间是为了和旁边 App ID「1/10」保持同一行、同样大小；
     /// 完整到期时间（含时分秒）仍留在「配额」页面里，需要核对时点进去看。
     var certificateCompactText: String {
         guard let date = certificateExpiry else { return "—" }
@@ -1129,7 +1130,8 @@ final class AppModel: ObservableObject {
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = .current
-        formatter.dateFormat = "MM-dd"
+        // yyyy-M-d 而不是 yyyy-MM-dd：月份/日期不补零，长度和 App ID 接近。
+        formatter.dateFormat = "yyyy-M-d"
         return formatter.string(from: date)
     }
 
