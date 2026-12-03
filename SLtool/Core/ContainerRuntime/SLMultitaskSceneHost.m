@@ -233,12 +233,17 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
 
     id settings = ((id (*)(id, SEL))objc_msgSend)(settingsClass, NSSelectorFromString(@"new"));
     SLSetBool(settings, @"setCanShowAlerts:", YES);
-    if (cornerClass) {
-        CGFloat radius = self.view.layer.cornerRadius;
+    // 圆角是可选美化：initWithTopLeft:... 是**实例**方法，必须先 alloc。
+    // 之前直接对 class 发消息，iOS 26 上报 "unrecognized selector sent to class"，
+    // 整个场景创建被中断。这里加实例方法检查，系统改了签名也只是少了圆角。
+    SEL cornerInitSel = NSSelectorFromString(@"initWithTopLeft:bottomLeft:bottomRight:topRight:");
+    CGFloat radius = self.view.layer.cornerRadius;
+    if (cornerClass && radius > 0 && [cornerClass instancesRespondToSelector:cornerInitSel]) {
+        id cornerInstance = ((id (*)(id, SEL))objc_msgSend)(
+            cornerClass, NSSelectorFromString(@"alloc"));
         id corner = ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
-            cornerClass, NSSelectorFromString(@"initWithTopLeft:bottomLeft:bottomRight:topRight:"),
-            radius, radius, radius, radius);
-        SLSetObject(settings, @"setCornerRadiusConfiguration:", corner);
+            cornerInstance, cornerInitSel, radius, radius, radius, radius);
+        if (corner) SLSetObject(settings, @"setCornerRadiusConfiguration:", corner);
     }
 
     // displayConfiguration：UIScreen 的私有方法与 FBDisplayManager 两条路都试一下。
