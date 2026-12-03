@@ -332,7 +332,7 @@ static void SLUIKitFixesInit(void) {
     NSString *presenterID = SLObject(presenter, @"identifier");
     if (presenterID.length > 0) self.sceneID = presenterID;
 
-    SLSLFBScene *scene = (SLSLFBScene *)SLObject(presenter, @"scene");
+    SLFBScene *scene = (SLFBScene *)SLObject(presenter, @"scene");
     if (!scene) {
         [self reportReady:[self errorWithMessage:@"取不到子场景（_scenePresenter.scene 为空）"]];
         return;
