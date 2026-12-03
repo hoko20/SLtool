@@ -85,23 +85,26 @@ targets:
         product: ZIPFoundation
       - package: AnisetteKit
         product: AnisetteKit
-      # 真正嵌入 PlugIns/LiveProcess.appex（app-extension，不再是 tool 手工组装）
-      - target: LiveProcessExtension
-        embed: true
 
-  # 多任务用的辅助进程（LiveProcess.appex）。
+  # 多任务用的辅助可执行进程（LiveProcess.appex）。
   #
-  # 必须和 LiveContainer 一样是真正的 app-extension target：
-  # 之前为了绕开 APPLICATION_EXTENSION_API_ONLY 用 tool 产物手工拼 .appex，
-  # 结果 ExtensionKit 永远不回调 beginRequestWithExtensionContext，
-  # beginExtensionRequest 返回 nil，只能回退 PKHost+XPC；
-  # 而那条回退链在 appex 没有正确 entitlement/扩展属性时会直接秒退。
+  # 目前**不嵌入**主包：没有出现在 SLtool 的 dependencies 里，scheme 也不构建它，
+  # 所以打包出来的 IPA 结构与 0.6.78 完全一致，签名链路一行不受影响。
+  # 启用步骤（后续单独一轮）：把本 target 加进 SLtool.dependencies，
+  # 再在签名链路里补「先签 PlugIns 内层、再签父 app」和动态 App Group。
+  # 产品类型用 tool 而不是 app-extension。
   #
-  # app-extension 的 API-only 限制用 APPLICATION_EXTENSION_API_ONLY=NO 明确关掉，
-  # 与上游 LiveProcess target 的实际行为一致。产物由 Xcode 直接嵌入
-  # SLtool.app/PlugIns/LiveProcess.appex，不再手工组装。
+  # 原因：Xcode 对 product-type=app-extension 的 target 强制
+  # APPLICATION_EXTENSION_API_ONLY=YES，而该 flag 会让
+  # NS_EXTENSION_UNAVAILABLE 的 API（UIApplication.sharedApplication /
+  # UIScreen.mainScreen 等，Tweaks 里 20+ 处）直接编译失败，且这个 error
+  # 不能用 -Wno-* 关掉。唯一的替代是改那些共享源码，而它们主 app 也在用。
+  #
+  # 编成可执行文件后，打包阶段手工组装成 PlugIns/LiveProcess.appex/
+  # （可执行文件 + Info.plist），系统运行期照样按 appex 加载，
+  # 而编译期不再走 extension 的可用性校验。对主 app 零影响。
   LiveProcessExtension:
-    type: app-extension
+    type: tool
     platform: iOS
     sources:
       - path: Dependencies/LiveContainerRuntime/LiveProcess
@@ -129,15 +132,8 @@ targets:
     settings:
       base:
         PRODUCT_NAME: LiveProcess
-        PRODUCT_BUNDLE_IDENTIFIER: com.hoko20.SLtool.LiveProcess
-        INFOPLIST_FILE: Dependencies/LiveContainerRuntime/LiveProcess/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: Dependencies/LiveContainerRuntime/LiveProcess/SLtoolLiveProcess.entitlements
-        # 上游同样使用 UIApplication.sharedApplication 等扩展不可用 API，
-        # 必须在 target 级把这项关掉，否则编译直接失败。
-        APPLICATION_EXTENSION_API_ONLY: NO
-        ENABLE_DEBUG_DYLIB: NO
-        EXECUTABLE_EXTENSION: ""
+        # tool 没有 bundle，这两项在打包阶段由脚本写进组装出来的 .appex
+        # SKIP_INSTALL: YES
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
         # UIKit 等系统 framework 靠 #import 的 autolink；

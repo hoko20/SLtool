@@ -16,6 +16,35 @@
 #import "LivePlugInSupport/LivePlugInServer.h"
 #import "LCSharedUtils.h"
 
+/// appex 最早期的落盘日志。此时还没有 LCRunGuestExtension 的 guest journal，
+/// 用它区分「连不上宿主 XPC」「配置解析失败」「guest 代码秒退」三种死法。
+static void LCEarlyTrace(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (body.length == 0) return;
+    NSLog(@"[SLtool][liveprocess] %@", body);
+    NSURL *group = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
+    if (!group) return;
+    NSString *path = [group.path stringByAppendingPathComponent:@"LiveProcess-early.log"];
+    NSString *line = [NSString stringWithFormat:@"%.2f %@\n",
+                      [[NSDate date] timeIntervalSince1970], body];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) {
+        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
+        handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    if (!handle) return;
+    @try {
+        [handle seekToEndOfFile];
+        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [handle closeFile];
+    } @catch (__unused NSException *exception) {
+    }
+}
+
 @interface LivePlugInHandler : NSObject
 
 @end
@@ -157,18 +186,25 @@ static xpc_connection_t hostConnection;
 extern NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], char *envp[], char *apple[]);
 
 int LivePlugInMain(int argc, char *argv[], char *envp[], char *apple[]) {
+    LCEarlyTrace(@"enter pid=%d", getpid());
     NSString* configError = [LivePlugInHandler retrieveLaunchConfiguration];
     if (configError) {
+        LCEarlyTrace(@"config failed: %@", configError);
         [LivePlugInHandler reportLivePlugInError:configError];
         return 1;
     }
 
     NSDictionary *appInfo = LivePlugInHandler.retrievedAppInfo;
+    LCEarlyTrace(@"config ok bundle=%@ container=%@",
+                 appInfo[@"bundlePath"] ?: @"-", appInfo[@"containerPath"] ?: @"-");
 
     configError = LCRunGuestExtension(appInfo, argc, argv, envp, apple);
     
     if(configError) {
+        LCEarlyTrace(@"guest failed: %@", configError);
         [LivePlugInHandler reportLivePlugInError:configError];
+    } else {
+        LCEarlyTrace(@"guest returned");
     }
     return 1;
 }

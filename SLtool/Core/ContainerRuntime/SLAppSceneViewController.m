@@ -53,6 +53,30 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         [parts addObject:[NSString stringWithFormat:@"guest 回报：%@", xpcError]];
     }
 
+    // appex 在拿到配置前就退出时，guest journal 还不存在；看它自己的早期日志。
+    if (group.length > 0) {
+        NSURL *groupURL = [NSFileManager.defaultManager
+            containerURLForSecurityApplicationGroupIdentifier:group];
+        if (groupURL) {
+            NSString *earlyPath = [groupURL.path stringByAppendingPathComponent:@"LiveProcess-early.log"];
+            NSString *early = [NSString stringWithContentsOfFile:earlyPath
+                                                        encoding:NSUTF8StringEncoding
+                                                           error:nil];
+            if (early.length > 0) {
+                NSArray<NSString *> *lines = [early componentsSeparatedByString:@"\n"];
+                NSUInteger start = lines.count > 6 ? lines.count - 6 : 0;
+                NSMutableArray<NSString *> *tail = [NSMutableArray array];
+                for (NSUInteger i = start; i < lines.count; i++) {
+                    if (lines[i].length > 0) [tail addObject:lines[i]];
+                }
+                if (tail.count > 0) {
+                    [parts addObject:[NSString stringWithFormat:@"LiveProcess：%@",
+                                      [tail componentsJoinedByString:@" / "]]];
+                }
+            }
+        }
+    }
+
     if (dataUUID.length > 0) {
         NSString *journalPath = [[[[NSHomeDirectory()
             stringByAppendingPathComponent:@"Documents/Data/Application"]

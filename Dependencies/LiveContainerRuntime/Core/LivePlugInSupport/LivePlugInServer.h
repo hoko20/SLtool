@@ -11,7 +11,13 @@ typedef NS_ENUM(int64_t, LCLivePlugInCommand) {
 static const NSTimeInterval LCLivePlugInLaunchTimeout = 30;
 
 static inline NSString *LCLivePlugInServiceName(NSString *appGroup, pid_t hostPID) {
-    return [NSString stringWithFormat:@"%@.LiveContainer.LivePlugIn-%d", appGroup, hostPID];
+    // 不能把 hostPID 拼进服务名：SLtool 的 appex 走 PKHost 回退时，
+    // launchd 提供的 XPCExtensionHostPID 可能为 0，appex 算出的名字就和宿主
+    // 注册的不一致，bootstrap_look_up 失败后在进 LCRunGuestExtension 之前就退出
+    // （宿主只看到 Process is no longer running）。
+    // SLtool 只有单一宿主进程，去掉 PID 后两边必然一致；多实例仍按 peer PID 区分。
+    (void)hostPID;
+    return [NSString stringWithFormat:@"%@.LiveContainer.LivePlugIn", appGroup ?: @""];
 }
 
 @interface LCLivePlugIn : NSObject
