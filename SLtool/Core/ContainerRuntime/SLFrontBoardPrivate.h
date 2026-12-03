@@ -46,38 +46,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)registerProcessForAuditToken:(audit_token_t)token;
 @end
 
-@interface SLFBSSceneIdentity : NSObject
-+ (instancetype)identityForIdentifier:(NSString *)identifier;
-@end
-
-@interface SLFBSSceneClientIdentity : NSObject
-+ (instancetype)identityForProcessIdentity:(id)identity;
-@end
-
-@interface SLFBSMutableSceneDefinition : NSObject
-+ (instancetype)definition;
-@property (nonatomic, strong, nullable) id identity;
-@property (nonatomic, strong, nullable) id clientIdentity;
-@property (nonatomic, strong, nullable) id specification;
-@end
-
-@interface SLFBSMutableSceneParameters : NSObject
-+ (instancetype)parametersForSpecification:(id)specification;
-@property (nonatomic, strong, nullable) id settings;
-@property (nonatomic, strong, nullable) id clientSettings;
-@end
-
 @interface SLFBScene : NSObject
-- (nullable id)uiPresentationManager;
 - (nullable id)settings;
 - (void)configureParameters:(void (^)(id parameters))block;
 - (void)updateSettingsWithBlock:(void (^)(id settings))block;
 @end
 
+// hosting 路径的 shutdown 仍用 destroyScene 清理，保留这个类声明。
 @interface SLFBSceneManager : NSObject
 + (instancetype)sharedInstance;
-- (nullable id)createSceneWithDefinition:(id)definition
-                        initialParameters:(id)parameters;
 - (void)destroyScene:(id)sceneID withTransitionContext:(nullable id)context;
 @end
 
