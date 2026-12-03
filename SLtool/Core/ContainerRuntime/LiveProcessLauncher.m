@@ -78,6 +78,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 @property (nonatomic, strong) SLDecoratedAppSceneViewController *windowController;
 @property (nonatomic, strong) LCLivePlugIn *xpcProcess;
 @property (nonatomic, copy) NSString *dataUUID;
+- (void)handleWindowExit;
 @end
 
 @implementation LiveProcessLauncher {
