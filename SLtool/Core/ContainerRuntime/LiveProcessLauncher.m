@@ -459,11 +459,28 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     SLMultitaskSceneHost *host = [[SLMultitaskSceneHost alloc] initWithPID:pid
                                                                   dataUUID:dataUUID
                                                                displayName:displayName];
+    __weak typeof(self) weakSelf = self;
     host.onReady = ^(NSError * _Nullable error) {
+        // 对齐上游 AppSceneViewController.m:196-201：hostingController 路径下，
+        // 场景激活事件由 FBSSceneObserver 驱动，必须移除 NSExtension 对宿主
+        // UIApplication 生命周期通知的转发。否则 guest 收到宿主的
+        // WillResignActive/DidEnterBackground，误判自己进后台 → 界面白屏。
+        if (!error) {
+            LiveProcessLauncher *strongSelf = weakSelf;
+            id ext = strongSelf.extension;
+            if (ext) {
+                NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+                UIApplication *app = UIApplication.sharedApplication;
+                [center removeObserver:ext name:UIApplicationDidBecomeActiveNotification object:app];
+                [center removeObserver:ext name:UIApplicationWillResignActiveNotification object:app];
+                [center removeObserver:ext name:UIApplicationDidEnterBackgroundNotification object:app];
+                [center removeObserver:ext name:UIApplicationWillEnterForegroundNotification object:app];
+                SLMultiTaskTrace(@"已移除 NSExtension 生命周期通知观察（hosting 路径）");
+            }
+        }
         completion(error);
     };
     // 装饰窗口上的「关闭」按钮也走同一条回收链，否则进程还在、快捷栏图标还在。
-    __weak typeof(self) weakSelf = self;
     host.onTerminate = ^{
         [weakSelf terminate];
     };
@@ -632,12 +649,17 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     }
 
     if (_pid > 0) {
-        kill(_pid, SIGTERM);
+        // 关闭闪退根因：block 里直接读 ivar _pid 会隐式强捕获 self。
+        // 下面的 onTerminated 回调会让 dock 移除 Entry、释放 launcher；
+        // 1.5 秒后 block 执行时 self 已是野指针 → 整个 App SIGSEGV。
+        // 先把 PID 拷成本地值，block 只捕获这个标量，不碰 self。
+        pid_t pidToKill = _pid;
+        _pid = 0;
+        kill(pidToKill, SIGTERM);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (kill(_pid, 0) == 0) kill(_pid, SIGKILL);
+            if (kill(pidToKill, 0) == 0) kill(pidToKill, SIGKILL);
         });
-        _pid = 0;
     }
     if (self.onTerminated) {
         void (^callback)(void) = self.onTerminated;
