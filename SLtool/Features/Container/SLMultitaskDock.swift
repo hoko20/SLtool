@@ -122,9 +122,9 @@ final class SLMultitaskDock: ObservableObject {
             ? screen.width - width - 4 : 4
         let y = min(max(56, screen.height - height - 24),
                    max(56, frame.isEmpty ? (screen.height - height) / 2 : frame.midY - height / 2))
-        let frame = CGRect(x: x, y: y, width: width, height: height)
-        hosting.view.frame = frame
-        container?.hitView.hitFrame = frame
+        let targetFrame = CGRect(x: x, y: y, width: width, height: height)
+        hosting.view.frame = targetFrame
+        container?.hitView.hitFrame = targetFrame
         window.isHidden = apps.isEmpty
     }
 
