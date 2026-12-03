@@ -95,12 +95,18 @@ static void SLHookFBScenePerformUpdateWithoutActivation(id self, SEL _cmd,
         CGFloat sy = fabs(transform.d) > 0.01 ? fabs(transform.d) : 1.0;
         UIEdgeInsets insets = UIEdgeInsetsMake(orig.top / sy, orig.left / sx,
                                               orig.bottom / sy, orig.right / sx);
-        SEL edgeSel = NSSelectorFromString(@"setSafeAreaEdgeInsets:");
-        if ([settings respondsToSelector:edgeSel]) {
-            ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(settings, edgeSel, insets);
+        // 对齐上游 UIKitHooks.m:57-63：iOS 19+ 才写 safeAreaEdgeInsets 并旋转，
+        // iOS 18 及以下直接写不旋转的 insets。无条件旋转会让 iOS 18 guest 顶部偏移。
+        if (@available(iOS 19.0, *)) {
+            SEL edgeSel = NSSelectorFromString(@"setSafeAreaEdgeInsets:");
+            if ([settings respondsToSelector:edgeSel]) {
+                ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(settings, edgeSel, insets);
+            }
+            SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortrait:",
+                            SLRotateInsets(insets, (UIInterfaceOrientation)orientation));
+        } else {
+            SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortrait:", insets);
         }
-        SLSetEdgeInsets(settings, @"setSafeAreaInsetsPortrait:",
-                        SLRotateInsets(insets, (UIInterfaceOrientation)orientation));
     };
     ((void (*)(id, SEL, id))objc_msgSend)(
         self, NSSelectorFromString(@"hook__performUpdateWithoutActivation:"), wrapped);
@@ -480,6 +486,13 @@ static void SLUIKitFixesInit(void) {
     id component = SLObject(hosting, @"_eventDeferringComponent");
     if (@available(iOS 27.0, *)) {
         if (component) {
+            // 上游 AppSceneViewController.m:181：iOS 27 必须设第一响应者追踪路径，
+            // 否则 guest 键盘焦点失效（点击输入框不弹键盘）。SLFrontBoardPrivate.h
+            // 已声明 setFirstResponderTrackingSelectionPath:，这里补上调用。
+            SEL pathSel = NSSelectorFromString(@"setFirstResponderTrackingSelectionPath:");
+            if ([component respondsToSelector:pathSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(component, pathSel, self);
+            }
             SLSetInteger(component, @"setGrantBehavior:", 2);
             SLSetInteger(component, @"setSelectionRequestBehavior:", 2);
         }
@@ -498,6 +511,10 @@ static void SLUIKitFixesInit(void) {
     [sceneVC didMoveToParentViewController:self];
 
     [self registerSettingsDiffAction];
+
+    // 与上游一致：hosting 路径必须把 guest scene 显式拉回 foreground，
+    // 否则 FBSSceneObserver 优先级问题会让 guest 停在非活跃态 → 白屏。
+    [self forceForeground];
 
     NSLog(@"[SLtool] 多窗口场景已建立（virtualWindow）pid=%d uuid=%@ sceneID=%@",
           self.guestPID, self.dataUUID, self.sceneID);
@@ -567,6 +584,25 @@ static void SLUIKitFixesInit(void) {
     contentView.frame = frame;
 }
 
+/// 对齐上游 AppSceneViewController.setBackgroundNotificationEnabled（367-375）：
+/// hostingController 路径下 FBSSceneObserver 优先级高于 UIApplication 生命周期通知
+/// （Apple #942 回归），必须直接把 guest scene 拉回 foreground、清掉 deactivationReasons，
+/// 否则 guest 会停在非活跃态、界面白屏。activateSceneWithBlock 只在 settings 副本上
+/// 算 frame，不会写回真实 scene，所以要单独走这条直写通道。
+- (void)forceForeground {
+    id scene = self.scene;
+    if (!scene) return;
+    SEL sel = NSSelectorFromString(@"updateSettingsWithBlock:");
+    if (![scene respondsToSelector:sel]) return;
+    void (^update)(id) = ^(id settings) {
+        // foreground 用强类型 property 写（BOOL 在 arm64 是 signed char，
+        // 不能用 NSInteger 变参转发）；deactivationReasons 头文件未声明，走运行时。
+        ((SLSLApplicationSceneSettings *)settings).foreground = YES;
+        SLSetInteger(settings, @"setDeactivationReasons:", 0);
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(scene, sel, update);
+}
+
 - (void)applyInitialFrameToScene {
     [self activateSceneWithBlock:nil];
 }
@@ -606,6 +642,9 @@ static void SLUIKitFixesInit(void) {
         return;
     }
     if (!diff) return;
+    // 收到宿主 scene 的 settings 变化时，同样把 guest 拉回前台（对齐上游
+    // setBackgroundNotificationEnabled 的 #942 修复），再同步 frame。
+    [self forceForeground];
     [self activateSceneWithBlock:nil];
 }
 
@@ -665,10 +704,13 @@ static void SLUIKitFixesInit(void) {
         self.view.alpha = 0;
         self.view.transform = CGAffineTransformMakeScale(0.1, 0.1);
     } completion:^(BOOL finished) {
-        if (!finished) return;
+        // 最小化回调不能在 `if (!finished) return` 之后：快速点击 / 布局打断动画时
+        // finished=NO，窗口其实已隐藏，但快捷栏图标 minimized 状态永远收不到通知。
+        // 无论动画是否完成都要同步状态。
         self.view.hidden = YES;
+        self.view.alpha = 0;
         self.view.transform = CGAffineTransformIdentity;
-        [self.view.superview sendSubviewToBack:self.view];
+        if (self.view.superview) [self.view.superview sendSubviewToBack:self.view];
         void (^cb)(BOOL) = self.onMinimized;
         if (cb) cb(YES);
     }];
@@ -718,7 +760,13 @@ static void SLUIKitFixesInit(void) {
 
 - (void)setMinimized:(BOOL)minimized {
     if (minimized) {
+        // 与 bringToFront 对称：收起时也重置 alpha/transform 并同步快捷栏状态，
+        // 否则 minimizeAll 走这条路后 alpha 残留，下次 restore 状态机错乱。
         self.view.hidden = YES;
+        self.view.alpha = 0;
+        self.view.transform = CGAffineTransformIdentity;
+        void (^cb)(BOOL) = self.onMinimized;
+        if (cb) cb(YES);
     } else {
         [self bringToFront];
     }
