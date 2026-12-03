@@ -91,6 +91,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 @property (nonatomic) NSInteger resizeDebounceToken;
 @property (nonatomic) BOOL cleanupCalled;
 @property (nonatomic) BOOL didSetUpPresenter;
+@property (nonatomic) NSInteger processLookupAttempts;
 - (void)setUpAppPresenter;
 @end
 
@@ -129,7 +130,6 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 
 - (void)setUpAppPresenter {
     if (self.didSetUpPresenter || self.cleanupCalled) return;
-    self.didSetUpPresenter = YES;
 
     @try {
         if (self.pid <= 0) {
@@ -152,12 +152,32 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         SLRBSProcessHandle *handle = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
             handleClass, NSSelectorFromString(@"handleForPredicate:error:"), predicate, &handleError);
         if (!handle) {
+            // PID 是 launchd 刚返回的，RunningBoard/FrontBoard 可能还没登记完。
+            // 旧实现因为在建场景前多绕了一段 UIKit 视图加载，刚好躲过这个窗口；
+            // 新结构直接调用，就会把「还没登记」误判成「进程已死」。
+            // 用 kill(pid, 0) 判活：真死了立刻失败，活着就重试到登记完成。
+            int alive = kill(self.pid, 0);
+            int pgid = getpgid(self.pid);
+            SLSceneTrace(@"handleForPredicate 失败 pid=%d alive=%d pgid=%d error=%@ attempt=%ld",
+                         self.pid, alive, pgid,
+                         handleError.localizedDescription ?: @"-",
+                         (long)self.processLookupAttempts);
+            if (alive == 0 && self.processLookupAttempts < 12 && !self.cleanupCalled) {
+                self.processLookupAttempts += 1;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [self setUpAppPresenter];
+                });
+                return;
+            }
+            self.didSetUpPresenter = YES;
             [self failWithError:SLSceneError([NSString stringWithFormat:
                 @"找不到 LiveProcess 进程（PID %d）：%@", self.pid,
                 handleError.localizedDescription ?: @"进程已退出"])];
             return;
         }
 
+        self.didSetUpPresenter = YES;
         SLFBProcessManager *manager = (SLFBProcessManager *)((id (*)(id, SEL))objc_msgSend)(
             managerClass, NSSelectorFromString(@"sharedInstance"));
         audit_token_t token = handle.auditToken;
