@@ -11,15 +11,12 @@ typedef NS_ENUM(int64_t, LCLivePlugInCommand) {
 static const NSTimeInterval LCLivePlugInLaunchTimeout = 30;
 
 static inline NSString *LCLivePlugInServiceName(NSString *appGroup, pid_t hostPID) {
-    // 不能依赖运行时读到的 appGroup，也不能拼 hostPID：
-    // - appex 被侧载工具重签后 entitlement 里的 group 可能和宿主不同；
-    // - PKHost 回退时 XPCExtensionHostPID 可能为 0。
-    // 任何一个不一致，bootstrap_look_up 都会失败，appex 在进 guest 前就退出。
-    // SLtool 只有单一宿主，服务名固定成宿主自己的 App Group 字面量最稳：
-    // 宿主 check-in 用的是它有权使用的 group，appex 只做 look-up，不要求同组。
-    (void)appGroup;
-    (void)hostPID;
-    return @"group.com.hoko20.SLtool.LiveContainer.LivePlugIn";
+    // 必须用运行时真实 App Group：侧载工具重签后宿主拿到的 group 往往不是
+    // group.com.hoko20.SLtool，写成固定字面量会让 bootstrap_check_in 直接
+    // 返回 1100（NOT_PRIVILEGED）。带上 hostPID 区分多实例，这也是 0.6.135
+    // 能成功拉到 guest 的原始组合。
+    return [NSString stringWithFormat:@"%@.LiveContainer.LivePlugIn-%d",
+            appGroup ?: @"", hostPID];
 }
 
 @interface LCLivePlugIn : NSObject
