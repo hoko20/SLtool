@@ -287,18 +287,15 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     ((void (*)(id, SEL, id))objc_msgSend)(extension,
         NSSelectorFromString(@"setRequestInterruptionBlock:"), interrupt);
 
-    // 关键（对齐 LiveContainer hook_readyPlugIns）：先启动 XPC server 并注册
-    // 一份 LCLivePlugIn 配置。appex 的 NSExtensionMain 一旦看到宿主有这个
-    // service，就走 LivePlugInMain 从 XPC 取配置；不注册的话 guest 连回来
-    // 拿不到 bundlePath/containerPath，立刻退出，宿主拿到的就是一个"有 PID
-    // 但进程已不存在"的死进程。startServer 内部 dispatch_once，重复调用安全。
-    NSError *serverError = [LCLivePlugIn startupError];
-    if (serverError) {
-        // 没有 App Group 时 XPC service 注册不上，但此时 appex 会退回原生
-        // NSExtensionMain 从 userInfo 读配置，依然能起。只记日志不中断。
-        SLMultiTaskTrace(@"XPC server 未启动（%@），guest 将走 NSExtension userInfo 路径",
-                         serverError.localizedDescription ?: @"-");
-    }
+    // 这里绝对不能先 startServer。上游 AppSceneViewController 走的是原生
+    // NSExtension：appex 的 NSExtensionMain 只有在 bootstrap_look_up 找不到
+    // 宿主 XPC service 时，才会退回 NSExtensionContext + userInfo 路径。
+    // 一旦提前注册 service，appex 会直接进 LivePlugInMain 阻塞等 XPC 配置，
+    // ExtensionKit 收不到 beginRequest，beginExtensionRequest 永远返回 nil；
+    // 然后我们回退 PKHost/XPC，guest 又因为 appex 没有 App Group entitlement
+    // 读不到配置而秒退 —— 这就是 PID 刚拿到就 "Process is no longer running"。
+    // 只有 NSExtension 真的失败时，回退函数里才启动 XPC。
+    NSError *serverError = nil;
 
     __weak typeof(self) weakSelf = self;
     __block NSInteger attempts = 0;
@@ -393,22 +390,11 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
                 return;
             }
 
-            // 对齐上游 hook_readyPlugIns：拿到 PID 后立刻把配置和进程绑定
-            // 并放行等待中的 XPC 请求。必须在建场景前完成，guest 一连回来
-            // 就能取到 bundlePath/containerPath，不会空转退出。
-            if (!serverError) {
-                NSDictionary *config = [strongSelf livePlugInConfigurationWithGuest:guest
-                                                                        bundlePath:bundlePath
-                                                                     containerPath:containerPath
-                                                                       selectedKey:selectedKey
-                                                                          dataUUID:dataUUID ?: @""];
-                LCLivePlugIn *plugIn = [[LCLivePlugIn alloc] initWithUUID:identifier
-                                                            configuration:config];
-                plugIn.pid = pid;
-                strongSelf.xpcProcess = plugIn;
-                [LCLivePlugIn resolvePendingRequests];
-                SLMultiTaskTrace(@"已注册 XPC 配置 pid=%d uuid=%@", pid, identifier);
-            }
+            // 原生 NSExtension 路径：配置已经通过 NSExtensionItem.userInfo 直接
+            // 交给 LiveProcessHandler，不需要 XPC service，也不能在这里注册
+            // LCLivePlugIn（那会把后续 appex 又拉回 XPC 分支）。
+            SLMultiTaskTrace(@"NSExtension 成功 pid=%d uuid=%@（userInfo 路径）",
+                             pid, identifier);
             presentAndFinish(pid);
         };
         ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
