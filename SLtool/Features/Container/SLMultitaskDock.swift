@@ -19,18 +19,20 @@ private final class SLDockContainerViewController: UIViewController {
 
 /// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
 ///
-/// 每个新窗口都是独立 UIWindow：没有这个快捷栏，窗口一旦被宿主界面盖住就再也找不回来。
-/// 快捷栏用独立 UIWindow 浮在所有 guest 窗口之上，图标就是用户点的那个应用图标；
-/// 点图标把对应窗口提到前面，长按/右键菜单可以关掉窗口。
+/// 与 LiveContainer 一致：点「在新窗口打开」的那一刻就把图标挂到快捷栏，
+/// 启动中显示占位（半透明 + 转圈），成功后再绑定真实进程，失败则移除。
+/// 这样启动过程也有可见反馈，窗口一旦被盖住也随时能从快捷栏找回来。
 @MainActor
 final class SLMultitaskDock: ObservableObject {
 
     struct Entry: Identifiable {
+        /// 用 bundle id 作稳定 key：同一个容器只开一个窗口，且启动前就已知。
         let id: String
         let name: String
         let icon: Data?
-        let launcher: LiveProcessLauncher
+        var launcher: LiveProcessLauncher?
         var minimized = false
+        var pending = false
     }
 
     static let shared = SLMultitaskDock()
@@ -43,22 +45,32 @@ final class SLMultitaskDock: ObservableObject {
     private var hosting: UIHostingController<AnyView>?
     private var watchdog: Timer?
 
-    /// 注册一个刚启动成功的窗口。重复 dataUUID 会被忽略（同一个容器只开一个窗口）。
-    func add(name: String, icon: Data?, launcher: LiveProcessLauncher) {
-        let uuid = launcher.dataUUID.isEmpty
-            ? "\(launcher.pid)-\(name)"
-            : launcher.dataUUID
-        guard !apps.contains(where: { $0.id == uuid }) else { return }
-
-        launcher.onTerminated = { [weak self, weak launcher] in
-            guard let launcher else { return }
-            let id = launcher.dataUUID
-            Task { @MainActor in self?.remove(id: id) }
-        }
-        apps.append(Entry(id: uuid, name: name, icon: icon, launcher: launcher))
+    /// 点击启动即占位显示。同一个 id 重复调用会被忽略。
+    func addPending(id: String, name: String, icon: Data?) {
+        guard !apps.contains(where: { $0.id == id }) else { return }
+        apps.append(Entry(id: id, name: name, icon: icon, launcher: nil, pending: true))
         ensureWindow()
         layout()
         startWatchdog()
+    }
+
+    /// 启动成功后把占位条目绑定到真实进程。
+    func bind(id: String, launcher: LiveProcessLauncher) {
+        if let index = apps.firstIndex(where: { $0.id == id }) {
+            apps[index].launcher = launcher
+            apps[index].pending = false
+        } else {
+            // 兜底：占位若已被移除，直接补一条真实条目
+            apps.append(Entry(id: id, name: id, icon: nil, launcher: launcher, pending: false))
+        }
+        installTermination(id: id, launcher: launcher)
+        layout()
+    }
+
+    private func installTermination(id: String, launcher: LiveProcessLauncher) {
+        launcher.onTerminated = { [weak self] in
+            Task { @MainActor in self?.remove(id: id) }
+        }
     }
 
     func remove(id: String) {
@@ -68,19 +80,21 @@ final class SLMultitaskDock: ObservableObject {
 
     /// 点图标：恢复并提到前面。已经在前面时再点一次会收起，和 LiveContainer 的 dock 一致。
     func activate(id: String) {
-        guard let index = apps.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = apps.firstIndex(where: { $0.id == id }),
+              let launcher = apps[index].launcher else { return }  // 启动中占位不可切
         if apps[index].minimized {
             apps[index].minimized = false
-            apps[index].launcher.setMinimized(false)
+            launcher.setMinimized(false)
         }
-        apps[index].launcher.bringToFront()
+        launcher.bringToFront()
     }
 
     /// 全部收起：进程继续跑，再点图标即可恢复。
     func minimizeAll() {
         for index in apps.indices {
+            guard let launcher = apps[index].launcher else { continue }
             apps[index].minimized = true
-            apps[index].launcher.setMinimized(true)
+            launcher.setMinimized(true)
         }
         if let front = UIApplication.shared.windows.first(where: { $0.windowLevel == UIWindow.Level.normal }) {
             front.makeKeyAndVisible()
@@ -88,7 +102,11 @@ final class SLMultitaskDock: ObservableObject {
     }
 
     func close(id: String) {
-        apps.first { $0.id == id }?.launcher.terminate()
+        guard let launcher = apps.first(where: { $0.id == id })?.launcher else {
+            remove(id: id)  // 启动中占位：直接移除（进程由启动链路自己收尾）
+            return
+        }
+        launcher.terminate()
     }
 
     /// 拖动后重新贴边：只改 y，x 始终吸在最近的左右边缘。
@@ -160,7 +178,11 @@ final class SLMultitaskDock: ObservableObject {
     }
 
     private func pruneDead() {
-        let dead = apps.filter { $0.launcher.pid <= 0 || kill($0.launcher.pid, 0) != 0 }
+        // 启动中的占位（launcher == nil / pending）不清理，交给启动链路的回调收尾。
+        let dead = apps.filter { entry in
+            guard let launcher = entry.launcher, !entry.pending else { return false }
+            return launcher.pid <= 0 || kill(launcher.pid, 0) != 0
+        }
         guard !dead.isEmpty else { return }
         for entry in dead { remove(id: entry.id) }
     }
@@ -191,7 +213,13 @@ struct SLMultitaskDockView: View {
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
                         SLAppIcon(data: app.icon, size: 44)
-                        if app.minimized {
+                            .opacity(app.pending ? 0.5 : 1)
+                        if app.pending {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .scaleEffect(0.7)
+                                .tint(.white)
+                        } else if app.minimized {
                             Image(systemName: "minus.circle.fill")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.white)
@@ -205,15 +233,17 @@ struct SLMultitaskDockView: View {
                 .contextMenu {
                     Text(app.name)
                         .font(.system(size: 11))
-                    Button {
-                        dock.activate(id: app.id)
-                    } label: {
-                        Label("切到前台", systemImage: "arrow.up.forward.app")
-                    }
-                    Button(role: .destructive) {
-                        dock.close(id: app.id)
-                    } label: {
-                        Label("关闭窗口", systemImage: "xmark.circle")
+                    if !app.pending {
+                        Button {
+                            dock.activate(id: app.id)
+                        } label: {
+                            Label("切到前台", systemImage: "arrow.up.forward.app")
+                        }
+                        Button(role: .destructive) {
+                            dock.close(id: app.id)
+                        } label: {
+                            Label("关闭窗口", systemImage: "xmark.circle")
+                        }
                     }
                 }
             }
