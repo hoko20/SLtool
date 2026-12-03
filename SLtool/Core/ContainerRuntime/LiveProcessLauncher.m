@@ -468,9 +468,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         [weakSelf terminate];
     };
 
-    [self addChildViewController:host];
     [hostingView addSubview:host.view];
-    [host didMoveToParentViewController:self];
     self.sceneHost = host;
     self->_pid = pid;
 
@@ -623,9 +621,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     if (host) {
         host.onTerminate = nil;
         [host shutdown];
-        [host willMoveToParentViewController:nil];
         [host.view removeFromSuperview];
-        [host removeFromParentViewController];
     }
 
     if (_pid > 0) {
