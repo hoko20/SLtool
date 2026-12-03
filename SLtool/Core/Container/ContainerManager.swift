@@ -613,6 +613,13 @@ final class ContainerManager: ObservableObject {
         let dir = root.appendingPathComponent(folder, isDirectory: true)
         let safeToDelete = dir.standardizedFileURL.path != root.standardizedFileURL.path
 
+        // 卸载必须连 guest 数据容器一起删。数据容器在 ~/Documents/Data/Application/<UUID>，
+        // 和应用包目录（root/<folder>）是两套路径；之前只删了应用包，
+        // 聊天记录/图片缓存这些真正占空间的东西全变成永久孤儿目录。
+        // dataUUID(for:) 会回退去读应用包里的 LCAppInfo.plist，所以必须在删目录前收集。
+        // 用 existingDataDirectory 而不是 dataDirectory：后者不存在时会新建空目录。
+        let dataDir = existingDataDirectory(for: app)
+
         // 顺序很关键：先把记录摘掉并落盘，再删目录。
         // 以前是「先同步删目录、后保存」，容器动辄几百 MB、几万个文件，
         // 在主线程上删十秒起步 —— 系统 watchdog 直接杀进程，
@@ -626,9 +633,24 @@ final class ContainerManager: ObservableObject {
 
         // 这个 App 的专属插件目录（LCTweakFolder）也一并清掉
         AppTweakStore.removeData(for: app)
-        guard safeToDelete else { return }
+        // 即使应用包目录因为兜底保护不能删（folder 为空指向 root），
+        // guest 数据容器仍要清理 —— 它是独立路径，删它不会误伤容器根目录。
+        guard safeToDelete else {
+            if let dataDir {
+                let label = dataDir.lastPathComponent
+                Task.detached(priority: .utility) {
+                    ContainerManager.deleteDirectory(dataDir)
+                    LogStore.shared.info("guest 数据容器已清理：\(label)")
+                }
+            }
+            return
+        }
         Task.detached(priority: .utility) {
             ContainerManager.deleteDirectory(dir)
+            if let dataDir {
+                ContainerManager.deleteDirectory(dataDir)
+                LogStore.shared.info("guest 数据容器已清理：\(dataDir.lastPathComponent)")
+            }
         }
     }
 
