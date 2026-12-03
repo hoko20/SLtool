@@ -467,6 +467,11 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     host.onTerminate = ^{
         [weakSelf terminate];
     };
+    // 装饰窗口自己的「-」按钮最小化时，同步快捷栏图标的 minimized 状态。
+    host.onMinimized = ^(BOOL minimized) {
+        void (^cb)(BOOL) = weakSelf.onMinimized;
+        if (cb) cb(minimized);
+    };
 
     [hostingView addSubview:host.view];
     self.sceneHost = host;
@@ -620,8 +625,10 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     self.sceneHost = nil;
     if (host) {
         host.onTerminate = nil;
+        host.onMinimized = nil;
+        // shutdown 内部已按上游顺序拆 scene 并把装饰窗口从层级移除，
+        // 这里不要再 removeFromSuperview，否则 scene 还在用 view 时会 use-after-free。
         [host shutdown];
-        [host.view removeFromSuperview];
     }
 
     if (_pid > 0) {
