@@ -72,6 +72,7 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
 @property (nonatomic, strong) UIView *contentView;
 @property (nonatomic) BOOL readyReported;
 @property (nonatomic) BOOL shutdownCalled;
+@property (nonatomic) NSInteger createAttempt;
 @end
 
 @implementation SLMultitaskSceneHost
@@ -165,11 +166,33 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     }
 }
 
+/// 创建场景前先销毁可能残留的同名 scene。
+/// 反复启动同一容器时，上一次闪退没走到 appTerminationCleanUp，
+/// FrontBoard 里同名 sceneID 还在；此时 createSceneWithDefinition 会返回 nil。
+/// 上游在关闭时才 destroy，这里补一次「开前清理」把残留状态收干净。
+- (void)destroyStaleScene {
+    Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
+    if (!sceneManagerClass || self.sceneID.length == 0) return;
+    id sceneManager = ((id (*)(id, SEL))objc_msgSend)(
+        sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
+    SEL destroySel = NSSelectorFromString(@"destroyScene:withTransitionContext:");
+    if (![sceneManager respondsToSelector:destroySel]) return;
+    @try {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(
+            sceneManager, destroySel, self.sceneID, nil);
+    } @catch (NSException *exception) {
+        NSLog(@"[SLtool] 清理残留场景时忽略异常：%@", exception.reason ?: @"-");
+    }
+}
+
 - (void)createScene {
     if (self.guestPID <= 0) {
         [self reportReady:[self errorWithMessage:@"LiveProcess 没有返回有效 PID"]];
         return;
     }
+
+    // 首次尝试前清一次残留场景；重试时由调用方再次清理。
+    if (self.createAttempt == 0) [self destroyStaleScene];
 
     Class predicateClass = SLPrivateClass(@"RBSProcessPredicate");
     Class handleClass = SLPrivateClass(@"RBSProcessHandle");
@@ -267,9 +290,23 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     NSInteger interfaceOrientation = (NSInteger)UIApplication.sharedApplication.statusBarOrientation;
     SLSetInteger(settings, @"setDeviceOrientation:", deviceOrientation);
     SLSetInteger(settings, @"setInterfaceOrientation:", interfaceOrientation);
+    // 关键：托管窗口是 initWithWindowScene 建的，初始 frame 为 CGRectZero；
+    // viewDidLoad 后一个 runloop 里 view 往往还没布局完，view.bounds 仍是 0。
+    // 用 CGRectZero 调 createSceneWithDefinition 会直接返回 nil（宿主日志里
+    // 表现为「FBSceneManager 创建场景失败」）。按 view → window → 屏幕逐级兜底。
     CGRect frame = self.view.bounds;
-    if (UIInterfaceOrientationIsLandscape(UIApplication.sharedApplication.statusBarOrientation)) {
-        frame = CGRectMake(0, 0, self.view.bounds.size.height, self.view.bounds.size.width);
+    if (frame.size.width < 1 || frame.size.height < 1) {
+        frame = self.view.window.bounds;
+    }
+    if (frame.size.width < 1 || frame.size.height < 1) {
+        UIWindowScene *scene = self.view.window.windowScene;
+        frame = scene.coordinateSpace.bounds;
+    }
+    if (frame.size.width < 1 || frame.size.height < 1) {
+        frame = UIScreen.mainScreen.bounds;
+    }
+    if (UIInterfaceOrientationIsLandscape(interfaceOrientation)) {
+        frame = CGRectMake(0, 0, frame.size.height, frame.size.width);
     }
     SLSetRect(settings, @"setFrame:", frame);
     SLSetInteger(settings, @"setLevel:", 1);
@@ -294,7 +331,26 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
         sceneManager, NSSelectorFromString(@"createSceneWithDefinition:initialParameters:"),
         definition, parameters);
     if (!scene) {
-        [self reportReady:[self errorWithMessage:@"FBSceneManager 创建场景失败"]];
+        // guest 进程刚起来时 FrontBoard 的 client 注册可能还没完成，
+        // createSceneWithDefinition 会短暂返回 nil。清掉残留场景后延时重试，
+        // 最多 3 次，仍失败才报错，避免一次时序抖动就判失败。
+        if (self.createAttempt < 3) {
+            self.createAttempt += 1;
+            NSLog(@"[SLtool] FBSceneManager 场景创建返回 nil，%ld 次后重试", (long)self.createAttempt);
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [weakSelf destroyStaleScene];
+                // 走 setUpScene 而不是直接 createScene，复用它的 @try 保护。
+                [weakSelf setUpScene];
+            });
+            return;
+        }
+        [self reportReady:[self errorWithMessage:
+            [NSString stringWithFormat:
+             @"FBSceneManager 创建场景失败（PID %d，重试 %ld 次，scene %@，frame %.0fx%.0f，display=%@）",
+             self.guestPID, (long)self.createAttempt, self.sceneID,
+             frame.size.width, frame.size.height, display ? @"有" : @"无"]]];
         return;
     }
     self.scene = scene;
@@ -373,35 +429,44 @@ static void SLSetEdgeInsets(id object, NSString *selectorName, UIEdgeInsets valu
     // 先通知宿主（launcher → 快捷栏），再拆场景。顺序反过来会让图标残留在快捷栏里。
     if (self.onTerminate) self.onTerminate();
 
-    UIScene *hostScene = self.view.window.windowScene;
-    SEL unregisterSel = NSSelectorFromString(@"_unregisterSettingsDiffActionArrayForKey:");
-    if ([hostScene respondsToSelector:unregisterSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(hostScene, unregisterSel, self.sceneID);
-    }
+    // 场景创建失败的清理路径上，presenter/scene 可能是 nil，
+    // 直接对不存在的 scene 调 destroyScene 会抛异常并让宿主闪退。
+    // 这里把所有私有 API 调用集中到 @try 里，任何异常都只记日志、不往外抛。
+    @try {
+        UIScene *hostScene = self.view.window.windowScene;
+        SEL unregisterSel = NSSelectorFromString(@"_unregisterSettingsDiffActionArrayForKey:");
+        if ([hostScene respondsToSelector:unregisterSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(hostScene, unregisterSel, self.sceneID);
+        }
 
-    id presenter = self.presenter;
-    if (presenter) {
-        if ([presenter respondsToSelector:NSSelectorFromString(@"deactivate")]) {
-            ((void (*)(id, SEL))objc_msgSend)(presenter, NSSelectorFromString(@"deactivate"));
+        id presenter = self.presenter;
+        if (presenter) {
+            if ([presenter respondsToSelector:NSSelectorFromString(@"deactivate")]) {
+                ((void (*)(id, SEL))objc_msgSend)(presenter, NSSelectorFromString(@"deactivate"));
+            }
+            if ([presenter respondsToSelector:NSSelectorFromString(@"invalidate")]) {
+                ((void (*)(id, SEL))objc_msgSend)(presenter, NSSelectorFromString(@"invalidate"));
+            }
         }
-        if ([presenter respondsToSelector:NSSelectorFromString(@"invalidate")]) {
-            ((void (*)(id, SEL))objc_msgSend)(presenter, NSSelectorFromString(@"invalidate"));
-        }
-    }
-    self.presenter = nil;
+        self.presenter = nil;
 
-    if (self.sceneID.length > 0) {
-        Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
-        id sceneManager = ((id (*)(id, SEL))objc_msgSend)(
-            sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
-        if ([sceneManager respondsToSelector:
-             NSSelectorFromString(@"destroyScene:withTransitionContext:")]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(
-                sceneManager, NSSelectorFromString(@"destroyScene:withTransitionContext:"),
-                self.sceneID, nil);
+        // 只有真正建过场景才销毁，避免销毁一个从未存在的 sceneID。
+        if (self.scene && self.sceneID.length > 0) {
+            Class sceneManagerClass = SLPrivateClass(@"FBSceneManager");
+            if (sceneManagerClass) {
+                id sceneManager = ((id (*)(id, SEL))objc_msgSend)(
+                    sceneManagerClass, NSSelectorFromString(@"sharedInstance"));
+                SEL destroySel = NSSelectorFromString(@"destroyScene:withTransitionContext:");
+                if ([sceneManager respondsToSelector:destroySel]) {
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(
+                        sceneManager, destroySel, self.sceneID, nil);
+                }
+            }
         }
+        self.scene = nil;
+    } @catch (NSException *exception) {
+        NSLog(@"[SLtool] 多窗口场景清理异常（已忽略）：%@", exception.reason ?: @"-");
     }
-    self.scene = nil;
 
     pid_t pid = self.guestPID;
     if (pid > 0) {
