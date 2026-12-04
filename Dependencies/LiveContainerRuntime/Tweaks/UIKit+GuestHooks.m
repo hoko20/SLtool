@@ -45,33 +45,10 @@ static void SLWriteLiveProcessUIMarker(void) {
         writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-static void SLAssignWindowScenes(NSString *reason) {
-    UIApplication *app = UIApplication.sharedApplication;
-    NSArray *scenes = app.connectedScenes.allObjects;
-    if (scenes.count == 0) return;
-    BOOL fixed = NO;
-    for (UIWindow *window in app.windows) {
-        if (window.windowScene) continue;
-        UIWindowScene *match = nil;
-        for (id scene in scenes) {
-            if ([scene isKindOfClass:UIWindowScene.class]
-                && ((UIWindowScene *)scene).screen == window.screen) {
-                match = (UIWindowScene *)scene;
-                break;
-            }
-        }
-        if (!match) match = scenes.firstObject;
-        if ([match isKindOfClass:UIWindowScene.class]) {
-            window.windowScene = match;
-            fixed = YES;
-        }
-    }
-    if (fixed) {
-        NSLog(@"[SLtool] guest windowScene 已补齐（%@）", reason);
-        slGuestJournalMarkStage("window-scene");
-        SLWriteLiveProcessUIMarker();
-    }
-}
+/// 原本这里有个 SLAssignWindowScenes：遍历 app.windows，对没有 windowScene 的
+/// window 强行赋一个。上游没有这段——它只靠 hook_makeKeyAndVisible 里的
+/// updateWindowScene 完成绑定。强赋会在 scene 已绑好后再改 UIKit 内部状态，
+/// 且在主队列异步执行，属于自创补丁，已整段移除。
 
 // LC 原版把本文件编进 TweakLoader.dylib，constructor 在 guest dlopen 时触发；
 // SLtool 把它链进宿主/LiveProcess，constructor 时 lcGuestAppId 尚未赋值会直接
@@ -669,12 +646,9 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     
 #endif
     [self hook__connectUISceneFromFBSScene:scene transitionContext:context];
-    // 场景刚连进来：guest 的 window 可能早在 makeKeyAndVisible 时创建过，
-    // 那时 connectedScenes 还是空的。下一个 runloop 回合把场景补回去，
-    // 避免"首启黑屏、切后台再进才显示"。
-    dispatch_async(dispatch_get_main_queue(), ^{
-        SLAssignWindowScenes(@"scene 连接后");
-    });
+    // 上游到此为止。SLtool 曾在这里 dispatch_async 调 SLAssignWindowScenes
+    // 强制给 window 赋 windowScene，但那会在 scene 已由 updateWindowScene
+    // 绑好之后再次改写 UIKit 内部状态，属于自创补丁，已移除。
 }
 
 -(BOOL)hook__handleDelegateCallbacksWithOptions:(id)arg1 isSuspended:(BOOL)arg2 restoreState:(BOOL)arg3 {
@@ -731,11 +705,7 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         swizzle(UIApplication.class, @selector(statusBarFrame), @selector(hook_statusBarFrame));
     });
     [self hook_setDelegate:delegate];
-    // delegate 设好但场景还没连进来时的兜底：晚一点再补一次
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        SLAssignWindowScenes(@"setDelegate 兜底");
-    });
+    // 上游没有这里的 0.35s 兜底强赋 scene（同上理由），已移除。
 }
 
 + (BOOL)_wantsApplicationBehaviorAsExtension {
