@@ -625,9 +625,24 @@ static void SLGuestStartupHook(void) {
         if (error) *error = SLError(5, @"证书密码为空，无法启用 JITLess 模式");
         return NO;
     }
-    NSUserDefaults *defaults = [self sl_sharedDefaults];
-    [defaults setObject:password forKey:SLCertificatePasswordKey];
-    [defaults synchronize];
+    // appex 侧 LCSharedUtils.appGroupID 在拿不到宿主的字面量 App Group 时，会退化成
+    // 从自己的 bundle id 推导 group.<宿主 bundle id>。自签带团队后缀时，推导值是
+    // group.com.hoko20.SLtool.PJP25LQZNX，与 SLContainerGroupID 的
+    // group.com.hoko20.SLtool 不是同一个 suite —— 宿主写一份、appex 读另一份，
+    // 密码永远读不到（实测 diag.hooks 里 appGroupID 长度是 34，不是 23）。
+    // 把所有候选 suite 都写一遍，appex 无论走哪条推导分支都能命中。
+    NSMutableOrderedSet<NSString *> *suites = [NSMutableOrderedSet orderedSet];
+    if (SLContainerGroupID.length > 0) [suites addObject:SLContainerGroupID];
+    NSString *hostBundleID = NSBundle.mainBundle.bundleIdentifier;
+    if (hostBundleID.length > 0) {
+        [suites addObject:[@"group" stringByAppendingPathExtension:hostBundleID]];
+    }
+    for (NSString *suite in suites) {
+        NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        if (!ud) continue;
+        [ud setObject:password forKey:SLCertificatePasswordKey];
+        [ud synchronize];
+    }
     // guest 进程里 appGroupID 为 nil → lcSharedDefaults 回退 standard。
     // 必须显式 synchronize：紧接着 launch 会 SIGKILL 重启，异步落盘会丢。
     NSUserDefaults *standard = NSUserDefaults.standardUserDefaults;

@@ -61,6 +61,9 @@ bool sideStoreExist = false;
 /// LCRunGuestExtension 里读到的「宿主随配置带来的密码长度」。
 /// invokeAppMain 是另一个函数，看不到局部变量，用它在 diag.hooks 里带出去。
 static NSUInteger slProvidedPasswordLength = 0;
+/// 换 HOME / NUDGuestHooksInit 之前抓的证书密码快照。
+/// 之后 standardUserDefaults 指向 guest 容器，原路径就读不到了。
+static NSString *slEarlyCertificatePassword = nil;
 
 @implementation NSUserDefaults(LiveContainer)
 + (instancetype)lcUserDefaults {
@@ -292,6 +295,13 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     // 这里先写进当前进程的 defaults，再让 LCSharedUtils 正常读到。
     NSString *providedPassword = request[@"certificatePassword"];
     slProvidedPasswordLength = providedPassword.length;
+    // XPC 路径同样要抢在换 HOME / NUDGuestHooksInit 之前留快照，
+    // 否则 invokeAppMain 里 standard 已被重定向，读不到这份密码。
+    if (providedPassword.length > 0) {
+        slEarlyCertificatePassword = providedPassword;
+    } else if (!slEarlyCertificatePassword) {
+        slEarlyCertificatePassword = [LCSharedUtils certificatePassword];
+    }
     if ([providedPassword isKindOfClass:NSString.class] && providedPassword.length > 0) {
         [lcUserDefaults setObject:providedPassword forKey:@"LCCertificatePassword"];
         [lcUserDefaults synchronize];
@@ -638,6 +648,13 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     setenv("CFFIXED_USER_HOME", newHomePath.UTF8String, 1);
     setenv("HOME", newHomePath.UTF8String, 1);
+    // 换 HOME + 后面 NUDGuestHooksInit 会把 standardUserDefaults 重定向到 guest 容器，
+    // 之后 LCSharedUtils.certificatePassword 就再也读不到 appex 自己那份密码了。
+    // 而 hookDlopen 的判定和 diag.hooks 都在这之后，必须先把密码抓一份。
+    // 这就是「main.m 明明写入成功、hookDlopen 却是 0」的真正原因。
+    if (!slEarlyCertificatePassword) {
+        slEarlyCertificatePassword = [LCSharedUtils certificatePassword];
+    }
     // we don't change TMP's env in case some apps clear cache by directly deleting the tmp folder,
     // which if symlinked, the new tmp cannot be recreated (#1040, #1125) or the app may camplain about the tmp folder being a symlimk (#884)
 
@@ -698,21 +715,24 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // LiveContainer 原版的 dlopen 决策，原样保留：
     // JITLess 只在「非 SideStore / 非 shared bundle / 有证书密码 / 未开 JIT」
     // 这四项同时成立时接管 dyld 的 mmap。SLtool 不再插手选择加载路径。
-    BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword &&
+    // 唯一补强：此处 standardUserDefaults 已被 NUDGuestHooksInit 重定向到 guest，
+    // 直接读 LCSharedUtils 会漏掉 appex 自己那份，用换 HOME 前的快照兜底。
+    NSString *slCertPassword = LCSharedUtils.certificatePassword ?: slEarlyCertificatePassword;
+    BOOL hookDlopen = !isSideStore && !isSharedBundle && slCertPassword &&
                       (isLiveProcess || !checkJITEnabled());
     slGuestJournalMarkStage("hooks");
     // JITLess 三个开关一次性落盘，下次看 sl-guest.log 的 "I jitless-flags" 行即可定性。
     NSString *slFlags = [NSString stringWithFormat:
         @"jitless-flags hookDlopen=%d certPassword=%d sideStore=%d sharedBundle=%d liveProcess=%d",
         hookDlopen ? 1 : 0,
-        LCSharedUtils.certificatePassword.length > 0 ? 1 : 0,
+        slCertPassword.length > 0 ? 1 : 0,
         isSideStore ? 1 : 0,
         isSharedBundle ? 1 : 0,
         isLiveProcess ? 1 : 0];
     slGuestJournalWriteInfo(slFlags.UTF8String);
     // 原生 NSExtension 路径不初始化 guest journal；用 notify state 把开关送到宿主 trace。
     // bit0=hookDlopen bit1=certPassword bit2=sideStore bit3=sharedBundle bit4=liveProcess bit5=jitEnabled
-    // bit8-15=request 带来的密码长度 bit16-23=写入后 LCSharedUtils 读到的密码长度
+    // bit8-15=request 带来的密码长度 bit16-23=换 HOME 前抓到/写入后读到的密码长度
     // bit24-31=appGroupID 长度 bit32=appex 能否拿到 App Group 容器
     // （diag.pass 单独发一条容易在宿主 observer 注册前丢掉，这里直接塞进 hooks，
     //   保证「密码到没到、写入后读不读得到、App Group 在不在」跟 hooks 一起到达）
@@ -728,14 +748,15 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             NSUInteger slStdPwdLen =
                 [[[NSUserDefaults standardUserDefaults] objectForKey:@"LCCertificatePassword"] length];
             NSUInteger slPayloadLen = slProvidedPasswordLength ?: slStdPwdLen;
+            NSUInteger slSnapshotLen = slEarlyCertificatePassword.length;
             uint64_t state = (hookDlopen ? 1ULL << 0 : 0)
-                           | (LCSharedUtils.certificatePassword.length > 0 ? 1ULL << 1 : 0)
+                           | (slCertPassword.length > 0 ? 1ULL << 1 : 0)
                            | (isSideStore ? 1ULL << 2 : 0)
                            | (isSharedBundle ? 1ULL << 3 : 0)
                            | (isLiveProcess ? 1ULL << 4 : 0)
                            | (checkJITEnabled() ? 1ULL << 5 : 0)
                            | ((uint64_t)(slPayloadLen & 0xFF) << 8)
-                           | ((uint64_t)(LCSharedUtils.certificatePassword.length & 0xFF) << 16)
+                           | ((uint64_t)(slSnapshotLen & 0xFF) << 16)
                            | ((uint64_t)(slAppGroup.length & 0xFF) << 24)
                            | (slGroupUsable ? 1ULL << 32 : 0);
             notify_set_state(token, state);
