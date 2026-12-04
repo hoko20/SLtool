@@ -80,12 +80,18 @@ static void SLInstallLiveProcessNotifyObservers(void) {
             @"com.hoko20.sltool.lp.main",
             @"com.hoko20.sltool.lp.configfail",
             @"com.hoko20.sltool.lp.configok",
+            // JITLess 诊断：appex 侧用 notify_set_state 传开关，不依赖 App Group / 文件权限。
+            @"com.hoko20.sltool.lp.diag.hooks",
+            @"com.hoko20.sltool.lp.diag.dyld",
+            @"com.hoko20.sltool.lp.diag.mmap",
         ];
         for (NSString *name in names) {
             int token = 0;
             notify_register_dispatch(name.UTF8String, &token,
                                      dispatch_get_main_queue(), ^(int t) {
-                SLMultiTaskTrace(@"appex notify: %@", name);
+                uint64_t state = 0;
+                notify_get_state(t, &state);
+                SLMultiTaskTrace(@"appex notify: %@ state=%llu", name, state);
             });
         }
     });

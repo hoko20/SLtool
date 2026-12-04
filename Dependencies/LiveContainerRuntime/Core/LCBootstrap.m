@@ -15,6 +15,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <stdlib.h>
+#include <notify.h>
 #include "litehook.h"
 #import "Tweaks.h"
 #include <mach-o/ldsyms.h>
@@ -694,6 +695,21 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         isSharedBundle ? 1 : 0,
         isLiveProcess ? 1 : 0];
     slGuestJournalWriteInfo(slFlags.UTF8String);
+    // 原生 NSExtension 路径不初始化 guest journal；用 notify state 把开关送到宿主 trace。
+    // bit0=hookDlopen bit1=certPassword bit2=sideStore bit3=sharedBundle bit4=liveProcess bit5=jitEnabled
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.hooks", &token) == NOTIFY_STATUS_OK) {
+            uint64_t state = (hookDlopen ? 1ULL << 0 : 0)
+                           | (LCSharedUtils.certificatePassword.length > 0 ? 1ULL << 1 : 0)
+                           | (isSideStore ? 1ULL << 2 : 0)
+                           | (isSharedBundle ? 1ULL << 3 : 0)
+                           | (isLiveProcess ? 1ULL << 4 : 0)
+                           | (checkJITEnabled() ? 1ULL << 5 : 0);
+            notify_set_state(token, state);
+            notify_post("com.hoko20.sltool.lp.diag.hooks");
+        }
+    }
     DyldHooksInit([guestAppInfo[@"hideLiveContainer"] boolValue], hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
     
     if([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {

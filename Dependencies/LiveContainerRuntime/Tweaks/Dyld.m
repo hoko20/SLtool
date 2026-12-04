@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <notify.h>
 #import "litehook.h"
 #import "LCMachOUtils.h"
 #include "mach_excServer.h"
@@ -582,6 +583,17 @@ void *jitless_hook_dlopen(const char *path, int mode) {
     snprintf(slInfo, sizeof(slInfo), "jitless-hook dlopen path=%s mmap=%p hooked=%d",
              path ?: "(null)", (void *)sl_orig_dyld_mmap, hookedDlopen ? 1 : 0);
     slGuestJournalWriteInfo(slInfo);
+    // bit0=jitless_hook_dlopen 已到达 bit1=sl_orig_dyld_mmap 找到 bit2=hookedDlopen
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.dyld", &token) == NOTIFY_STATUS_OK) {
+            uint64_t state = 1ULL
+                           | (sl_orig_dyld_mmap ? 1ULL << 1 : 0)
+                           | (hookedDlopen ? 1ULL << 2 : 0);
+            notify_set_state(token, state);
+            notify_post("com.hoko20.sltool.lp.diag.dyld");
+        }
+    }
     if (!excPort) {
         ensureBreakpointExceptionHandler();
     }
@@ -627,16 +639,32 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     void *map = __mmap(addr, len, prot, flags, fd, offset);
     // only handle mapping __TEXT segment from fd outside of permitted path
     if (map != MAP_FAILED || !(prot & PROT_EXEC) || fd < 0) return map;
-    
+
+    // bit0=jitless_hook_mmap 已到达 bit1=PROT_EXEC 失败进入改道 branch
+    int token = 0;
+    if (notify_register_check("com.hoko20.sltool.lp.diag.mmap", &token) == NOTIFY_STATUS_OK) {
+        notify_set_state(token, 3ULL);
+        notify_post("com.hoko20.sltool.lp.diag.mmap");
+    }
+
     // to get around `file system sandbox blocked mmap()` we temporarily move it to permitted path
     char filePath[PATH_MAX];
     if (fcntl(fd, F_GETPATH, filePath) != 0) return map;
     char newTmpPath[PATH_MAX];
     sprintf(newTmpPath, "%s/Documents/.fd%d.dylib", getenv("LP_HOME_PATH"), fd);
-    rename(filePath, newTmpPath);
+    int renamed = rename(filePath, newTmpPath);
     map = __mmap(addr, len, prot, flags, fd, offset);
     rename(newTmpPath, filePath);
-    
+
+    // bit2=F_GETPATH 成功 bit3=rename 成功 bit4=二次 mmap 成功
+    if (token) {
+        uint64_t state = 3ULL | (1ULL << 2)
+                       | (renamed == 0 ? 1ULL << 3 : 0)
+                       | (map != MAP_FAILED ? 1ULL << 4 : 0);
+        notify_set_state(token, state);
+        notify_post("com.hoko20.sltool.lp.diag.mmap");
+    }
+
     return map;
 }
 
