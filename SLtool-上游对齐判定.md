@@ -109,7 +109,7 @@ Decorated 层：
 必须**全部满足**才能动手删，缺一条就不要删：
 
 1. **权限层**：`grab entitlements` 确认 host 与 appex 的 `com.apple.security.application-groups` 一致
-   - 用 iloader 签名时由 isideload 保证（见 `SLtool-签名与容器关系.md`）
+   - SLtool 自身自签/续签时用同一张证书的 TEAMID 关联 App Group（见 `SLtool-签名与容器关系.md`）
 2. **初始设置层**：场景初始 parameters 里 `foreground=YES` 与 `deactivationReasons=0` 同时存在
    - 本次 0.6.153 已补上
 3. **真机行为层**：连续 3 次打开多任务窗口，观察 10 秒
@@ -164,3 +164,41 @@ python tools/compare_upstream.py
 | SLtool Decorated | `SLtool/Core/ContainerRuntime/SLDecoratedAppSceneViewController.m` |
 | 对比脚本 | `tools/compare_upstream.py` |
 | 签名关系 | `SLtool-签名与容器关系.md` |
+
+## 8. 0.6.159 崩溃日志实证：白屏根因在 appex 构建设置，不在宿主场景层
+
+用户提供的 `LiveProcess` 崩溃日志（2026-12-04 15:13:15，0.6.159 build 329，
+incident `86CEF37A-874E-4708-86BE-A53E039A2C84`）证明 guest 进程在入口之前就死了：
+
+| 字段 | 值 | 含义 |
+|---|---|---|
+| `exception` | `EXC_BREAKPOINT` / `SIGTRAP`, `brk 1` | libxpc 主动 trap，不是 Jetsam、不是宿主 kill |
+| `procLaunch` → `procExit` | `15:13:15.0394` → `15:13:15.0779` | 约 38ms 内退出（不是"进后台后被杀"） |
+| 崩溃帧 | `_xpc_objc_uimain` + 184 (libxpc) | XPC 准备 UIApplication run loop 时失败 |
+| `asi` | `Service specifies UIApplicationMain() for run loop but does not have symbol.` | 主可执行文件里找不到 `UIApplicationMain` |
+| 栈底 | `start` → `NSExtensionMain`(LiveProcess) → `NSExtensionMain`(Foundation) → `EXExtensionMain` → `NSXPCListener resume` → `xpc_main` | SLtool 的 `NSExtensionMain` 已执行，`dlsym(RTLD_NEXT)` 成功，死在原实现的 XPC 启动阶段 |
+
+### 上游依据
+
+上游 `LiveContainer.xcodeproj` 的 LiveProcess target，Debug (`E1292AF5`) 与
+Release (`E1292AF6`) **都显式写了**：
+
+```
+DEAD_CODE_STRIPPING = NO;
+```
+
+SLtool 的 `project.yml` 中 `LiveProcessExtension` 原本没有这一项，Release 默认 YES。
+`main.m:116` 的假 `UIApplicationMain` 没有任何静态引用（只有 libxpc 运行时 dlsym），
+因此被链接器 dead-strip。而两边 Info.plist 完全一致的
+`XPCService / ServiceType = Application` 要求 `UIApplicationMain` run loop，
+libxpc 找不到符号就执行 `brk 1`。
+
+### 修复
+
+- `project.yml`：给 `LiveProcessExtension` 补 `DEAD_CODE_STRIPPING: NO`，与上游两个 config 一致。
+- `.github/workflows/build.yml`：编译后核查 LiveProcess 二进制中 `UIApplicationMain` 符号，
+  缺失即构建失败，防止回归。
+
+这不是新增运行时逻辑，只是补上上游已有的构建设置。宿主场景层此前所有补偿到此都不再是
+白屏的解释项——guest 根本没活到场景创建。之前 `sl-guest.log` 末尾的 `G 1` 属于
+另一条启动路径（XPC/PKHost 回退成功后的后台事件），不能用来否定这个入口级崩溃。
