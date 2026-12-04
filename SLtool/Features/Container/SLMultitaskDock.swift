@@ -3,6 +3,22 @@ import SwiftUI
 import UIKit
 import Darwin
 
+/// 写入与 OC 侧相同的 trace 文件，记录 dock 判死，消除图标消失的日志盲区。
+private func slDockTrace(_ body: String) {
+    let path = NSHomeDirectory() + "/Library/Caches/sl-multitask-trace.log"
+    let line = String(format: "%.2f %@", Date().timeIntervalSince1970, body)
+    var out = ""
+    if let existing = try? String(contentsOfFile: path, encoding: .utf8), !existing.isEmpty {
+        let lines = existing.components(separatedBy: "\n")
+        let start = lines.count > 140 ? lines.count - 140 : 0
+        for i in start..<lines.count where !lines[i].isEmpty {
+            out += lines[i] + "\n"
+        }
+    }
+    out += line + "\n"
+    try? out.write(toFile: path, atomically: true, encoding: .utf8)
+}
+
 /// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
 ///
 /// 这里严格按上游实现：不另建 UIWindow，而是把 hostingController.view 直接加到
@@ -60,6 +76,7 @@ final class SLMultitaskDock: ObservableObject {
 
     private func installCallbacks(id: String, launcher: LiveProcessLauncher) {
         launcher.onTerminated = { [weak self] in
+            slDockTrace("dock onTerminated 移除图标 id=\(id) pid=\(launcher.pid)")
             Task { @MainActor in self?.remove(id: id) }
         }
         // 装饰窗口自己的「-」按钮最小化 / 恢复时，同步图标角标状态。
@@ -203,6 +220,7 @@ final class SLMultitaskDock: ObservableObject {
             }
             let streak = (deadStreak[entry.id] ?? 0) + 1
             deadStreak[entry.id] = streak
+            slDockTrace("dock pruneDead 判死 id=\(entry.id) pid=\(pid) streak=\(streak)")
             if streak >= 3 { remove(id: entry.id) }
         }
     }

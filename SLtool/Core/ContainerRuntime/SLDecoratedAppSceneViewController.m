@@ -6,6 +6,30 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+/// 写入与 SLAppSceneViewController 相同的 trace 文件，记录窗口按钮操作，
+/// 消除白屏时刻的日志盲区（此前 minimize/maximize/close 全都不打日志）。
+static void SLSemanticTrace(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (body.length == 0) return;
+    NSLog(@"[SLtool][window] %@", body);
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-multitask-trace.log"];
+    NSString *line = [NSString stringWithFormat:@"%.2f %@", [[NSDate date] timeIntervalSince1970], body];
+    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSMutableString *out = [NSMutableString string];
+    if (existing.length > 0) {
+        NSArray<NSString *> *lines = [existing componentsSeparatedByString:@"\n"];
+        NSUInteger start = lines.count > 140 ? lines.count - 140 : 0;
+        for (NSUInteger i = start; i < lines.count; i++) {
+            if (lines[i].length > 0) [out appendFormat:@"%@\n", lines[i]];
+        }
+    }
+    [out appendFormat:@"%@\n", line];
+    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 @interface SLDecoratedAppSceneViewController () <SLAppSceneViewControllerDelegate>
 @property (nonatomic, strong, readwrite) SLAppSceneViewController *appSceneVC;
 @property (nonatomic, copy, nullable) NSString *dataUUID;
@@ -277,6 +301,7 @@
 }
 
 - (void)slAppSceneVCAppDidExit:(SLAppSceneViewController *)vc {
+    SLSemanticTrace(@"slAppSceneVCAppDidExit 回调 pid=%d didExit=%d", self.pid, self.didExit);
     if (self.didExit) return;
     self.didExit = YES;
 
@@ -299,14 +324,16 @@
 #pragma mark - 窗口操作（逐行对照上游 Decorated 242-324 / 461-590）
 
 - (void)closeWindow {
+    SLSemanticTrace(@"closeWindow 点击 pid=%d running=%d", self.pid, [self.appSceneVC isAppRunning]);
     if ([self.appSceneVC isAppRunning]) {
         [self.appSceneVC terminate];
     } else {
-        [self.appSceneVC appTerminationCleanUp];
+        [self.appSceneVC appTerminationCleanUpReason:@"closeWindow"];
     }
 }
 
 - (void)minimizeWindow {
+    SLSemanticTrace(@"minimizeWindow 点击 pid=%d hidden=%d", self.pid, self.view.hidden);
     if (self.view.hidden) return;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut
                      animations:^{
@@ -317,11 +344,14 @@
         self.view.alpha = 0;
         self.view.transform = CGAffineTransformIdentity;
         [self.view.superview sendSubviewToBack:self.view];
+        SLSemanticTrace(@"minimizeWindow 完成 hidden=YES pid=%d running=%d",
+                        self.pid, [self.appSceneVC isAppRunning]);
         if (self.onMinimized) self.onMinimized(YES);
     }];
 }
 
 - (void)maximizeWindow {
+    SLSemanticTrace(@"maximizeWindow 点击 pid=%d isMaximized=%d", self.pid, self.isMaximized);
     [self.view layoutIfNeeded];
     if (self.isMaximized) {
         CGRect maxFrame = [self usableMaxFrame];
@@ -358,6 +388,7 @@
 }
 
 - (void)bringToFront {
+    SLSemanticTrace(@"bringToFront pid=%d hidden=%d", self.pid, self.view.hidden);
     self.view.hidden = NO;
     self.view.alpha = 1;
     self.view.transform = CGAffineTransformIdentity;
@@ -366,6 +397,7 @@
 }
 
 - (void)setMinimized:(BOOL)minimized {
+    SLSemanticTrace(@"setMinimized=%d pid=%d", minimized, self.pid);
     if (minimized) {
         self.view.hidden = YES;
         self.view.alpha = 0;

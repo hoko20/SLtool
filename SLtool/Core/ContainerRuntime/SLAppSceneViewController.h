@@ -63,6 +63,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// 上游 appTerminationCleanUp：销毁场景、invalidate hosting、通知 delegate。
 /// 只应由「进程真的退出」或「用户点关闭」触发。
 - (void)appTerminationCleanUp;
+/// 带原因的清理入口，reason 写入 trace 便于定位白屏来源。
+- (void)appTerminationCleanUpReason:(NSString *)reason;
 
 @end
 

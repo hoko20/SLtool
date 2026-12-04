@@ -396,7 +396,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
     if (self.delegate) {
         [self.delegate slAppSceneVC:self didInitializeWithError:reported];
     }
-    [self appTerminationCleanUp];
+    [self appTerminationCleanUpReason:@"sceneFailure"];
 }
 
 - (void)forceForeground {
@@ -530,7 +530,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         // kill 与 getpgid 都判死才走到这里，记录两个返回值便于区分真退出与误判。
         SLSceneTrace(@"scene 事件确认进程已退出 pid=%d kill=%d getpgid=%d，执行清理",
                      self.pid, kill(self.pid, 0), getpgid(self.pid));
-        [self appTerminationCleanUp];
+        [self appTerminationCleanUpReason:@"sceneExit"];
         return;
     }
     if (!diff) return;
@@ -559,10 +559,11 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 
 - (void)terminate {
     if (![self isAppRunning]) {
-        [self appTerminationCleanUp];
+        [self appTerminationCleanUpReason:@"terminateNotRunning"];
         return;
     }
     pid_t pid = self.pid;
+    SLSceneTrace(@"terminate 发出 SIGTERM pid=%d", pid);
     kill(pid, SIGTERM);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -572,12 +573,20 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
     // 保证窗口一定会从层级里移除（否则快捷栏/窗口会残留）。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [self appTerminationCleanUp];
+        [self appTerminationCleanUpReason:@"terminateFallback"];
     });
 }
 
 - (void)appTerminationCleanUp {
+    [self appTerminationCleanUpReason:@"unknown"];
+}
+
+/// 带原因的清理入口。reason 会写进 trace，用于区分白屏到底走了哪条链：
+/// sceneExit / sceneFailure / terminateNotRunning / terminateFallback / closeWindow / unknown。
+- (void)appTerminationCleanUpReason:(NSString *)reason {
     if (self.cleanupCalled) return;
+    SLSceneTrace(@"appTerminationCleanUp 触发 pid=%d reason=%@ isAppRunning=%d",
+                 self.pid, reason ?: @"-", [self isAppRunning]);
     self.cleanupCalled = YES;
     [self.foregroundGuard invalidate];
     self.foregroundGuard = nil;
