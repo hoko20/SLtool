@@ -137,7 +137,13 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 
 + (BOOL)isAvailable {
     BOOL hasAppex = [self appexBundle] != nil;
-    SLMultiTaskTrace(@"isAvailable: appex=%d", hasAppex);
+    // 版本号写进 trace：用 SLtool 自身刷新安装时，GitHub releases/latest 有 CDN 缓存，
+    // 装到的可能仍是上一版。日志自带版本，才能一眼确认跑的是不是最新构建。
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    SLMultiTaskTrace(@"isAvailable: appex=%d version=%@ build=%@",
+                     hasAppex,
+                     info[@"CFBundleShortVersionString"] ?: @"?",
+                     info[@"CFBundleVersion"] ?: @"?");
     return hasAppex;
 }
 

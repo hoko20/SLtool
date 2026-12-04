@@ -392,3 +392,38 @@ LCLivePlugIn* lp = [[LCLivePlugIn alloc] initWithUUID:[plugin uuid]
 
 验证：`diag.pass state=3` + `diag.hooks bit0=1` 即密码链路打通；若仍白屏，
 下一步看 `diag.dyld` / `diag.mmap` 定位 JITLess 改道本身。
+
+### 架构差异：guest 安装位置决定 JITLess 是否可行
+
+这是 SLtool 与上游最本质的一处分歧，密码修好后会直接撞上：
+
+| 项目 | 上游 LiveContainer | SLtool 现状 |
+|---|---|---|
+| guest 安装根 | App Group 内 `LiveContainer/Applications`（`NSExtensionGuestHooksInit(appURL, …)` 传入） | 宿主私有容器 `NSHomeDirectory()/Documents/Applications`（`SLContainerRuntime.m:704`） |
+| appex 对该目录权限 | 读写（同 App Group，`rename` 同文件系统内可完成） | 只有 security-scoped bookmark 的读权限，跨容器 |
+| JITLess `rename` 改道 | 成功 | **跨 Application 容器，`rename` 返回 EXDEV / EACCES** |
+
+`jitless_hook_mmap`（Dyld.m:640-690）绕过沙盒的手段是：
+
+```c
+sprintf(newTmpPath, "%s/Documents/.fd%d.dylib", LP_HOME_PATH, fd);
+rename(filePath, newTmpPath);        // ← 源在宿主私有容器，目标在 appex 容器
+map = __mmap(addr, len, prot, flags, fd, offset);
+rename(newTmpPath, filePath);
+```
+
+`rename(2)` 不跨文件系统；两个 Application 容器之间通常返回 `EXDEV`，
+权限不足时返回 `EACCES`。0.6.169 起 `diag.mmap` 的 bit8-15 / bit16-23
+分别编码 rename / 二次 mmap 的 errno，可直接定性。
+
+若确实返回 EXDEV / EACCES，那么"密码链路修好"仍不足以让 guest 起来，
+必须二选一：
+
+1. **把 guest 迁到 App Group**（对齐上游）：`SLContainerRuntime` 的
+   `applications` 根改为 `group.com.hoko20.SLtool/LiveContainer/Applications`。
+   改动面大（导入、签名、Data 容器、偏好迁移都要跟着走），但这是唯一能让
+   NSExtension + JITLess 真正对齐上游的路径。
+2. **回到无沙盒 XPC 路径**：0.6.159~163 已多次证明 guest 能 `dlopen` 成功，
+   代价是偏离上游原生 NSExtension，且要另解后台终止链。
+
+先拿 0.6.169 的 `diag.mmap` errno 数据，再决定走哪条。
