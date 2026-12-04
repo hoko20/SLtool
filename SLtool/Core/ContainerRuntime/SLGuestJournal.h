@@ -35,6 +35,13 @@ void slGuestJournalResetLoadMode(void);
 /// 标记当前阶段（在 LCBootstrap 里逐段调用）
 void slGuestJournalMarkStage(const char *stage);
 
+/// 给信号处理器设一个兜底落盘路径。
+/// 原生 NSExtension 路径不会调用 slGuestJournalActivate，gJournalFD 始终是 -1，
+/// 于是 slSignalHandler 里所有 write 都被跳过，最后 _exit(70) —— 既没有日志，
+/// 也阻止了 iOS 生成 crash report，表现为「窗口开几秒白屏、分析数据里查无此项」。
+/// 传入宿主 Caches 下的绝对路径（async-signal-safe，只存 C 字符串）。
+void slGuestJournalSetCrashFallbackPath(const char *path);
+
 /// 写一条诊断信息行（前缀 "I "），不覆盖当前 stage、不影响失败判定。
 /// 用于一次性记录 JITLess 相关开关：hookDlopen / 证书密码 / dyld mmap 解析结果。
 void slGuestJournalWriteInfo(const char *text);

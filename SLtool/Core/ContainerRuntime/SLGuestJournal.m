@@ -26,6 +26,18 @@ static const int SLMaxConsecutiveFailures = 4;
 
 static int gJournalFD = -1;
 static char gStage[64] = "init";
+/// 信号处理器兜底路径：journal 没初始化时也把崩溃写下来。
+/// 只用 C 字符串，信号处理器里不碰 ObjC。
+static char gCrashFallbackPath[1024] = {0};
+
+void slGuestJournalSetCrashFallbackPath(const char *path) {
+    if (!path) {
+        gCrashFallbackPath[0] = '\0';
+        return;
+    }
+    strncpy(gCrashFallbackPath, path, sizeof(gCrashFallbackPath) - 1);
+    gCrashFallbackPath[sizeof(gCrashFallbackPath) - 1] = '\0';
+}
 static BOOL gBlocked = NO;
 static NSString *gPrevReport = nil;
 static NSString *gCachesDir = nil;
@@ -84,7 +96,20 @@ static void slSignalHandler(int sig, siginfo_t *info, void *context) {
     n = slAppendStr(line, n, sizeof(line), " stage=");
     n = slAppendStr(line, n, sizeof(line), gStage);
     n = slAppendStr(line, n, sizeof(line), "\n");
-    if (gJournalFD >= 0) write(gJournalFD, line, strlen(line));
+
+    // journal 没初始化时（原生 NSExtension 路径必然如此）开一个兜底 fd，
+    // 否则下面所有 write 都被跳过，_exit(70) 之后既无日志也无 crash report。
+    int fd = gJournalFD;
+    BOOL closeWhenDone = NO;
+    if (fd < 0 && gCrashFallbackPath[0] != '\0') {
+        fd = open(gCrashFallbackPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            closeWhenDone = YES;
+            const char *banner = "=== SLtool guest crash (journal unavailable) ===\n";
+            write(fd, banner, strlen(banner));
+        }
+    }
+    if (fd >= 0) write(fd, line, strlen(line));
 
     // 先抓裸地址（backtrace 本身不 malloc，信号处理器里相对安全）。
     // 逐帧直接 write，不在栈上攒大缓冲 —— 没装 sigaltstack，信号处理器
@@ -97,7 +122,7 @@ static void slSignalHandler(int sig, siginfo_t *info, void *context) {
         size_t m = slAppendStr(f, 0, sizeof(f), "B ");
         m = slAppendHex(f, m, sizeof(f), (unsigned long long)addr);
         slAppendStr(f, m, sizeof(f), "\n");
-        if (gJournalFD >= 0) write(gJournalFD, f, strlen(f));
+        if (fd >= 0) write(fd, f, strlen(f));
     }
 
     // dladdr 在信号处理器里理论上不保证 async-signal-safe，但它是唯一能在
@@ -125,9 +150,10 @@ static void slSignalHandler(int sig, siginfo_t *info, void *context) {
             m = slAppendStr(f, m, sizeof(f), info.dli_sname);
         }
         slAppendStr(f, m, sizeof(f), "\n");
-        if (gJournalFD >= 0) write(gJournalFD, f, strlen(f));
+        if (fd >= 0) write(fd, f, strlen(f));
     }
-    if (gJournalFD >= 0) fsync(gJournalFD);
+    if (fd >= 0) fsync(fd);
+    if (closeWhenDone && fd >= 0) close(fd);
 
     // 直接把进程杀掉，交给下一次启动的宿主去解释；继续跑只会二次崩溃
     _exit(70);

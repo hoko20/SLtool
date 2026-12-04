@@ -925,6 +925,21 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         slClearGuestIntentMarker();
     });
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
+    // 给信号处理器准备兜底落盘路径。
+    // 原生 NSExtension 路径不调用 slGuestJournalActivate，gJournalFD 恒为 -1，
+    // 崩溃时 handler 既写不出日志、_exit(70) 又阻止 iOS 生成 crash report，
+    // 结果就是「开几秒白屏 + 分析数据里查无此项」。写进宿主 Caches，与
+    // sl-multitask-trace.log 同目录，用户导出一份就能定位崩溃帧。
+    {
+        extern void slGuestJournalSetCrashFallbackPath(const char *path);
+        const char *slLcHome = getenv("LC_HOME_PATH");
+        if (!slLcHome) slLcHome = getenv("HOME");
+        if (slLcHome) {
+            char crashPath[1024];
+            snprintf(crashPath, sizeof(crashPath), "%s/Library/Caches/sl-crash.log", slLcHome);
+            slGuestJournalSetCrashFallbackPath(crashPath);
+        }
+    }
     // 诊断：确认 guest 到底进没进 main、main 有没有返回。
     // 只收到 state=1 后进程就中断 → 崩在 main 内部（信号打死，不走返回路径）；
     // 收到 state=3 → main 正常返回，返回码在 bit8-15。
