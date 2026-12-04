@@ -74,33 +74,41 @@ static void SLMultiTaskTrace(NSString *format, ...) {
 /// journal 现在写在 App Group（appex 对宿主容器只有读权限，写不进去），
 /// 宿主从同一处读，用户只导 sl-multitask-trace.log 就能看到 guest 死在哪一步。
 static void SLDumpGuestJournalTail(void) {
-    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *hostBundleID = NSBundle.mainBundle.bundleIdentifier;
+    SLMultiTaskTrace(@"guest-journal| 查找 hostBundleID=%@", hostBundleID ?: @"?");
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSMutableArray<NSString *> *groups = [NSMutableArray arrayWithObject:@"group.com.hoko20.SLtool"];
     if (hostBundleID.length > 0) {
-        NSURL *g = [fm containerURLForSecurityApplicationGroupIdentifier:
-                    [@"group" stringByAppendingPathExtension:hostBundleID]];
-        if (g) [candidates addObject:[g.path stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"]];
+        NSString *derived = [@"group" stringByAppendingPathExtension:hostBundleID];
+        if (![groups containsObject:derived]) [groups addObject:derived];
     }
-    NSURL *g2 = [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.hoko20.SLtool"];
-    if (g2) [candidates addObject:[g2.path stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"]];
+    for (NSString *g in groups) {
+        NSURL *u = [fm containerURLForSecurityApplicationGroupIdentifier:g];
+        if (!u) {
+            SLMultiTaskTrace(@"guest-journal| group %@ 不可访问", g);
+            continue;
+        }
+        NSString *p = [u.path stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"];
+        BOOL exists = [fm fileExistsAtPath:p];
+        SLMultiTaskTrace(@"guest-journal| group %@ 可访问，日志%@", g, exists ? @"存在" : @"不存在");
+        [candidates addObject:p];
+    }
     [candidates addObject:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"]];
 
     NSString *content = nil;
-    NSString *usedPath = nil;
     for (NSString *p in candidates) {
         NSString *c = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-        if (c.length > 0) { content = c; usedPath = p; break; }
+        if (c.length > 0) { content = c; break; }
     }
     if (content.length == 0) {
-        SLMultiTaskTrace(@"guest-journal| (空或不存在，journal 未初始化成功)");
+        SLMultiTaskTrace(@"guest-journal| (所有候选都为空)");
         return;
     }
-    SLMultiTaskTrace(@"guest-journal| 来源=%@", usedPath.lastPathComponent);
     NSArray<NSString *> *lines = [content componentsSeparatedByString:@"\n"];
-    NSInteger start = (NSInteger)lines.count - 14;
-    if (start < 0) start = 0;
-    for (NSInteger i = start; i < (NSInteger)lines.count; i++) {
+    NSInteger startIdx = (NSInteger)lines.count - 14;
+    if (startIdx < 0) startIdx = 0;
+    for (NSInteger i = startIdx; i < (NSInteger)lines.count; i++) {
         if (lines[i].length > 0) SLMultiTaskTrace(@"guest-journal| %@", lines[i]);
     }
 }

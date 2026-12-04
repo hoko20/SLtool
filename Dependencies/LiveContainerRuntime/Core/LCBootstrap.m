@@ -433,17 +433,38 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 往 LC_HOME_PATH 写 open(O_WRONLY|O_CREAT) 会失败（实测 journal 一直为空）。
     // App Group 才是 appex 可写、宿主也能读到同一份的共享区。
     {
+        // 实测 diag.hooks bit33=1 说明 gJournalFD 打开成功，但宿主始终读不到 ——
+        // 说明不是写不进去，而是两边算出的 App Group 目录不同：
+        // appex 的 LCSharedUtils.appGroupID 会从 bundle id 推出带团队后缀的 34 字符名字
+        // （group.com.hoko20.SLtool.PJP25LQZNX），而宿主 bundle id 在部分签名方式下
+        // 不带后缀，算出来是 23 字符的 group.com.hoko20.SLtool。
+        // 这里按固定优先级逐个探测「目录能创建 + 能落盘」，用第一个真的写得进去的，
+        // 宿主侧按同一组候选读取。
+        NSMutableArray<NSString *> *slGroupCandidates = [NSMutableArray array];
+        [slGroupCandidates addObject:@"group.com.hoko20.SLtool"];
+        NSString *slDerivedGroup = LCSharedUtils.appGroupID;
+        if (slDerivedGroup.length > 0 && ![slGroupCandidates containsObject:slDerivedGroup]) {
+            [slGroupCandidates addObject:slDerivedGroup];
+        }
+        const char *slHostHomeC = getenv("LC_HOME_PATH");
+        if (!slHostHomeC || slHostHomeC[0] == '\0') slHostHomeC = getenv("HOME");
+
+        NSFileManager *slFM = NSFileManager.defaultManager;
         NSString *slJournalHome = nil;
-        NSString *slGroup = LCSharedUtils.appGroupID;
-        NSURL *slGroupURL = slGroup.length > 0
-            ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:slGroup]
-            : nil;
-        if (slGroupURL) {
-            slJournalHome = slGroupURL.path;
-        } else {
-            const char *slHostHome = getenv("LC_HOME_PATH");
-            if (!slHostHome || slHostHome[0] == '\0') slHostHome = getenv("HOME");
-            if (slHostHome && slHostHome[0] != '\0') slJournalHome = @(slHostHome);
+        for (NSString *g in slGroupCandidates) {
+            NSURL *u = [slFM containerURLForSecurityApplicationGroupIdentifier:g];
+            if (!u) continue;
+            NSString *caches = [u.path stringByAppendingPathComponent:@"Library/Caches"];
+            [slFM createDirectoryAtPath:caches withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *probe = [caches stringByAppendingPathComponent:@".sl-probe"];
+            if ([[NSData data] writeToFile:probe atomically:YES]) {
+                [slFM removeItemAtPath:probe error:nil];
+                slJournalHome = u.path;
+                break;
+            }
+        }
+        if (slJournalHome.length == 0 && slHostHomeC && slHostHomeC[0] != '\0') {
+            slJournalHome = @(slHostHomeC);
         }
         if (slJournalHome.length > 0) {
             slGuestJournalBegin(slJournalHome);
