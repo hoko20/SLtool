@@ -296,6 +296,17 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
             [lcSharedDefaults synchronize];
         }
     }
+    // 诊断：请求里的密码长度 + 写入后 LCSharedUtils 读到的长度。
+    // 这条路径（LivePlugIn/XPC）没有 guest journal，用 notify state 直接送宿主 trace。
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.pass", &token) == NOTIFY_STATUS_OK) {
+            uint64_t state = (providedPassword.length ? 1ULL << 0 : 0)
+                           | (LCSharedUtils.certificatePassword.length ? 1ULL << 1 : 0);
+            notify_set_state(token, state);
+            notify_post("com.hoko20.sltool.lp.diag.pass");
+        }
+    }
 
     static NSMutableArray<NSURL *> *accessedURLs;
     accessedURLs = [NSMutableArray array];

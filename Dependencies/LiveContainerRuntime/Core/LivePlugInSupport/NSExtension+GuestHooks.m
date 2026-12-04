@@ -62,6 +62,12 @@ NSDictionary* prepareGuestPlugInConfig(NSBundle* guestBundle, NSError** errorOut
             @"appGroupPath": NSUserDefaults.lcAppGroupPath ?: @"",
             @"parentContainerPath": guestExtensionsContainerURL.path,
             @"lcHomePath": @(getenv("LC_HOME_PATH")),
+            // 上游靠 App Group 让 appex 隐式读到 shared defaults 里的证书密码。
+            // SLtool 的 appex 被重签后普遍不带 App Group entitlement，
+            // NSUserDefaults.lcSharedDefaults 读不到密码 → hookDlopen=0 →
+            // JITLess 不安装 → 原生沙盒下裸 dlopen 撞 mmap 拒绝。
+            // 这里把密码随配置显式带过去，LCRunGuestExtension 会写进 guest 侧 defaults。
+            @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
     };
 
     return envelope;
