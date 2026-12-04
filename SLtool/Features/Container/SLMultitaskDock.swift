@@ -47,9 +47,10 @@ final class SLMultitaskDock: ObservableObject {
     /// 这里只是「当前主窗口」的弱引用，不再创建独立窗口。
     private weak var window: UIWindow?
     private var hosting: UIHostingController<AnyView>?
-    private var watchdog: Timer?
-    /// pid 连续判死次数，避免权限弹窗 / 进程组切换瞬态导致 dock 图标被误删
-    private var deadStreak: [String: Int] = [:]
+    // 不做轮询判死：上游 MultitaskDockView 没有 getpgid/kill 轮询，图标生命周期
+    // 完全由 launcher.onTerminated（进程真退出的权威回调）驱动。0.6.156 日志证明
+    // pruneDead 会把活着的进程误判为死（同一秒 appSceneVC running=1，dock 却 streak
+    // 累加到 3 删图标），这是"最小化后图标消失"的直接原因。
 
     /// 点击启动即占位显示。同一个 id 重复调用会被忽略。
     func addPending(id: String, name: String, icon: Data?) {
@@ -57,7 +58,6 @@ final class SLMultitaskDock: ObservableObject {
         apps.append(Entry(id: id, name: name, icon: icon, launcher: nil, pending: true))
         ensureDockView()
         layout()
-        startWatchdog()
     }
 
     /// 启动成功后把占位条目绑定到真实进程。
@@ -90,7 +90,6 @@ final class SLMultitaskDock: ObservableObject {
 
     func remove(id: String) {
         apps.removeAll { $0.id == id }
-        deadStreak[id] = nil
         layout()
     }
 
@@ -198,32 +197,6 @@ final class SLMultitaskDock: ObservableObject {
         hosting.view.superview?.bringSubviewToFront(hosting.view)
     }
 
-    private func startWatchdog() {
-        guard watchdog == nil else { return }
-        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pruneDead() }
-        }
-    }
-
-    private func pruneDead() {
-        // 启动中的占位（launcher == nil / pending）不清理，交给启动链路的回调收尾。
-        // 判据与 AppScene 的 isAppRunning 统一：kill(pid,0) 与 getpgid 都判死才算死，
-        // 任一成功即视为存活。裸 getpgid 在进程组瞬态切换时会误判，叠加连续 3 次（6 秒）
-        // 才移除，双重保险，避免删掉正常运行中的图标。
-        for entry in apps {
-            guard let launcher = entry.launcher, !entry.pending else { continue }
-            let pid = launcher.pid
-            let alive = pid > 0 && (kill(pid, 0) == 0 || getpgid(pid) > 0)
-            if alive {
-                deadStreak[entry.id] = 0
-                continue
-            }
-            let streak = (deadStreak[entry.id] ?? 0) + 1
-            deadStreak[entry.id] = streak
-            slDockTrace("dock pruneDead 判死 id=\(entry.id) pid=\(pid) streak=\(streak)")
-            if streak >= 3 { remove(id: entry.id) }
-        }
-    }
 }
 
 /// 快捷栏本体：收起按钮、全部收起按钮，以及每个运行中窗口的应用图标。
