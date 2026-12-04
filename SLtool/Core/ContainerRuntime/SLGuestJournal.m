@@ -155,7 +155,19 @@ static void slSignalHandler(int sig, siginfo_t *info, void *context) {
     if (fd >= 0) fsync(fd);
     if (closeWhenDone && fd >= 0) close(fd);
 
-    // 直接把进程杀掉，交给下一次启动的宿主去解释；继续跑只会二次崩溃
+    // 恢复默认处理并把信号重新抛给自己。
+    // 上游 LiveContainer 根本没有信号处理器，guest 崩了就是真崩，iOS 照常写
+    // crash report。SLtool 需要 journal 给应用内提示，但原来的 _exit(70) 会把
+    // 进程伪装成正常退出，系统因此不生成 309 报告 —— 崩溃现场反而彻底丢了。
+    // 落盘后 re-raise，日志和 crash report 两者兼得。
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, NULL);
+    raise(sig);
+
+    // 万一重新抛信号没生效（信号被屏蔽等），退回原行为，避免死循环。
     _exit(70);
 }
 
