@@ -57,6 +57,12 @@ Decorated 层：
 `createSceneWithDefinition` 和 `beginExtensionRequest` 是架构拆分导致的，属于预期差异，不是遗漏。
 `hostDidBecomeActive` 是 SLtool 多出的补偿，属于"待对齐项"。
 
+0.6.158 修正：`forceForeground` 里对私有 `FBScene.updateSettingsWithBlock:` 与
+`deactivationReasons` setter 的 `respondsToSelector` 守卫会让调用静默跳过，
+0.8/2/4s 与 1s 强拉全为空转。现在改为上游 `setBackgroundNotificationEnabled:NO`
+同款直写：`scene.updateSettingsWithBlock { foreground=YES; deactivationReasons=0 }`。
+本地完整上游路径：`C:\Users\Administrator\Desktop\全新版本\LiveContainer-main (1)\LiveContainer-main\LiveContainerSwiftUI\MultitaskSupport`。
+
 ## 3. 哪些差异是"补丁"，哪些是"架构差异"
 
 | 差异项 | 类型 | 能否去掉 |
@@ -68,6 +74,7 @@ Decorated 层：
 | 0.8/2/4s 定时强拉 | 补偿补丁 | 真机确认稳定后可去 |
 | dock 连续 3 次判死 | 补偿补丁 | 真机确认稳定后可去 |
 | 初始 deactivationReasons=0 | 根因修复 | 不能，这是本次补的对齐项 |
+| forceForeground 的 respondsToSelector 守卫 | 实现缺陷 | 已删（0.6.158），改为上游同款直接调用 |
 
 ## 4. 判定"可以对标上游删补丁"的检查清单
 

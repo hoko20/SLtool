@@ -115,6 +115,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 @property (nonatomic) NSInteger resizeDebounceToken;
 @property (nonatomic) BOOL cleanupCalled;
 @property (nonatomic) BOOL didSetUpPresenter;
+@property (nonatomic) BOOL forceForegroundTraceLogged;
 @property (nonatomic) NSInteger processLookupAttempts;
 @property (nonatomic, strong, nullable) NSTimer *foregroundGuard;
 - (void)setUpAppPresenter;
@@ -401,21 +402,36 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 
 - (void)forceForeground {
     id scene = self.scene;
+    if (!scene) return;
+
+    // 上游 setBackgroundNotificationEnabled:NO 原样：
+    //   [self.presenter.scene updateSettingsWithBlock:^(settings) {
+    //       settings.foreground = YES;
+    //       settings.deactivationReasons = 0;
+    //   }];
+    // 这里必须用 updateSettingsWithBlock: 把值真正写回 FBScene。之前 SLtool 里
+    // 的 respondsToSelector 守卫会对私有方法 / setter 返回 NO 而静默跳过，
+    // 0.8/2/4s 与 1s 强拉实际上全空转，guest 收到一次 deactivate 就白屏。
     SEL sel = NSSelectorFromString(@"updateSettingsWithBlock:");
-    if (!scene || ![scene respondsToSelector:sel]) return;
-    ((void (*)(id, SEL, id))objc_msgSend)(scene, sel, ^(id settings) {
-        // KVC + 直接 setter 双保险：私有类部分 setter 的 respondsToSelector 会返回 NO，
-        // 只靠 SLSceneSetInteger 会静默跳过，deactivationReasons 清不掉 → guest 收到
-        // 一次 deactivate 就把自己的 window 拆掉，表现就是开几秒后白屏。
-        @try {
-            [settings setValue:@YES forKey:@"foreground"];
-            [settings setValue:@0 forKey:@"deactivationReasons"];
-        } @catch (NSException *exception) {
-            SLSceneTrace(@"forceForeground KVC 失败：%@", exception.reason ?: @"-");
+    Method method = class_getInstanceMethod([scene class], sel);
+    if (!method) {
+        if (!self.forceForegroundTraceLogged) {
+            SLSceneTrace(@"forceForeground 失败：FBScene 没有 updateSettingsWithBlock: pid=%d",
+                         self.pid);
+            self.forceForegroundTraceLogged = YES;
         }
-        SLSceneSetInteger(settings, @"setLevel:", 1);
-        SLSceneSetInteger(settings, @"setDeactivationReasons:", 0);
+        return;
+    }
+
+    ((void (*)(id, SEL, id))objc_msgSend)(scene, sel, ^(SLSLApplicationSceneSettings *settings) {
+        settings.foreground = YES;
+        settings.deactivationReasons = 0;
     });
+
+    if (!self.forceForegroundTraceLogged) {
+        SLSceneTrace(@"forceForeground 已下发 pid=%d sceneID=%@", self.pid, self.sceneID ?: @"-");
+        self.forceForegroundTraceLogged = YES;
+    }
 }
 
 /// 每 1s 把 guest 场景拉回前台。上游只打一次 setBackgroundNotificationEnabled:NO，

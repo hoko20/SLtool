@@ -74,7 +74,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// 上游 setBackgroundNotificationEnabled 的 hosting 路径直接点语法清零，
 /// 必须声明属性才能编译出 setter 调用（SLSceneSetInteger 的 respondsToSelector
 /// 对私有 setter 会返回 NO 而静默跳过，导致 deactivationReasons 清不掉）。
-@property (nonatomic) NSInteger deactivationReasons;
+@property (nonatomic) NSUInteger deactivationReasons;
 @property (nonatomic) NSInteger deviceOrientation;
 @property (nonatomic) NSInteger interfaceOrientation;
 @property (nonatomic) CGRect frame;
