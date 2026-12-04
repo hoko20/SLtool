@@ -202,3 +202,58 @@ libxpc 找不到符号就执行 `brk 1`。
 这不是新增运行时逻辑，只是补上上游已有的构建设置。宿主场景层此前所有补偿到此都不再是
 白屏的解释项——guest 根本没活到场景创建。之前 `sl-guest.log` 末尾的 `G 1` 属于
 另一条启动路径（XPC/PKHost 回退成功后的后台事件），不能用来否定这个入口级崩溃。
+
+## 9. 0.6.164 日志实证：入口已通，卡点后移到 JITLess mmap 改道
+
+0.6.164 的 `sl-multitask-trace.log`（17:30:42 / 17:31:00 两次）行为与之前所有版本不同：
+
+| 时间 | NSExtension | 后续 |
+|---|---|---|
+| 17:30:42.87 | 第一次成功 `pid=815` | 0.22s 后 guest `dlopen` 被沙盒拒绝 |
+| 17:31:00 | 第一次成功 `pid=816` | 同样失败 |
+
+```
+NSExtension 请求取消：dlopen(.../Documents/Apps/app.lynkai.geocamera/GeoCamera.app/GeoCamera, 0x0109):
+  (file system sandbox blocked mmap() of '.../GeoCamera')
+```
+
+符号修复生效后 appex 不再在 `_xpc_objc_uimain` 处 `brk 1`，NSExtension 原生路径第一次就成功。
+但原生路径下 appex 带沙盒，guest 装在宿主私有容器 `Documents/Apps/`，`dlopen` 的
+`PROT_EXEC mmap` 被拒。此前 0.6.159~163 都是 NSExtension 失败两次后回退 PKHost+XPC
+（传 `sandbox:nil`），所以从没触发这个限制，表现是"几秒后白屏"；现在变成"**直接**空白"。
+
+上游靠 JITLess 的 `jitless_hook_mmap`（`Dyld.m:624-639`）绕过：把 guest 二进制临时
+rename 到 appex 沙盒内的 `$LP_HOME_PATH/Documents/.fdN.dylib` 再映射，映射完改回原名。
+
+### 与上游的实打实差异（已删）
+
+SLtool 的 `jitless_hook_dlopen` 比上游多一段自创提前返回：
+
+```objc
+if (!sl_orig_dyld_mmap) {
+    NSLog(@"[DyldLVBypass] 找不到 dyld 的 mmap（特征扫描失败），本次不做 JITLess 映射改道");
+    return orig_dlopen(path, mode);   // 跳过整个 rename 改道
+}
+```
+
+上游没有这段。iOS 26.5.2 上特征扫描一旦失手，这段代码就直接放弃改道，
+`dlopen` 撞上沙盒——正是 17:30 两次的报错。
+
+### 修复（0.6.165）
+
+- `Dyld.m`：删除上述自创提前返回。忽略 CRLF 后与上游逐行 diff，只剩 include 路径、
+  变量名（`sl_orig_dyld_mmap` vs 上游 `orig_dyld_mmap`）和本次新增的诊断埋点。
+- 新增 `slGuestJournalWriteInfo(const char *)`：写 `I ` 前缀行，**不覆盖** `gStage`、
+  不参与失败判定（ Begin 只解析 `S ` / `X ` / `E ` / `G `）。
+- 两处埋点，一次测试即可定性：
+  - `I jitless-flags hookDlopen=… certPassword=… sideStore=… sharedBundle=… liveProcess=…`
+  - `I jitless-hook dlopen path=… mmap=… hooked=…`
+
+### 测试后如何判读 `sl-guest.log`
+
+| 现象 | 结论 |
+|---|---|
+| `certPassword=0` | appex 侧读不到证书密码 → `hookDlopen` 必然 0，根因在配置传递 |
+| `hookDlopen=0` | JITLess 未启用，退回裸 `dlopen` 撞沙盒 |
+| `hookDlopen=1` 且 `mmap=0x0` | dyld mmap 特征扫描失败，需修 `dyld_bypass_validation.m` 特征码 |
+| `hookDlopen=1` 且 `mmap=0x…` 仍失败 | 改道本体问题，看 rename / exception handler 是否生效 |
