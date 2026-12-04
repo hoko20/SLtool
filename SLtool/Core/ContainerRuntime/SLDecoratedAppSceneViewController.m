@@ -6,30 +6,6 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-/// 写入与 SLAppSceneViewController 相同的 trace 文件，记录窗口按钮操作，
-/// 消除白屏时刻的日志盲区（此前 minimize/maximize/close 全都不打日志）。
-static void SLSemanticTrace(NSString *format, ...) {
-    va_list args;
-    va_start(args, format);
-    NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    if (body.length == 0) return;
-    NSLog(@"[SLtool][window] %@", body);
-    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-multitask-trace.log"];
-    NSString *line = [NSString stringWithFormat:@"%.2f %@", [[NSDate date] timeIntervalSince1970], body];
-    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    NSMutableString *out = [NSMutableString string];
-    if (existing.length > 0) {
-        NSArray<NSString *> *lines = [existing componentsSeparatedByString:@"\n"];
-        NSUInteger start = lines.count > 140 ? lines.count - 140 : 0;
-        for (NSUInteger i = start; i < lines.count; i++) {
-            if (lines[i].length > 0) [out appendFormat:@"%@\n", lines[i]];
-        }
-    }
-    [out appendFormat:@"%@\n", line];
-    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-}
-
 @interface SLDecoratedAppSceneViewController () <SLAppSceneViewControllerDelegate>
 @property (nonatomic, strong, readwrite) SLAppSceneViewController *appSceneVC;
 @property (nonatomic, copy, nullable) NSString *dataUUID;
@@ -53,7 +29,6 @@ static void SLSemanticTrace(NSString *format, ...) {
 - (void)resizeWindow:(UIPanGestureRecognizer *)sender;
 - (void)resizeByPinch:(UIPinchGestureRecognizer *)sender;
 - (void)applyWindowSize:(CGSize)size;
-- (void)hostDidBecomeActive;
 - (void)updateOriginalFrame;
 @end
 
@@ -196,23 +171,6 @@ static void SLSemanticTrace(NSString *format, ...) {
         initWithTarget:self action:@selector(resizeByPinch:)];
     [nav addGestureRecognizer:pinch];
 
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(hostDidBecomeActive)
-                                               name:UIApplicationDidBecomeActiveNotification
-                                             object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(hostDidBecomeActive)
-                                               name:UIApplicationWillEnterForegroundNotification
-                                             object:nil];
-    __weak typeof(self) weakSelf = self;
-    for (NSNumber *delay in @[@0.8, @2.0, @4.0]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [weakSelf.appSceneVC forceForeground];
-        });
-    }
-
     // 上游 163-171：addChild 后再 insert，并加 leading/trailing 约束。
     [self addChildViewController:self.appSceneVC];
     [self.view insertSubview:self.appSceneVC.view atIndex:0];
@@ -301,7 +259,6 @@ static void SLSemanticTrace(NSString *format, ...) {
 }
 
 - (void)slAppSceneVCAppDidExit:(SLAppSceneViewController *)vc {
-    SLSemanticTrace(@"slAppSceneVCAppDidExit 回调 pid=%d didExit=%d", self.pid, self.didExit);
     if (self.didExit) return;
     self.didExit = YES;
 
@@ -324,16 +281,15 @@ static void SLSemanticTrace(NSString *format, ...) {
 #pragma mark - 窗口操作（逐行对照上游 Decorated 242-324 / 461-590）
 
 - (void)closeWindow {
-    SLSemanticTrace(@"closeWindow 点击 pid=%d running=%d", self.pid, [self.appSceneVC isAppRunning]);
     if ([self.appSceneVC isAppRunning]) {
         [self.appSceneVC terminate];
     } else {
-        [self.appSceneVC appTerminationCleanUpReason:@"closeWindow"];
+        // 上游 242-248：进程已退出时直接做本地窗口移除。
+        [self appSceneVCAppDidExit:self.appSceneVC];
     }
 }
 
 - (void)minimizeWindow {
-    SLSemanticTrace(@"minimizeWindow 点击 pid=%d hidden=%d", self.pid, self.view.hidden);
     if (self.view.hidden) return;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut
                      animations:^{
@@ -344,14 +300,11 @@ static void SLSemanticTrace(NSString *format, ...) {
         self.view.alpha = 0;
         self.view.transform = CGAffineTransformIdentity;
         [self.view.superview sendSubviewToBack:self.view];
-        SLSemanticTrace(@"minimizeWindow 完成 hidden=YES pid=%d running=%d",
-                        self.pid, [self.appSceneVC isAppRunning]);
         if (self.onMinimized) self.onMinimized(YES);
     }];
 }
 
 - (void)maximizeWindow {
-    SLSemanticTrace(@"maximizeWindow 点击 pid=%d isMaximized=%d", self.pid, self.isMaximized);
     [self.view layoutIfNeeded];
     if (self.isMaximized) {
         CGRect maxFrame = [self usableMaxFrame];
@@ -388,7 +341,6 @@ static void SLSemanticTrace(NSString *format, ...) {
 }
 
 - (void)bringToFront {
-    SLSemanticTrace(@"bringToFront pid=%d hidden=%d", self.pid, self.view.hidden);
     self.view.hidden = NO;
     self.view.alpha = 1;
     self.view.transform = CGAffineTransformIdentity;
@@ -397,7 +349,6 @@ static void SLSemanticTrace(NSString *format, ...) {
 }
 
 - (void)setMinimized:(BOOL)minimized {
-    SLSemanticTrace(@"setMinimized=%d pid=%d", minimized, self.pid);
     if (minimized) {
         self.view.hidden = YES;
         self.view.alpha = 0;
@@ -457,19 +408,6 @@ static void SLSemanticTrace(NSString *format, ...) {
     self.view.frame = frame;
     [self updateOriginalFrame];
     [self.appSceneVC updateFrameWithSettingsBlock:nil];
-}
-
-- (void)hostDidBecomeActive {
-    [self.appSceneVC forceForeground];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [weakSelf.appSceneVC forceForeground];
-    });
-}
-
-- (void)dealloc {
-    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {

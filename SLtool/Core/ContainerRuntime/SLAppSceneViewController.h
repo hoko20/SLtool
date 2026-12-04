@@ -50,21 +50,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL shouldSkipDebounceOnce;
 
 /// 场景真正建好（contentView 已拿到、settings 已 configure）或失败时回调。
-/// 上层必须用这个回调判断「窗口可用」，不能只看 PID —— PID 有了也可能白屏。
+/// 上层必须用这个回调判断「窗口可用」，不能只看 PID。
 @property (nonatomic, copy, nullable) void (^onSceneSetUp)(NSError * _Nullable error);
 
 - (BOOL)isAppRunning;
 - (void)terminate;
 
-/// 强制把 guest scene 拉回前台。宿主从后台回来/窗口重新前置时调用，
-/// 避免 guest 收到一次 resignActive 后自己把 window 拆掉变白。
-- (void)forceForeground;
-
 /// 上游 appTerminationCleanUp：销毁场景、invalidate hosting、通知 delegate。
 /// 只应由「进程真的退出」或「用户点关闭」触发。
 - (void)appTerminationCleanUp;
-/// 带原因的清理入口，reason 写入 trace 便于定位白屏来源。
-- (void)appTerminationCleanUpReason:(NSString *)reason;
 
 @end
 
