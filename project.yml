@@ -138,6 +138,14 @@ targets:
         EXECUTABLE_EXTENSION: ""
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
+        # 对齐上游 LiveContainer：LiveProcess target 的 Debug/Release 都显式设
+        # DEAD_CODE_STRIPPING = NO（LiveContainer.xcodeproj E1292AF5/E1292AF6）。
+        # main.m 里的假 UIApplicationMain 没有任何静态引用，只有 libxpc 在运行时
+        # dlsym；默认 YES 会在 Release 链接时把它剥掉，XPCService 又以
+        # ServiceType=Application 要求 UIApplicationMain run loop，于是
+        # _xpc_objc_uimain 直接 brk 1（EXC_BREAKPOINT / SIGTRAP），appex 在入口
+        # 之前就退出，窗口只剩白屏。
+        DEAD_CODE_STRIPPING: NO
         # ExtensionFoundation 必须链接：NSExtensionMain 的原实现就在里面。
         # 之前 appex 二进制里 grep 不到 ExtensionFoundation，NSExtensionMain
         # 的 dlsym(RTLD_NEXT) 拿到 NULL，扩展进程一启动就死。

@@ -131,6 +131,21 @@ jobs:
           ls -1 build/Build/Products/Release-iphoneos/ 2>/dev/null | grep -vE '\.(o|a|dylib|swiftmodule|h|modulemap)$' | head -20 || true
           echo "=== 可执行文件 ==="
           find build/Build/Products/Release-iphoneos -maxdepth 1 -type f -perm +111 -print 2>/dev/null | head -10 || true
+          # 回归护栏：上游 DEAD_CODE_STRIPPING=NO 的意义就是保住这个只被
+          # libxpc 运行时 dlsym 的符号。缺了它 appex 会在 _xpc_objc_uimain 处
+          # EXC_BREAKPOINT，宿主窗口只剩白屏，而编译本身不会报任何错。
+          echo "=== UIApplicationMain 导出符号（对齐上游 DEAD_CODE_STRIPPING=NO）==="
+          LP_BIN="build/Build/Products/Release-iphoneos/LiveProcess.appex/LiveProcess"
+          if [ -f "$LP_BIN" ]; then
+            if nm -gU "$LP_BIN" 2>/dev/null | grep -q UIApplicationMain || strings "$LP_BIN" | grep -q UIApplicationMain; then
+              echo "OK: UIApplicationMain 已导出"
+            else
+              echo "::error::UIApplicationMain 被剥离，appex 启动即 EXC_BREAKPOINT"
+              exit 1
+            fi
+          else
+            echo "WARN: 未找到 $LP_BIN，跳过符号检查"
+          fi
 
       - name: Package unsigned IPA
         run: |
