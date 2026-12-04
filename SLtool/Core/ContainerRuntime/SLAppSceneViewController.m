@@ -300,6 +300,11 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
             id display = SLSceneObject(UIScreen.mainScreen, @"displayConfiguration");
             if (display) settings.displayConfiguration = display;
             settings.foreground = YES;
+            // 场景创建时就清零 deactivationReasons：上游 setBackgroundNotificationEnabled
+            // 的 hosting 路径会在事后把 foreground=YES 与 deactivationReasons=0 一起写入，
+            // 这里提前到初始 parameters，避免系统拿默认的非激活原因把场景判为非前台。
+            // SLSLApplicationSceneSettings 未声明该属性，走私有 setter。
+            SLSceneSetInteger(settings, @"setDeactivationReasons:", 0);
             settings.level = 1;
             settings.persistenceIdentifier = self.dataUUID;
             settings.statusBarDisabled = YES;
