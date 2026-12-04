@@ -71,10 +71,21 @@ int LiveProcessMain(int argc, char *argv[]) {
     [lcUserDefaults setObject:appInfo[@"selectedContainer"] forKey:@"selectedContainer"];
     // appex 可能没有宿主 App Group entitlement，读不到 shared defaults；
     // 宿主把证书密码放在 userInfo 里直接带进来。
-    if ([appInfo[@"certificatePassword"] isKindOfClass:NSString.class]
-        && [appInfo[@"certificatePassword"] length] > 0) {
-        [lcUserDefaults setObject:appInfo[@"certificatePassword"] forKey:@"LCCertificatePassword"];
+    NSString *incomingPassword = appInfo[@"certificatePassword"];
+    if ([incomingPassword isKindOfClass:NSString.class] && incomingPassword.length > 0) {
+        [lcUserDefaults setObject:incomingPassword forKey:@"LCCertificatePassword"];
         [lcUserDefaults synchronize];
+    }
+    // 诊断：appex 侧密码链路一次定性。bit0=收到密码 bit1=LCSharedUtils 读到密码
+    // 不依赖 App Group / 文件权限，宿主 trace 直接可读。
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.pass", &token) == NOTIFY_STATUS_OK) {
+            uint64_t state = ([incomingPassword isKindOfClass:NSString.class] && incomingPassword.length ? 1ULL : 0)
+                           | ([LCSharedUtils certificatePassword].length ? 1ULL << 1 : 0);
+            notify_set_state(token, state);
+            notify_post("com.hoko20.sltool.lp.diag.pass");
+        }
     }
     
     bool access = false;

@@ -84,6 +84,7 @@ static void SLInstallLiveProcessNotifyObservers(void) {
             @"com.hoko20.sltool.lp.diag.hooks",
             @"com.hoko20.sltool.lp.diag.dyld",
             @"com.hoko20.sltool.lp.diag.mmap",
+            @"com.hoko20.sltool.lp.diag.pass",
         ];
         for (NSString *name in names) {
             int token = 0;
@@ -114,6 +115,25 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 }
 
 @synthesize pid = _pid;
+
+/// 多任务启动的 guest 密码来源。普通启动路径（launchGuestAtPath）会强制要求
+/// 「已导入证书密码」，但多任务入口绕过了那道检查：一旦宿主没有密码，
+/// 传给 appex 的就是空串，guest 侧 hookDlopen 变 0，JITLess 不安装，
+/// 原生 NSExtension 沙盒下裸 dlopen 必然撞 file system sandbox blocked mmap。
+/// 这里把宿主的三个来源都读一遍（含文件兜底），并把长度写进 trace 便于定性。
+- (NSString *)sl_guestCertificatePassword {
+    NSString *pwd = [LCSharedUtils certificatePassword];
+    SLMultiTaskTrace(@"证书密码读取：LCSharedUtils=%lu",
+                     (unsigned long)(pwd.length));
+    if (pwd.length == 0) {
+        NSString *file = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/LCCertificatePassword"];
+        NSString *fallback = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+        SLMultiTaskTrace(@"证书密码读取：文件兜底=%lu",
+                         (unsigned long)(fallback.length));
+        if (fallback.length) pwd = fallback;
+    }
+    return pwd.length ? pwd : @"";
+}
 
 + (BOOL)isAvailable {
     BOOL hasAppex = [self appexBundle] != nil;
@@ -172,7 +192,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"hostUrlScheme": @"",
         // 证书密码必须随配置送进 guest：appex 没有宿主 App Group entitlement 时
         // 读不到 shared defaults；LiveProcess 在换 HOME 之前读密码，文件兜底也找不到。
-        @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
+        @"certificatePassword": [self sl_guestCertificatePassword],
     };
 }
 
@@ -299,7 +319,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"parentContainerPath": NSHomeDirectory(),
         @"hostUrlScheme": hostScheme ?: @"",
         @"bookmarks": bookmarks,
-        @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
+        @"certificatePassword": [self sl_guestCertificatePassword],
     };
     ((void (*)(id, SEL, id))objc_msgSend)(item, NSSelectorFromString(@"setUserInfo:"), userInfo);
 
@@ -595,7 +615,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         @"selected": selectedKey ?: @"",
         @"selectedContainer": dataUUID ?: @"",
         @"hostUrlScheme": @"",
-        @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
+        @"certificatePassword": [self sl_guestCertificatePassword],
     };
     LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:[NSUUID UUID]
                                                  configuration:configuration];
