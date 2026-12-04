@@ -285,7 +285,7 @@
         [self.appSceneVC terminate];
     } else {
         // 上游 242-248：进程已退出时直接做本地窗口移除。
-        [self appSceneVCAppDidExit:self.appSceneVC];
+        [self slAppSceneVCAppDidExit:self.appSceneVC];
     }
 }
 
