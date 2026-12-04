@@ -1,14 +1,67 @@
 # SLtool 自签 / 续签：App ID、App Group 与宿主—容器关系
 
-> 本文基于 `nab138/iloader` 及其签名库 `nab138/isideload` 的实际源码逐行核对，
-> 说明 SLtool 经 iloader 签名（首次安装与续签）后，宿主 App 与
-> `LiveProcess.appex` 各自拿到的 App ID、共享的 App Group，以及两者之间的通信链路。
+> 本文覆盖两条签名路径：
+> 1. **用户实际使用的路径：SLtool 自身「自签 / 续签」**（设置 → 容器签名证书 → 重签并重装自身）；
+> 2. 外部 iloader / isideload 路径（下文历史分析）。
+>
+> 两者都保证宿主 App 与 `LiveProcess.appex` 共享同一个 App Group，但 group 命名规则不同。
 >
 > 结论先行：**签名流程本身与代码逻辑改动无关**；宿主与容器共享同一个 App Group，
 > 这是宿主与容器能够通信的前提。
 >
 > 注意：App Group 对齐只解决**权限层**问题，不能推出"运行时 scene 状态稳定"。
 > 真机验证表明前台保活 / 判活重试仍然必需，不能仅凭权限对齐就移除。
+
+---
+
+## 0. 实际链路：SLtool 自身自签 / 续签
+
+用户确认本机不使用 iloader，而是用 **SLtool 软件自身的自签 / 续签**。对应代码：
+
+- 入口：`CertificateView.swift` → `resignSelf()` → `AppModel` → `InstallPipeline.installSelf(...)`
+- `installSelf` 若配置了「自身更新地址」会下载最新 IPA；否则打包当前 `Bundle.main.bundleURL`
+- 统一进入 `perform(..., isSelfSign: true)`，`ProvisioningService.ensureAppGroup(...)` 在申请 profile 前关联 App Group
+
+### 0.1 签名后的 App ID
+
+| 组件 | 实际 App ID | 来源 |
+|---|---|---|
+| 宿主 SLtool.app | `com.hoko20.SLtool.<TEAMID>` | `selfTargetBundleID`，`selfSignUsesTeamID` 默认开启；`selfBundleIDTeam` 可覆盖 team 段 |
+| LiveProcess.appex | `com.hoko20.SLtool.<TEAMID>.LiveProcess` | `alignEmbeddedExtensionIdentifiers` 改写为 `<宿主ID>.<扩展目录名>` |
+
+若关闭 `selfSignUsesTeamID`，宿主为 `com.hoko20.SLtool`，appex 为 `com.hoko20.SLtool.LiveProcess`。
+
+### 0.2 App Group
+
+`ProvisioningService.swift:40`：
+
+```swift
+let groupID = "group.\(team.identifier).com.hoko20.SLtool"
+```
+
+即 `group.<TEAMID>.com.hoko20.SLtool`。这与 iloader 的 `group.com.hoko20.SLtool.<TEAMID>` **顺序不同**，但同样满足免费账号 group 必须以 `group.<TeamID>.` 开头的要求。
+
+分配与继承：
+
+- `ensureAppGroup` 创建/复用该 group 并 `assignAppGroups` 给宿主 App ID
+- 自签时只给宿主申请一份 profile（`for target in [bundle]`）
+- `AppBundleSigner.profile(for:)` 对 appex 找不到独立 profile 时回退到 `profiles.first`，即宿主 profile
+- SideSign `CodeSignerAPI.prepare` 以 profile entitlements 为准生成签名 XML；appex 复用宿主 profile，因此 host 与 appex 的 `com.apple.security.application-groups` 完全一致
+
+### 0.3 运行时识别
+
+`LCSharedUtils.appGroupID` 的 `possibleAppGroups` 没有硬编码 `group.<TEAMID>.com.hoko20.SLtool`，但后续 `SecTaskCopyValueForEntitlement` 会直接从自身签名读取 `com.apple.security.application-groups` 的第一个值，因此自签链路可以正确识别。
+
+当前多任务已能启动且日志出现 `configok`，证明 App Group 在运行链路中是通的。
+
+### 0.4 测试 0.6.158 的正确操作
+
+直接使用 SLtool 自身的「重签并重装自身 / 自身续签」即可：
+
+- 配了「自身更新地址」：会自动下载 `latest` 的 0.6.158 并用当前账号证书重签安装
+- 没配更新地址：先安装 0.6.158 IPA，再用「重签并重装自身」打包当前 bundle 重签
+
+不需要也不应该切换到 iloader；切换签名工具只会把 App Group 命名改成另一套，增加无关变量。
 
 ---
 
