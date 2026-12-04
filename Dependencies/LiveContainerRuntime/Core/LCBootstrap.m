@@ -425,6 +425,19 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
 
 static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     NSString *appError = nil;
+    // 原生 NSExtension 路径此前从不初始化 journal：gJournalFD 恒为 -1，
+    // slGuestJournalMarkStage 全部空操作，信号处理器也写不出去，
+    // 于是「开 2 秒白屏」既没有阶段日志、也没有崩溃栈、还没有 crash report。
+    // XPC 路径（LCRunGuestExtension:355）和经典启动都已初始化，这里补上同一份。
+    {
+        const char *slHostHome = getenv("LC_HOME_PATH");
+        if (!slHostHome || slHostHome[0] == '\0') slHostHome = getenv("HOME");
+        if (slHostHome && slHostHome[0] != '\0') {
+            NSString *slJournalHome = @(slHostHome);
+            slGuestJournalBegin(slJournalHome);
+            slGuestJournalActivate(slJournalHome);
+        }
+    }
     slGuestJournalMarkStage("invoke");
 
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
