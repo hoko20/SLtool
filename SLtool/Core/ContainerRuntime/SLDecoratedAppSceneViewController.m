@@ -180,9 +180,14 @@
                                            selector:@selector(hostDidBecomeActive)
                                                name:UIApplicationWillEnterForegroundNotification
                                              object:nil];
-    // 对齐上游：foreground 由 AppScene 建立时设一次 + scene 事件即时拉回，
-    // 不再用 0.8/2/4s 定时强拉。iloader/isideload 注入的 App Group 让 scene
-    // 状态稳定，多余定时只会重复写 settings。
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber *delay in @[@0.8, @2.0, @4.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf.appSceneVC forceForeground];
+        });
+    }
 
     // 上游 163-171：addChild 后再 insert，并加 leading/trailing 约束。
     [self addChildViewController:self.appSceneVC];

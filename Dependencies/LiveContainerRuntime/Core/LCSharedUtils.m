@@ -60,18 +60,11 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     // 免费账号描述文件不含 App Group，返回字面量 "Unknown" 会拿到一个不共享的 suite。
     static NSString *appGroupID = nil;
     dispatch_once(&once, ^{
-        NSString *team = [self teamIdentifier] ?: @"";
-        // iloader/isideload 会把主 bundle id 改成 com.hoko20.SLtool.<TEAMID>，
-        // 再据此注册 group.<主bundle id>（见 isideload sideloader.rs:136-148），
-        // 也就是 group.com.hoko20.SLtool.<TEAMID>；ext 复用主 profile 后拿到的
-        // 是同一个 group。下面几种格式都列出来，按实际签名结果命中即可。
-        NSMutableArray *possibleAppGroups = [NSMutableArray array];
-        if (team.length > 0) {
-            [possibleAppGroups addObject:[@"group.com.hoko20.SLtool" stringByAppendingPathExtension:team]];
-        }
-        [possibleAppGroups addObject:@"group.com.hoko20.SLtool"];
-        [possibleAppGroups addObject:[@"group.com.SideStore.SideStore" stringByAppendingPathExtension:team]];
-        [possibleAppGroups addObject:[@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:team]];
+        NSArray* possibleAppGroups = @[
+            @"group.com.hoko20.SLtool",
+            [@"group.com.SideStore.SideStore" stringByAppendingPathExtension:[self teamIdentifier]],
+            [@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:[self teamIdentifier]]
+        ];
         
         // we prefer app groups with "Apps" in it, which indicate this app group is actually used by the store.
         for (NSString *group in possibleAppGroups) {

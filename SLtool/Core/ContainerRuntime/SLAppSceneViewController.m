@@ -116,7 +116,9 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 @property (nonatomic) BOOL cleanupCalled;
 @property (nonatomic) BOOL didSetUpPresenter;
 @property (nonatomic) NSInteger processLookupAttempts;
+@property (nonatomic, strong, nullable) NSTimer *foregroundGuard;
 - (void)setUpAppPresenter;
+- (void)startForegroundGuard;
 @end
 
 @implementation SLAppSceneViewController
@@ -344,11 +346,13 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         }
 
         // 对齐上游 setBackgroundNotificationEnabled：hosting 路径下 FBSSceneObserver
-        // 优先于 UIApplication 生命周期通知，显式把 guest 拉回 foreground 一次即可。
-        // iloader/isideload 给 appex 注入了与宿主一致的 App Group，scene 状态稳定，
-        // 不再需要 1s watchdog 定时强拉；后续若有系统 deactivation 事件，
-        // _performActionsForUIScene: 会即时拉回（见下方 scene 事件处理）。
+        // 优先于 UIApplication 生命周期通知，必须显式把 guest 拉回 foreground。
         [self forceForeground];
+        [self startForegroundGuard];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!self.cleanupCalled) [self forceForeground];
+        });
 
         SLSceneTrace(@"场景已建立 pid=%d sceneID=%@ contentView=%@ self=%@ hostScene=%@",
                      self.pid, self.sceneID,
@@ -397,6 +401,27 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         SLSceneSetInteger(settings, @"setLevel:", 1);
         SLSceneSetInteger(settings, @"setDeactivationReasons:", 0);
     });
+}
+
+/// 每 1s 把 guest 场景拉回前台。上游只打一次 setBackgroundNotificationEnabled:NO，
+/// 但 SLtool 走手工组装的 NSExtension，定位权限弹窗 / 系统 alert 仍可能推一次
+/// deactivation；这里做持续兜底，宿主退后台时自动跳过，不影响正常生命周期。
+- (void)startForegroundGuard {
+    if (self.foregroundGuard) return;
+    __weak typeof(self) weakSelf = self;
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                     repeats:YES
+                                                       block:^(NSTimer * _Nonnull t) {
+        SLAppSceneViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.cleanupCalled) {
+            [t invalidate];
+            return;
+        }
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        [strongSelf forceForeground];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    self.foregroundGuard = timer;
 }
 
 #pragma mark - settings / frame（逐行对照上游 AppSceneViewController 268-335）
@@ -537,6 +562,8 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 - (void)appTerminationCleanUp {
     if (self.cleanupCalled) return;
     self.cleanupCalled = YES;
+    [self.foregroundGuard invalidate];
+    self.foregroundGuard = nil;
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.sceneID.length > 0) {
