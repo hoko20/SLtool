@@ -6,6 +6,7 @@
 //
 #include <dlfcn.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <sys/mman.h>
 #include <notify.h>
 #import "litehook.h"
@@ -651,16 +652,24 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     char filePath[PATH_MAX];
     if (fcntl(fd, F_GETPATH, filePath) != 0) return map;
     char newTmpPath[PATH_MAX];
-    sprintf(newTmpPath, "%s/Documents/.fd%d.dylib", getenv("LP_HOME_PATH"), fd);
+    const char *lpHolder = getenv("LP_HOME_PATH");
+    if (!lpHolder) lpHolder = getenv("HOME");
+    if (!lpHolder) return map;
+    snprintf(newTmpPath, sizeof(newTmpPath), "%s/Documents/.fd%d.dylib", lpHolder, fd);
     int renamed = rename(filePath, newTmpPath);
+    int renameErrno = (renamed != 0) ? errno : 0;
     map = __mmap(addr, len, prot, flags, fd, offset);
+    int mmapErrno = (map == MAP_FAILED) ? errno : 0;
     rename(newTmpPath, filePath);
 
     // bit2=F_GETPATH 成功 bit3=rename 成功 bit4=二次 mmap 成功
+    // bit8-15=rename errno bit16-23=二次 mmap errno（区分 EACCES/EXDEV/EPERM）
     if (token) {
         uint64_t state = 3ULL | (1ULL << 2)
                        | (renamed == 0 ? 1ULL << 3 : 0)
-                       | (map != MAP_FAILED ? 1ULL << 4 : 0);
+                       | (map != MAP_FAILED ? 1ULL << 4 : 0)
+                       | ((uint64_t)(renameErrno & 0xFF) << 8)
+                       | ((uint64_t)(mmapErrno & 0xFF) << 16);
         notify_set_state(token, state);
         notify_post("com.hoko20.sltool.lp.diag.mmap");
     }
