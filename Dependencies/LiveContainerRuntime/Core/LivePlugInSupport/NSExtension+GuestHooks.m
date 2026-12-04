@@ -69,6 +69,28 @@ NSDictionary* prepareGuestPlugInConfig(NSBundle* guestBundle, NSError** errorOut
             // 这里把密码随配置显式带过去，LCRunGuestExtension 会写进 guest 侧 defaults。
             @"certificatePassword": [LCSharedUtils certificatePassword] ?: @"",
     };
+    // 宿主侧确认这份配置到底带出去多长的密码（与 LiveProcessLauncher 的 trace 同文件）。
+    {
+        NSString *pwd = envelope[@"certificatePassword"];
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-multitask-trace.log"];
+        NSString *line = [NSString stringWithFormat:@"%.2f prepareGuestPlugInConfig certPassword=%lu bundle=%@\n",
+                          [[NSDate date] timeIntervalSince1970],
+                          (unsigned long)pwd.length,
+                          guestBundle.bundleIdentifier ?: @"?"];
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!handle) {
+            [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];
+            handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        }
+        if (handle) {
+            @try {
+                [handle seekToEndOfFile];
+                [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+                [handle closeFile];
+            } @catch (__unused NSException *exception) {
+            }
+        }
+    }
 
     return envelope;
 }
