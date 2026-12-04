@@ -32,8 +32,6 @@ final class SLMultitaskDock: ObservableObject {
     private weak var window: UIWindow?
     private var hosting: UIHostingController<AnyView>?
     private var watchdog: Timer?
-    /// pid 连续判死次数，避免权限弹窗 / 进程组切换瞬态导致 dock 图标被误删
-    private var deadStreak: [String: Int] = [:]
 
     /// 点击启动即占位显示。同一个 id 重复调用会被忽略。
     func addPending(id: String, name: String, icon: Data?) {
@@ -73,7 +71,6 @@ final class SLMultitaskDock: ObservableObject {
 
     func remove(id: String) {
         apps.removeAll { $0.id == id }
-        deadStreak[id] = nil
         layout()
     }
 
@@ -190,18 +187,13 @@ final class SLMultitaskDock: ObservableObject {
 
     private func pruneDead() {
         // 启动中的占位（launcher == nil / pending）不清理，交给启动链路的回调收尾。
-        // 判活用 getpgid（与 AppScene 的 isAppRunning 一致），且连续 3 次（6 秒）都判死
-        // 才移除：单次 kill(pid,0) 在权限弹窗/进程组切换时会误判，直接删掉正常运行中的图标。
+        // 对齐上游 isAppRunning：getpgid 单次判活，死即删。
+        // iloader/isideload 注入的 App Group 让 guest 进程生命周期干净，
+        // 不再需要连续 3 次判死的误判兜底。
         for entry in apps {
             guard let launcher = entry.launcher, !entry.pending else { continue }
             let alive = launcher.pid > 0 && getpgid(launcher.pid) > 0
-            if alive {
-                deadStreak[entry.id] = 0
-                continue
-            }
-            let streak = (deadStreak[entry.id] ?? 0) + 1
-            deadStreak[entry.id] = streak
-            if streak >= 3 { remove(id: entry.id) }
+            if !alive { remove(id: entry.id) }
         }
     }
 }

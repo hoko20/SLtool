@@ -321,8 +321,6 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     NSError *serverError = nil;
 
     __weak typeof(self) weakSelf = self;
-    __block NSInteger attempts = 0;
-    __block void (^beginRequest)(void);
 
     void (^presentAndFinish)(pid_t) = ^(pid_t pid) {
         LiveProcessLauncher *strongSelf = weakSelf;
@@ -356,89 +354,77 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         });
     };
 
-    beginRequest = ^{
-        attempts += 1;
-        SLMultiTaskTrace(@"beginExtensionRequest 第 %ld 次 selected=%@ uuid=%@",
-                         (long)attempts, selectedKey, dataUUID ?: @"-");
-        SLLiveProcessRequestBlock handler = ^(NSUUID *identifier) {
-            if (!identifier) {
-                NSString *reason = requestError.localizedDescription;
-                // 系统刚装上/刚重签完时，第一次请求偶尔会被 PlugInKit 吞掉；
-                // 隔一秒再试一次，很多情况下第二次就能拿到 identifier。
-                if (attempts < 2) {
-                    SLMultiTaskTrace(@"NSExtension 未返回 identifier（%@），1 秒后重试",
-                                     reason ?: @"无错误信息");
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                                   dispatch_get_main_queue(), beginRequest);
-                    return;
-                }
-                // 第二次仍然 nil：改走 PKHost + XPC 配置。只要宿主有 App Group，
-                // LiveProcess 就能通过 XPC 拿到启动参数并自己跑 guest；场景照样
-                // 由 SLMultitaskSceneHost 托管。
-                SLMultiTaskTrace(@"NSExtension 失败，回退 PKHost+XPC：%@", reason ?: @"-");
-                LiveProcessLauncher *strongSelf = weakSelf;
-                if (!strongSelf) return;
-                [strongSelf launchViaXPCWithAppex:appex
-                                            guest:guest
-                                       bundlePath:bundlePath
-                                    containerPath:containerPath
-                                      selectedKey:selectedKey
-                                         dataUUID:dataUUID ?: @""
-                                       completion:^(pid_t pid, NSError *xpcError) {
-                    if (pid > 0) {
-                        presentAndFinish(pid);
-                        return;
-                    }
-                    NSString *nsMsg = reason.length > 0 ? reason : @"未拿到 request identifier";
-                    NSString *xpcMsg = xpcError.localizedDescription ?: @"XPC 拉起失败";
-                    NSString *message = [NSString stringWithFormat:
-                        @"LiveProcess 启动失败。\nNSExtension：%@\nPKHost/XPC：%@\n"
-                        @"如果两条都失败，通常是安装包里的 PlugIns/LiveProcess.appex "
-                        @"被侧载工具裁掉或签名无效。", nsMsg, xpcMsg];
-                    finish(0, SLLiveProcessError(message));
-                }];
-                return;
-            }
+    // 对齐上游 AppSceneViewController：beginExtensionRequest 只调一次。
+    // iloader/isideload 给 appex 注入了与宿主相同的 App Group（见 isideload
+    // sideloader.rs 的 ensure_app_group + assign_app_group 循环），NSExtension
+    // 第一次就能拿到 identifier，不再需要"被吞后重试"的补丁。
+    SLLiveProcessRequestBlock handler = ^(NSUUID *identifier) {
+        if (!identifier) {
+            NSString *reason = requestError.localizedDescription;
+            // identifier 为 nil 直接回退 PKHost + XPC。宿主和 appex 共享
+            // 同一个 App Group，LiveProcess 能通过 XPC 拿到配置自己跑 guest。
+            SLMultiTaskTrace(@"NSExtension 失败，回退 PKHost+XPC：%@", reason ?: @"-");
             LiveProcessLauncher *strongSelf = weakSelf;
             if (!strongSelf) return;
-            strongSelf.requestIdentifier = identifier;
+            [strongSelf launchViaXPCWithAppex:appex
+                                        guest:guest
+                                   bundlePath:bundlePath
+                                containerPath:containerPath
+                                  selectedKey:selectedKey
+                                     dataUUID:dataUUID ?: @""
+                                   completion:^(pid_t pid, NSError *xpcError) {
+                if (pid > 0) {
+                    presentAndFinish(pid);
+                    return;
+                }
+                NSString *nsMsg = reason.length > 0 ? reason : @"未拿到 request identifier";
+                NSString *xpcMsg = xpcError.localizedDescription ?: @"XPC 拉起失败";
+                NSString *message = [NSString stringWithFormat:
+                    @"LiveProcess 启动失败。\nNSExtension：%@\nPKHost/XPC：%@\n"
+                    @"如果两条都失败，通常是安装包里的 PlugIns/LiveProcess.appex "
+                    @"被侧载工具裁掉或签名无效。", nsMsg, xpcMsg];
+                finish(0, SLLiveProcessError(message));
+            }];
+            return;
+        }
+        LiveProcessLauncher *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.requestIdentifier = identifier;
 
-            SEL pidSel = NSSelectorFromString(@"pidForRequestIdentifier:");
-            pid_t pid = 0;
-            if ([strongSelf.extension respondsToSelector:pidSel]) {
-                pid = (pid_t)((int (*)(id, SEL, id))objc_msgSend)(strongSelf.extension, pidSel, identifier);
-            }
-            if (pid <= 0) {
-                finish(0, SLLiveProcessError(@"LiveProcess 进程没有起来（PID 无效）"));
-                return;
-            }
+        SEL pidSel = NSSelectorFromString(@"pidForRequestIdentifier:");
+        pid_t pid = 0;
+        if ([strongSelf.extension respondsToSelector:pidSel]) {
+            pid = (pid_t)((int (*)(id, SEL, id))objc_msgSend)(strongSelf.extension, pidSel, identifier);
+        }
+        if (pid <= 0) {
+            finish(0, SLLiveProcessError(@"LiveProcess 进程没有起来（PID 无效）"));
+            return;
+        }
 
-            // 原生 NSExtension 路径：配置已经通过 NSExtensionItem.userInfo 直接
-            // 交给 LiveProcessHandler，不需要 XPC service，也不能在这里注册
-            // LCLivePlugIn（那会把后续 appex 又拉回 XPC 分支）。
-            SLMultiTaskTrace(@"NSExtension 成功 pid=%d uuid=%@（userInfo 路径）",
-                             pid, identifier);
-            // NSExtensionContext 会把宿主的 UIApplication 生命周期通知转发给
-            // guest。guest 收到一次 WillResignActive/DidEnterBackground 就会
-            // 把自己的 window 拆掉，表现就是窗口开几秒后变白。拿到 identifier
-            // 就立刻移除这四个观察，不等场景回调。
-            id ext = strongSelf.extension;
-            if (ext) {
-                NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-                UIApplication *app = UIApplication.sharedApplication;
-                [center removeObserver:ext name:UIApplicationDidBecomeActiveNotification object:app];
-                [center removeObserver:ext name:UIApplicationWillResignActiveNotification object:app];
-                [center removeObserver:ext name:UIApplicationDidEnterBackgroundNotification object:app];
-                [center removeObserver:ext name:UIApplicationWillEnterForegroundNotification object:app];
-                SLMultiTaskTrace(@"已移除 NSExtension 生命周期通知观察（identifier 阶段）");
-            }
-            presentAndFinish(pid);
-        };
-        ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
-            NSSelectorFromString(@"beginExtensionRequestWithInputItems:completion:"),
-            @[item], handler);
+        // 原生 NSExtension 路径：配置已经通过 NSExtensionItem.userInfo 直接
+        // 交给 LiveProcessHandler，不需要 XPC service，也不能在这里注册
+        // LCLivePlugIn（那会把后续 appex 又拉回 XPC 分支）。
+        SLMultiTaskTrace(@"NSExtension 成功 pid=%d uuid=%@（userInfo 路径）",
+                         pid, identifier);
+        // NSExtensionContext 会把宿主的 UIApplication 生命周期通知转发给
+        // guest。guest 收到一次 WillResignActive/DidEnterBackground 就会
+        // 把自己的 window 拆掉，表现就是窗口开几秒后变白。拿到 identifier
+        // 就立刻移除这四个观察，不等场景回调。
+        id ext = strongSelf.extension;
+        if (ext) {
+            NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+            UIApplication *app = UIApplication.sharedApplication;
+            [center removeObserver:ext name:UIApplicationDidBecomeActiveNotification object:app];
+            [center removeObserver:ext name:UIApplicationWillResignActiveNotification object:app];
+            [center removeObserver:ext name:UIApplicationDidEnterBackgroundNotification object:app];
+            [center removeObserver:ext name:UIApplicationWillEnterForegroundNotification object:app];
+            SLMultiTaskTrace(@"已移除 NSExtension 生命周期通知观察（identifier 阶段）");
+        }
+        presentAndFinish(pid);
     };
-    beginRequest();
+    ((void (*)(id, SEL, id, id))objc_msgSend)(extension,
+        NSSelectorFromString(@"beginExtensionRequestWithInputItems:completion:"),
+        @[item], handler);
 
     // 系统偶尔既不回调完成、也不触发 cancellation；不设上限的话 UI 会一直转。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLMultitaskTimeout * NSEC_PER_SEC)),
