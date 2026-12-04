@@ -257,3 +257,24 @@ if (!sl_orig_dyld_mmap) {
 | `hookDlopen=0` | JITLess 未启用，退回裸 `dlopen` 撞沙盒 |
 | `hookDlopen=1` 且 `mmap=0x0` | dyld mmap 特征扫描失败，需修 `dyld_bypass_validation.m` 特征码 |
 | `hookDlopen=1` 且 `mmap=0x…` 仍失败 | 改道本体问题，看 rename / exception handler 是否生效 |
+
+### 0.6.166 修正：原生路径拿不到 journal，改用 notify state
+
+0.6.165 实测证明 `I ` 埋点写不进 `sl-guest.log`：**原生 NSExtension 路径根本不调用
+`slGuestJournalBegin/Activate`**（只有 XPC 路径 `LCRunGuestExtension` 和宿主自己调用），
+`gJournalFD=-1`，所有 `MarkStage/WriteInfo` 都是空操作。日志里那段完整的
+`S boot … G 1` 是上次 XPC 路径成功运行留下的旧记录（BEGIN 时间戳 15:35:42），不是本次。
+
+0.6.166 改用 Darwin notify 的 **state** 通道：appex 侧 `notify_set_state` + `notify_post`，
+宿主在 `LiveProcessLauncher.m` 已有的 notify 观察者里 `notify_get_state` 读出写进
+`sl-multitask-trace.log`。不依赖 App Group / 文件权限，appex 只要能跑代码就能传值。
+
+三行诊断（trace 里 `appex notify: ... state=N`）：
+
+| 通知名 | state bit 定义 | 判读 |
+|---|---|---|
+| `...diag.hooks` | bit0=hookDlopen bit1=certPassword bit2=sideStore bit3=sharedBundle bit4=liveProcess bit5=jitEnabled | bit0=0 → JITLess 根本没启用，直接裸 dlopen 撞沙盒；bit1=0 → appex 读不到证书密码是根因 |
+| `...diag.dyld` | bit0=到达jitless_hook_dlopen bit1=sl_orig_dyld_mmap找到 bit2=hookedDlopen | 收不到=dlopen 没走 JITLess hook；bit1=0 → dyld mmap 特征扫描失败 |
+| `...diag.mmap` | bit0=到达 bit1=PROT_EXEC失败进入改道 bit2=F_GETPATH成功 bit3=rename成功 bit4=二次mmap成功 | bit3=0 → appex 无权 rename 宿主容器文件（security scope 没生效）；bit4=0 → 改名后仍不允许执行映射 |
+
+一次测试看这三行就能定位到具体是哪一环断掉，不需要再猜。
