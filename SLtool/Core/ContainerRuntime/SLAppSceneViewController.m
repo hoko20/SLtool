@@ -115,7 +115,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 @property (nonatomic) NSInteger resizeDebounceToken;
 @property (nonatomic) BOOL cleanupCalled;
 @property (nonatomic) BOOL didSetUpPresenter;
-@property (nonatomic) BOOL forceForegroundTraceLogged;
+@property (nonatomic) NSInteger forceForegroundTraceLogged;
 @property (nonatomic) NSInteger processLookupAttempts;
 @property (nonatomic, strong, nullable) NSTimer *foregroundGuard;
 - (void)setUpAppPresenter;
@@ -401,36 +401,50 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 }
 
 - (void)forceForeground {
-    id scene = self.scene;
-    if (!scene) return;
-
-    // 上游 setBackgroundNotificationEnabled:NO 原样：
+    // 上游 setBackgroundNotificationEnabled:NO:367-375 原样：
     //   [self.presenter.scene updateSettingsWithBlock:^(settings) {
     //       settings.foreground = YES;
     //       settings.deactivationReasons = 0;
     //   }];
-    // 这里必须用 updateSettingsWithBlock: 把值真正写回 FBScene。之前 SLtool 里
-    // 的 respondsToSelector 守卫会对私有方法 / setter 返回 NO 而静默跳过，
-    // 0.8/2/4s 与 1s 强拉实际上全空转，guest 收到一次 deactivate 就白屏。
-    SEL sel = NSSelectorFromString(@"updateSettingsWithBlock:");
-    Method method = class_getInstanceMethod([scene class], sel);
-    if (!method) {
-        if (!self.forceForegroundTraceLogged) {
-            SLSceneTrace(@"forceForeground 失败：FBScene 没有 updateSettingsWithBlock: pid=%d",
-                         self.pid);
-            self.forceForegroundTraceLogged = YES;
-        }
-        return;
-    }
+    // 两个关键点，缺一个强拉就全空转：
+    //  1) 实时取 self.presenter.scene，不能用 setUpAppPresenter 里缓存的 self.scene。
+    //     hosting 路径下 presenter.scene 在 reconnect 时会换成新对象，写旧 scene
+    //     完全无效 —— 这正是"日志显示已下发、画面仍白屏"的第一嫌疑。
+    //  2) 不加 respondsToSelector / class_getInstanceMethod 守卫：私有 FBScene
+    //     对这些 selector 会返回 NO，守卫会把每一次强拉都静默跳过。
+    if (self.cleanupCalled) return;
+    id presenter = self.presenter;
+    id scene = SLSceneObject(presenter, @"scene");
+    if (!scene) scene = self.scene; // presenter 尚未就绪时的兜底
+    if (!scene) return;
 
+    SEL sel = NSSelectorFromString(@"updateSettingsWithBlock:");
     ((void (*)(id, SEL, id))objc_msgSend)(scene, sel, ^(SLSLApplicationSceneSettings *settings) {
         settings.foreground = YES;
         settings.deactivationReasons = 0;
     });
 
-    if (!self.forceForegroundTraceLogged) {
-        SLSceneTrace(@"forceForeground 已下发 pid=%d sceneID=%@", self.pid, self.sceneID ?: @"-");
-        self.forceForegroundTraceLogged = YES;
+    // 节流读回：前 6 次每次记，之后每 10 次记一次。一条日志区分三种失败：
+    //   scene 地址每次都不同 → reconnect 换了对象；
+    //   fg 读回 0 → foreground 没写进去；
+    //   deact 读回非 0 → deactivationReasons 没清零。
+    self.forceForegroundTraceLogged += 1;
+    NSInteger n = self.forceForegroundTraceLogged;
+    if (n <= 6 || n % 10 == 0) {
+        NSInteger fg = -1;
+        NSUInteger deact = NSNotFound;
+        id rawSettings = SLSceneObject(scene, @"settings");
+        SEL fgSel = NSSelectorFromString(@"isForeground");
+        SEL deactSel = NSSelectorFromString(@"deactivationReasons");
+        if ([rawSettings respondsToSelector:fgSel]) {
+            fg = ((BOOL (*)(id, SEL))objc_msgSend)(rawSettings, fgSel) ? 1 : 0;
+        }
+        if ([rawSettings respondsToSelector:deactSel]) {
+            deact = ((NSUInteger (*)(id, SEL))objc_msgSend)(rawSettings, deactSel);
+        }
+        SLSceneTrace(@"forceForeground 已下发 pid=%d scene=%p 读回 fg=%ld deact=%lu sceneID=%@ n=%ld",
+                     self.pid, scene, (long)fg, (unsigned long)deact,
+                     self.sceneID ?: @"-", (long)n);
     }
 }
 
@@ -557,7 +571,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
     }
     if (!baseSettings) baseSettings = settings;
     // guest 请求权限/系统弹窗会推一次 deactivation；事件一到立刻拉回，不等 1s watchdog。
-    SEL fgSel = NSSelectorFromString(@"foreground");
+    SEL fgSel = NSSelectorFromString(@"isForeground");
     if ([baseSettings respondsToSelector:fgSel]) {
         BOOL fg = ((BOOL (*)(id, SEL))objc_msgSend)(baseSettings, fgSel);
         if (!fg) {

@@ -69,7 +69,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL canShowAlerts;
 @property (nonatomic, strong, nullable) id cornerRadiusConfiguration;
 @property (nonatomic, strong, nullable) id displayConfiguration;
-@property (nonatomic) BOOL foreground;
+/// 上游 UIKitPrivate+MultitaskSupport.h:169 声明为 getter=isForeground。
+/// 不写 getter= 点语法会发 foreground 消息，真实类不响应该 selector，
+/// 导致读回前台状态永远失败。setter 仍是 setForeground:。
+@property (nonatomic, getter=isForeground) BOOL foreground;
 /// 对齐上游 UIMutableApplicationSceneSettings.deactivationReasons：
 /// 上游 setBackgroundNotificationEnabled 的 hosting 路径直接点语法清零，
 /// 必须声明属性才能编译出 setter 调用（SLSceneSetInteger 的 respondsToSelector
