@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <spawn.h>
 #include <dlfcn.h>
+#include <notify.h>
 @import Foundation;
 
 //extern int _sqlite3_lockstate(const char *path, int pid);
@@ -196,6 +197,32 @@ void initDead10ccFix(void) {
 }
 
 - (void)handleAppDidEnterBackground:(NSNotification *)notification {
+    // 诊断 + 前台保护。
+    // NSExtensionHostDidEnterBackgroundNotification 在 scene 仍为 active 时也可能被投递
+    // （extension 启动阶段、宿主切前后台边界）。一旦这里照原样走 terminate 链，
+    // _terminateWithStatus 会在 2 秒后重试 _handleTaskCompletionAndTerminate，
+    // 表现就是窗口正常显示 2-3 秒后突然白屏。
+    int slAppState = -1;
+    @try {
+        id app = [(id)NSClassFromString(@"UIApplication") sharedApplication];
+        if ([app respondsToSelector:@selector(applicationState)]) {
+            slAppState = (int)[app applicationState];
+        }
+    } @catch (__unused NSException *e) {
+    }
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.dead10cc", &token) == NOTIFY_STATUS_OK) {
+            // bit0=进入本回调 bit8-15=applicationState+1（0 表示取不到）
+            uint64_t state = 1ULL | ((uint64_t)((slAppState + 1) & 0xFF) << 8);
+            notify_set_state(token, state);
+            notify_post("com.hoko20.sltool.lp.diag.dead10cc");
+        }
+    }
+    if (slAppState == 0) {
+        // UIApplicationStateActive：进程在前台渲染，这里绝不能走 terminate 链。
+        return;
+    }
     if(!_methodInited) {
         _methodInited = YES;
         // hack: steal -[UIApplication _handleTaskCompletionAndTerminate:]
