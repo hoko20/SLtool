@@ -23,6 +23,7 @@
 // guest 崩在 dyld 里时进程直接被信号杀掉，宿主拿不到任何返回值，
 // 只能靠这些「最后走到哪一步」的记录来判断死因。用 extern 声明避免依赖头文件搜索路径。
 extern void slGuestJournalMarkStage(const char *stage);
+extern void slGuestJournalWriteInfo(const char *text);
 extern void slGuestJournalBegin(NSString *hostHomeDirectory);
 extern void slGuestJournalActivate(NSString *hostHomeDirectory);
 extern void slGuestJournalFinish(int resultCode);
@@ -684,6 +685,15 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword &&
                       (isLiveProcess || !checkJITEnabled());
     slGuestJournalMarkStage("hooks");
+    // JITLess 三个开关一次性落盘，下次看 sl-guest.log 的 "I jitless-flags" 行即可定性。
+    NSString *slFlags = [NSString stringWithFormat:
+        @"jitless-flags hookDlopen=%d certPassword=%d sideStore=%d sharedBundle=%d liveProcess=%d",
+        hookDlopen ? 1 : 0,
+        LCSharedUtils.certificatePassword.length > 0 ? 1 : 0,
+        isSideStore ? 1 : 0,
+        isSharedBundle ? 1 : 0,
+        isLiveProcess ? 1 : 0];
+    slGuestJournalWriteInfo(slFlags.UTF8String);
     DyldHooksInit([guestAppInfo[@"hideLiveContainer"] boolValue], hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
     
     if([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {

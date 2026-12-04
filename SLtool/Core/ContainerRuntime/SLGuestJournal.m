@@ -542,6 +542,18 @@ void slGuestJournalMarkStage(const char *stage) {
     }
 }
 
+void slGuestJournalWriteInfo(const char *text) {
+    if (!text) return;
+    char line[512];
+    size_t n = slAppendStr(line, 0, sizeof(line), "I ");
+    n = slAppendStr(line, n, sizeof(line), text);
+    slAppendStr(line, n, sizeof(line), "\n");
+    if (gJournalFD >= 0) {
+        write(gJournalFD, line, strlen(line));
+        fsync(gJournalFD);   // 进程可能在 dlopen 阶段被 SIGKILL，必须立即落盘
+    }
+}
+
 void slGuestJournalFinish(int resultCode) {
     char line[64];
     size_t n = slAppendStr(line, 0, sizeof(line), "E ");

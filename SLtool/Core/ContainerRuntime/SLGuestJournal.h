@@ -35,6 +35,10 @@ void slGuestJournalResetLoadMode(void);
 /// 标记当前阶段（在 LCBootstrap 里逐段调用）
 void slGuestJournalMarkStage(const char *stage);
 
+/// 写一条诊断信息行（前缀 "I "），不覆盖当前 stage、不影响失败判定。
+/// 用于一次性记录 JITLess 相关开关：hookDlopen / 证书密码 / dyld mmap 解析结果。
+void slGuestJournalWriteInfo(const char *text);
+
 /// guest 收到 didEnterBackground 时调用：这是「进程真的活着跑起来过」的强证据。
 /// 内核 cs_invalid_page 在 guest 第一条指令就杀进程，绝不可能走到切后台。
 /// 用户点启动后立刻划掉 APP 时，alive 心跳可能还没到点，靠这条把「主动离开」
