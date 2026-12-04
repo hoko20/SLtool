@@ -428,12 +428,23 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 原生 NSExtension 路径此前从不初始化 journal：gJournalFD 恒为 -1，
     // slGuestJournalMarkStage 全部空操作，信号处理器也写不出去，
     // 于是「开 2 秒白屏」既没有阶段日志、也没有崩溃栈、还没有 crash report。
-    // XPC 路径（LCRunGuestExtension:355）和经典启动都已初始化，这里补上同一份。
+    // 注意落盘位置：appex 对宿主容器只有 security-scoped 读权限，
+    // 往 LC_HOME_PATH 写 open(O_WRONLY|O_CREAT) 会失败（实测 journal 一直为空）。
+    // App Group 才是 appex 可写、宿主也能读到同一份的共享区。
     {
-        const char *slHostHome = getenv("LC_HOME_PATH");
-        if (!slHostHome || slHostHome[0] == '\0') slHostHome = getenv("HOME");
-        if (slHostHome && slHostHome[0] != '\0') {
-            NSString *slJournalHome = @(slHostHome);
+        NSString *slJournalHome = nil;
+        NSString *slGroup = LCSharedUtils.appGroupID;
+        NSURL *slGroupURL = slGroup.length > 0
+            ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:slGroup]
+            : nil;
+        if (slGroupURL) {
+            slJournalHome = slGroupURL.path;
+        } else {
+            const char *slHostHome = getenv("LC_HOME_PATH");
+            if (!slHostHome || slHostHome[0] == '\0') slHostHome = getenv("HOME");
+            if (slHostHome && slHostHome[0] != '\0') slJournalHome = @(slHostHome);
+        }
+        if (slJournalHome.length > 0) {
             slGuestJournalBegin(slJournalHome);
             slGuestJournalActivate(slJournalHome);
         }
@@ -945,12 +956,28 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // sl-multitask-trace.log 同目录，用户导出一份就能定位崩溃帧。
     {
         extern void slGuestJournalSetCrashFallbackPath(const char *path);
-        const char *slLcHome = getenv("LC_HOME_PATH");
-        if (!slLcHome) slLcHome = getenv("HOME");
-        if (slLcHome) {
-            char crashPath[1024];
-            snprintf(crashPath, sizeof(crashPath), "%s/Library/Caches/sl-crash.log", slLcHome);
-            slGuestJournalSetCrashFallbackPath(crashPath);
+        // 同样必须落在 appex 可写的 App Group；写宿主容器会静默失败，
+        // 崩溃栈就又没了。宿主从同一处读，见 LiveProcessLauncher 的 SLDumpGuestJournalTail。
+        NSString *slCrashHome = nil;
+        NSString *slGroup = LCSharedUtils.appGroupID;
+        NSURL *slGroupURL = slGroup.length > 0
+            ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:slGroup]
+            : nil;
+        if (slGroupURL) {
+            slCrashHome = slGroupURL.path;
+        } else {
+            const char *slLcHome = getenv("LC_HOME_PATH");
+            if (!slLcHome) slLcHome = getenv("HOME");
+            if (slLcHome && slLcHome[0] != '\0') slCrashHome = @(slLcHome);
+        }
+        if (slCrashHome.length > 0) {
+            NSString *cacheDir = [slCrashHome stringByAppendingPathComponent:@"Library/Caches"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:nil];
+            NSString *crashPath = [cacheDir stringByAppendingPathComponent:@"sl-crash.log"];
+            slGuestJournalSetCrashFallbackPath(crashPath.fileSystemRepresentation);
         }
     }
     // 诊断：确认 guest 到底进没进 main、main 有没有返回。

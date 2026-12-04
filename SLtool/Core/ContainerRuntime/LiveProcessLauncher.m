@@ -71,15 +71,32 @@ static void SLMultiTaskTrace(NSString *format, ...) {
 }
 
 /// appex 退出时把 guest journal 的尾部带进 trace。
-/// 用户只导 sl-multitask-trace.log 就能看到 guest 死在哪一步，不用再去找
-/// 同目录的 sl-guest.log。若 journal 是空的，说明连 fd 都没打开，同样是结论。
+/// journal 现在写在 App Group（appex 对宿主容器只有读权限，写不进去），
+/// 宿主从同一处读，用户只导 sl-multitask-trace.log 就能看到 guest 死在哪一步。
 static void SLDumpGuestJournalTail(void) {
-    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"];
-    NSString *content = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *hostBundleID = NSBundle.mainBundle.bundleIdentifier;
+    if (hostBundleID.length > 0) {
+        NSURL *g = [fm containerURLForSecurityApplicationGroupIdentifier:
+                    [@"group" stringByAppendingPathExtension:hostBundleID]];
+        if (g) [candidates addObject:[g.path stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"]];
+    }
+    NSURL *g2 = [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.hoko20.SLtool"];
+    if (g2) [candidates addObject:[g2.path stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"]];
+    [candidates addObject:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"]];
+
+    NSString *content = nil;
+    NSString *usedPath = nil;
+    for (NSString *p in candidates) {
+        NSString *c = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+        if (c.length > 0) { content = c; usedPath = p; break; }
+    }
     if (content.length == 0) {
         SLMultiTaskTrace(@"guest-journal| (空或不存在，journal 未初始化成功)");
         return;
     }
+    SLMultiTaskTrace(@"guest-journal| 来源=%@", usedPath.lastPathComponent);
     NSArray<NSString *> *lines = [content componentsSeparatedByString:@"\n"];
     NSInteger start = (NSInteger)lines.count - 14;
     if (start < 0) start = 0;
