@@ -247,7 +247,17 @@ jobs:
             --notes "自动构建于 $(date -u +%Y-%m-%dT%H:%M:%SZ) · commit $GITHUB_SHA · bundle=$BUNDLE build=$BUILD minos=26.0" \
             --target "$GITHUB_SHA"
 
+          # 额外发布一个版本 tag 的 release：URL 里带版本号，是全新路径。
+          # latest 的 asset 每次被同名覆盖，GitHub CDN 会把旧文件缓存住，
+          # 用 SLtool 自身刷新时常装回上一版。版本 tag 的 URL 唯一，不受影响。
+          gh release create "v$VERSION" \
+            "SLtool.ipa" "build-info.txt" \
+            --title "SLtool $VERSION" \
+            --notes "commit $GITHUB_SHA · build=$BUILD" \
+            --target "$GITHUB_SHA" || true
+
           echo "固定直链：https://github.com/${{ github.repository }}/releases/download/latest/SLtool.ipa"
+          echo "版本直链（无 CDN 缓存）：https://github.com/${{ github.repository }}/releases/download/v$VERSION/SLtool.ipa"
           gh release view latest --json assets,tagName,url
 
       - name: Upload compile log on failure
