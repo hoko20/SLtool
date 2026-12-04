@@ -190,11 +190,13 @@ final class SLMultitaskDock: ObservableObject {
 
     private func pruneDead() {
         // 启动中的占位（launcher == nil / pending）不清理，交给启动链路的回调收尾。
-        // 判活用 getpgid（与 AppScene 的 isAppRunning 一致），且连续 3 次（6 秒）都判死
-        // 才移除：单次 kill(pid,0) 在权限弹窗/进程组切换时会误判，直接删掉正常运行中的图标。
+        // 判据与 AppScene 的 isAppRunning 统一：kill(pid,0) 与 getpgid 都判死才算死，
+        // 任一成功即视为存活。裸 getpgid 在进程组瞬态切换时会误判，叠加连续 3 次（6 秒）
+        // 才移除，双重保险，避免删掉正常运行中的图标。
         for entry in apps {
             guard let launcher = entry.launcher, !entry.pending else { continue }
-            let alive = launcher.pid > 0 && getpgid(launcher.pid) > 0
+            let pid = launcher.pid
+            let alive = pid > 0 && (kill(pid, 0) == 0 || getpgid(pid) > 0)
             if alive {
                 deadStreak[entry.id] = 0
                 continue

@@ -149,7 +149,17 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 }
 
 - (BOOL)isAppRunning {
-    return self.pid > 0 && getpgid(self.pid) > 0;
+    if (self.pid <= 0) return NO;
+    // 这是全工程唯一的进程退出感知点（没有 terminationHandler/SIGCHLD）。
+    // 裸的 getpgid(pid)>0 单次判死会误判：缩放/最小化改 frame 会触发 scene 事件，
+    // 事件回调第一句就调本方法；权限弹窗/进程组瞬态切换时 getpgid 会返回 -1，
+    // 于是正常运行的 guest 被当成已退出 → appTerminationCleanUp 销毁窗口（白屏）
+    // 并回调 dock 删图标。
+    // 双重确认：kill(pid,0) 与 getpgid 任一成功即视为存活。
+    // setUpAppPresenter 的重试判活也是 kill(pid,0)，三处判据保持一致。
+    // 只有两个系统调用都判死（进程真的不存在）才返回 NO。
+    if (kill(self.pid, 0) == 0) return YES;
+    return getpgid(self.pid) > 0;
 }
 
 #pragma mark - 场景托管（逐行对照上游 AppSceneViewController setUpAppPresenter）
@@ -517,7 +527,9 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
                lifecycleActionType:(uint32_t)actionType {
     if (self.cleanupCalled) return;
     if (![self isAppRunning]) {
-        SLSceneTrace(@"scene 事件发现进程已退出 pid=%d，执行清理", self.pid);
+        // kill 与 getpgid 都判死才走到这里，记录两个返回值便于区分真退出与误判。
+        SLSceneTrace(@"scene 事件确认进程已退出 pid=%d kill=%d getpgid=%d，执行清理",
+                     self.pid, kill(self.pid, 0), getpgid(self.pid));
         [self appTerminationCleanUp];
         return;
     }
