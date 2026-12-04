@@ -70,6 +70,24 @@ static void SLMultiTaskTrace(NSString *format, ...) {
     [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+/// appex 退出时把 guest journal 的尾部带进 trace。
+/// 用户只导 sl-multitask-trace.log 就能看到 guest 死在哪一步，不用再去找
+/// 同目录的 sl-guest.log。若 journal 是空的，说明连 fd 都没打开，同样是结论。
+static void SLDumpGuestJournalTail(void) {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sl-guest.log"];
+    NSString *content = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (content.length == 0) {
+        SLMultiTaskTrace(@"guest-journal| (空或不存在，journal 未初始化成功)");
+        return;
+    }
+    NSArray<NSString *> *lines = [content componentsSeparatedByString:@"\n"];
+    NSInteger start = (NSInteger)lines.count - 14;
+    if (start < 0) start = 0;
+    for (NSInteger i = start; i < (NSInteger)lines.count; i++) {
+        if (lines[i].length > 0) SLMultiTaskTrace(@"guest-journal| %@", lines[i]);
+    }
+}
+
 /// appex 是否真的执行到 entry。Darwin notify 不需要 App Group / XPC，
 /// 只要进程能跑第一行代码，宿主就能收到；收不到就是签名/launchd 层被拦。
 static void SLInstallLiveProcessNotifyObservers(void) {
@@ -340,6 +358,8 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         NSSelectorFromString(@"setRequestCancellationBlock:"), cancel);
     SLLiveProcessRequestBlock interrupt = ^(NSUUID *identifier) {
         SLMultiTaskTrace(@"NSExtension 请求中断");
+        // 此刻 appex 已经退出，guest journal 落盘完毕，把尾部带进 trace。
+        SLDumpGuestJournalTail();
     };
     ((void (*)(id, SEL, id))objc_msgSend)(extension,
         NSSelectorFromString(@"setRequestInterruptionBlock:"), interrupt);
