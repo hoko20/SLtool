@@ -1,6 +1,7 @@
 #import "SLGuestJournal.h"
 
 #include <fcntl.h>
+#include <notify.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,10 @@ void slGuestJournalSetCrashFallbackPath(const char *path) {
     }
     strncpy(gCrashFallbackPath, path, sizeof(gCrashFallbackPath) - 1);
     gCrashFallbackPath[sizeof(gCrashFallbackPath) - 1] = '\0';
+}
+
+BOOL slGuestJournalIsActive(void) {
+    return gJournalFD >= 0;
 }
 static BOOL gBlocked = NO;
 static NSString *gPrevReport = nil;
@@ -566,6 +571,26 @@ BOOL slGuestJournalShouldBlockLaunch(void) {
     return gBlocked;
 }
 
+/// 阶段回传：appex 对容器可能完全没有写权限（实测 journal fd 打不开），
+/// 这时文件通道全废，但 notify 仍可用。把阶段名映射成编号直接送到宿主 trace。
+static void slPublishStageNotification(const char *stage) {
+    static const struct { const char *name; int code; } table[] = {
+        {"invoke", 1}, {"bundle", 2}, {"hooks", 3}, {"dlopen", 4},
+        {"dlopen-returned", 5}, {"entry", 6}, {"entered-main", 7},
+        {"alive", 8}, {"window-scene", 9},
+    };
+    int code = 0;
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (strcmp(stage, table[i].name) == 0) { code = table[i].code; break; }
+    }
+    if (code == 0) return;
+    int token = 0;
+    if (notify_register_check("com.hoko20.sltool.lp.diag.stage", &token) == NOTIFY_STATUS_OK) {
+        notify_set_state(token, (uint64_t)code);
+        notify_post("com.hoko20.sltool.lp.diag.stage");
+    }
+}
+
 void slGuestJournalMarkStage(const char *stage) {
     if (!stage) return;
     strncpy(gStage, stage, sizeof(gStage) - 1);
@@ -578,6 +603,7 @@ void slGuestJournalMarkStage(const char *stage) {
         write(gJournalFD, line, strlen(line));
         fsync(gJournalFD);   // 被强杀时页面缓存可能丢，这里落盘
     }
+    slPublishStageNotification(stage);
 }
 
 void slGuestJournalWriteInfo(const char *text) {

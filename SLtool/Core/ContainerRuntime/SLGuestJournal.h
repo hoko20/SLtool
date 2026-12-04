@@ -42,6 +42,10 @@ void slGuestJournalMarkStage(const char *stage);
 /// 传入宿主 Caches 下的绝对路径（async-signal-safe，只存 C 字符串）。
 void slGuestJournalSetCrashFallbackPath(const char *path);
 
+/// journal 是否真的打开了（gJournalFD >= 0）。
+/// 用来区分「appex 写不进去」和「宿主读错路径」这两种完全不同的失败。
+BOOL slGuestJournalIsActive(void);
+
 /// 写一条诊断信息行（前缀 "I "），不覆盖当前 stage、不影响失败判定。
 /// 用于一次性记录 JITLess 相关开关：hookDlopen / 证书密码 / dyld mmap 解析结果。
 void slGuestJournalWriteInfo(const char *text);

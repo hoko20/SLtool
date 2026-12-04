@@ -122,6 +122,7 @@ static void SLInstallLiveProcessNotifyObservers(void) {
             @"com.hoko20.sltool.lp.diag.pass",
             @"com.hoko20.sltool.lp.diag.dead10cc",
             @"com.hoko20.sltool.lp.diag.main",
+            @"com.hoko20.sltool.lp.diag.stage",
         ];
         for (NSString *name in names) {
             int token = 0;
@@ -129,7 +130,24 @@ static void SLInstallLiveProcessNotifyObservers(void) {
                                      dispatch_get_main_queue(), ^(int t) {
                 uint64_t state = 0;
                 notify_get_state(t, &state);
-                SLMultiTaskTrace(@"appex notify: %@ state=%llu", name, state);
+                if ([name isEqualToString:@"com.hoko20.sltool.lp.diag.stage"]) {
+                    NSString *stageName = @"?";
+                    switch (state) {
+                        case 1: stageName = @"invoke"; break;
+                        case 2: stageName = @"bundle"; break;
+                        case 3: stageName = @"hooks"; break;
+                        case 4: stageName = @"dlopen"; break;
+                        case 5: stageName = @"dlopen-returned"; break;
+                        case 6: stageName = @"entry"; break;
+                        case 7: stageName = @"entered-main"; break;
+                        case 8: stageName = @"alive"; break;
+                        case 9: stageName = @"window-scene"; break;
+                        default: break;
+                    }
+                    SLMultiTaskTrace(@"appex stage: %@ (%llu)", stageName, state);
+                } else {
+                    SLMultiTaskTrace(@"appex notify: %@ state=%llu", name, state);
+                }
             });
         }
     });

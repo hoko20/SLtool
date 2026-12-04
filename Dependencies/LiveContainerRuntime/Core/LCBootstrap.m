@@ -27,6 +27,7 @@ extern void slGuestJournalMarkStage(const char *stage);
 extern void slGuestJournalWriteInfo(const char *text);
 extern void slGuestJournalBegin(NSString *hostHomeDirectory);
 extern void slGuestJournalActivate(NSString *hostHomeDirectory);
+extern BOOL slGuestJournalIsActive(void);
 extern void slGuestJournalFinish(int resultCode);
 /// guest 收到切后台通知时记一条标记：证明进程真的活着跑起来过，
 /// 用来把「用户点启动后立刻划掉」和「进去即死」区分开（见 SLGuestJournal.h）。
@@ -782,7 +783,8 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
                            | ((uint64_t)(slPayloadLen & 0xFF) << 8)
                            | ((uint64_t)(slSnapshotLen & 0xFF) << 16)
                            | ((uint64_t)(slAppGroup.length & 0xFF) << 24)
-                           | (slGroupUsable ? 1ULL << 32 : 0);
+                           | (slGroupUsable ? 1ULL << 32 : 0)
+                           | (slGuestJournalIsActive() ? 1ULL << 33 : 0);
             notify_set_state(token, state);
             notify_post("com.hoko20.sltool.lp.diag.hooks");
         }
