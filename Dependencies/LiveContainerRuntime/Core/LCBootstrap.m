@@ -925,6 +925,16 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         slClearGuestIntentMarker();
     });
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
+    // 诊断：确认 guest 到底进没进 main、main 有没有返回。
+    // 只收到 state=1 后进程就中断 → 崩在 main 内部（信号打死，不走返回路径）；
+    // 收到 state=3 → main 正常返回，返回码在 bit8-15。
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.main", &token) == NOTIFY_STATUS_OK) {
+            notify_set_state(token, 1ULL);
+            notify_post("com.hoko20.sltool.lp.diag.main");
+        }
+    }
     int ret;
     if(!is32bit) {
         argv[0] = (char *)appExecPath;
@@ -932,6 +942,13 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     } else {
         char *argv32[] = {(char*)appExecPath, (char*)*path, NULL};
         ret = appMain(sizeof(argv32)/sizeof(*argv32) - 1, argv32, environ);
+    }
+    {
+        int token = 0;
+        if (notify_register_check("com.hoko20.sltool.lp.diag.main", &token) == NOTIFY_STATUS_OK) {
+            notify_set_state(token, 3ULL | ((uint64_t)(ret & 0xFF) << 8));
+            notify_post("com.hoko20.sltool.lp.diag.main");
+        }
     }
     return [NSString stringWithFormat:@"App returned from its main function with code %d.", ret];
 }

@@ -86,6 +86,7 @@ static void SLInstallLiveProcessNotifyObservers(void) {
             @"com.hoko20.sltool.lp.diag.mmap",
             @"com.hoko20.sltool.lp.diag.pass",
             @"com.hoko20.sltool.lp.diag.dead10cc",
+            @"com.hoko20.sltool.lp.diag.main",
         ];
         for (NSString *name in names) {
             int token = 0;
