@@ -116,7 +116,9 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 @property (nonatomic) BOOL cleanupCalled;
 @property (nonatomic) BOOL didSetUpPresenter;
 @property (nonatomic) NSInteger processLookupAttempts;
+@property (nonatomic, strong, nullable) NSTimer *foregroundGuard;
 - (void)setUpAppPresenter;
+- (void)startForegroundGuard;
 @end
 
 @implementation SLAppSceneViewController
@@ -346,6 +348,7 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         // 对齐上游 setBackgroundNotificationEnabled：hosting 路径下 FBSSceneObserver
         // 优先于 UIApplication 生命周期通知，必须显式把 guest 拉回 foreground。
         [self forceForeground];
+        [self startForegroundGuard];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (!self.cleanupCalled) [self forceForeground];
@@ -385,10 +388,40 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
     id scene = self.scene;
     SEL sel = NSSelectorFromString(@"updateSettingsWithBlock:");
     if (!scene || ![scene respondsToSelector:sel]) return;
-    ((void (*)(id, SEL, id))objc_msgSend)(scene, sel, ^(SLSLApplicationSceneSettings *settings) {
-        settings.foreground = YES;
+    ((void (*)(id, SEL, id))objc_msgSend)(scene, sel, ^(id settings) {
+        // KVC + 直接 setter 双保险：私有类部分 setter 的 respondsToSelector 会返回 NO，
+        // 只靠 SLSceneSetInteger 会静默跳过，deactivationReasons 清不掉 → guest 收到
+        // 一次 deactivate 就把自己的 window 拆掉，表现就是开几秒后白屏。
+        @try {
+            [settings setValue:@YES forKey:@"foreground"];
+            [settings setValue:@0 forKey:@"deactivationReasons"];
+        } @catch (NSException *exception) {
+            SLSceneTrace(@"forceForeground KVC 失败：%@", exception.reason ?: @"-");
+        }
+        SLSceneSetInteger(settings, @"setLevel:", 1);
         SLSceneSetInteger(settings, @"setDeactivationReasons:", 0);
     });
+}
+
+/// 每 1s 把 guest 场景拉回前台。上游只打一次 setBackgroundNotificationEnabled:NO，
+/// 但 SLtool 走手工组装的 NSExtension，定位权限弹窗 / 系统 alert 仍可能推一次
+/// deactivation；这里做持续兜底，宿主退后台时自动跳过，不影响正常生命周期。
+- (void)startForegroundGuard {
+    if (self.foregroundGuard) return;
+    __weak typeof(self) weakSelf = self;
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                     repeats:YES
+                                                       block:^(NSTimer * _Nonnull t) {
+        SLAppSceneViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.cleanupCalled) {
+            [t invalidate];
+            return;
+        }
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        [strongSelf forceForeground];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    self.foregroundGuard = timer;
 }
 
 #pragma mark - settings / frame（逐行对照上游 AppSceneViewController 268-335）
@@ -490,6 +523,15 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
         baseSettings = ((id (*)(id, SEL, id))objc_msgSend)(diff, applySel, settings);
     }
     if (!baseSettings) baseSettings = settings;
+    // guest 请求权限/系统弹窗会推一次 deactivation；事件一到立刻拉回，不等 1s watchdog。
+    SEL fgSel = NSSelectorFromString(@"foreground");
+    if ([baseSettings respondsToSelector:fgSel]) {
+        BOOL fg = ((BOOL (*)(id, SEL))objc_msgSend)(baseSettings, fgSel);
+        if (!fg) {
+            SLSceneTrace(@"scene 事件检测到 deactivation，立即拉回前台");
+            [self forceForeground];
+        }
+    }
     [self.delegate slAppSceneVC:self
            didUpdateFromSettings:baseSettings
               transitionContext:context
@@ -520,6 +562,8 @@ static NSString *SLGuestFailureDetail(NSString *dataUUID) {
 - (void)appTerminationCleanUp {
     if (self.cleanupCalled) return;
     self.cleanupCalled = YES;
+    [self.foregroundGuard invalidate];
+    self.foregroundGuard = nil;
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.sceneID.length > 0) {

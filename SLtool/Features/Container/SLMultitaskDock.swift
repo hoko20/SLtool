@@ -32,6 +32,8 @@ final class SLMultitaskDock: ObservableObject {
     private weak var window: UIWindow?
     private var hosting: UIHostingController<AnyView>?
     private var watchdog: Timer?
+    /// pid 连续判死次数，避免权限弹窗 / 进程组切换瞬态导致 dock 图标被误删
+    private var deadStreak: [String: Int] = [:]
 
     /// 点击启动即占位显示。同一个 id 重复调用会被忽略。
     func addPending(id: String, name: String, icon: Data?) {
@@ -71,6 +73,7 @@ final class SLMultitaskDock: ObservableObject {
 
     func remove(id: String) {
         apps.removeAll { $0.id == id }
+        deadStreak[id] = nil
         layout()
     }
 
@@ -120,15 +123,6 @@ final class SLMultitaskDock: ObservableObject {
 
     /// 把快捷栏视图挂到主窗口。与上游 MultitaskDockManager.showDock 一致。
     private func ensureDockView() {
-        // 前台可能刚切换过窗口，每次都重新找一次 keyWindow，避免挂在已废弃的窗口上。
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = scenes.first(where: { $0.activationState == .foregroundActive })
-            ?? scenes.first
-        let key = scene?.windows.first(where: { $0.isKeyWindow })
-            ?? scene?.windows.first
-            ?? UIApplication.shared.windows.first(where: { $0.isKeyWindow })
-        guard let key else { return }
-
         if hosting == nil {
             let controller = UIHostingController(
                 rootView: AnyView(SLMultitaskDockView().environmentObject(self))
@@ -137,11 +131,27 @@ final class SLMultitaskDock: ObservableObject {
             hosting = controller
         }
         guard let view = hosting?.view else { return }
+
+        // 关键：不要每次都重新找 keyWindow。定位权限弹窗 / 系统 alert 会成为临时
+        // keyWindow，若此时 layout 被触发，dock 会被移过去；弹窗消失后 dock 一起消失
+        // （「打开后几秒图标就没了」正是这个）。已挂好且原 window 仍在就固定不动。
+        if let current = window, view.superview === current,
+           UIApplication.shared.windows.contains(current) {
+            return
+        }
+
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first
+        // 优先取有 rootViewController 的 window：那才是承载 guest 虚拟窗口的宿主主 window，
+        // 而不是系统权限弹窗那种临时 window。
+        let key = scene?.windows.first(where: { $0.rootViewController != nil })
+            ?? scene?.windows.first
+            ?? UIApplication.shared.windows.first(where: { $0.isKeyWindow })
+        guard let key else { return }
         if view.superview !== key {
             key.addSubview(view)
         }
-        // 上游把 dock 加在 keyWindow 上（在 rootViewController.view 之上），
-        // 这样它永远盖住 guest 虚拟窗口，不需要额外的 UIWindow / windowLevel。
         window = key
     }
 
@@ -180,12 +190,19 @@ final class SLMultitaskDock: ObservableObject {
 
     private func pruneDead() {
         // 启动中的占位（launcher == nil / pending）不清理，交给启动链路的回调收尾。
-        let dead = apps.filter { entry in
-            guard let launcher = entry.launcher, !entry.pending else { return false }
-            return launcher.pid <= 0 || kill(launcher.pid, 0) != 0
+        // 判活用 getpgid（与 AppScene 的 isAppRunning 一致），且连续 3 次（6 秒）都判死
+        // 才移除：单次 kill(pid,0) 在权限弹窗/进程组切换时会误判，直接删掉正常运行中的图标。
+        for entry in apps {
+            guard let launcher = entry.launcher, !entry.pending else { continue }
+            let alive = launcher.pid > 0 && getpgid(launcher.pid) > 0
+            if alive {
+                deadStreak[entry.id] = 0
+                continue
+            }
+            let streak = (deadStreak[entry.id] ?? 0) + 1
+            deadStreak[entry.id] = streak
+            if streak >= 3 { remove(id: entry.id) }
         }
-        guard !dead.isEmpty else { return }
-        for entry in dead { remove(id: entry.id) }
     }
 }
 

@@ -368,7 +368,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
                 if (attempts < 2) {
                     SLMultiTaskTrace(@"NSExtension 未返回 identifier（%@），1 秒后重试",
                                      reason ?: @"无错误信息");
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                                    dispatch_get_main_queue(), beginRequest);
                     return;
                 }
