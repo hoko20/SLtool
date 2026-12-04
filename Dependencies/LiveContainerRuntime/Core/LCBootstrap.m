@@ -58,6 +58,9 @@ bool isLiveProcess = false;
 bool isSharedBundle = false;
 bool isSideStore = false;
 bool sideStoreExist = false;
+/// LCRunGuestExtension 里读到的「宿主随配置带来的密码长度」。
+/// invokeAppMain 是另一个函数，看不到局部变量，用它在 diag.hooks 里带出去。
+static NSUInteger slProvidedPasswordLength = 0;
 
 @implementation NSUserDefaults(LiveContainer)
 + (instancetype)lcUserDefaults {
@@ -288,6 +291,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     // 而 certificatePassword 在换 HOME 之前就要用。宿主把密码直接放进启动配置，
     // 这里先写进当前进程的 defaults，再让 LCSharedUtils 正常读到。
     NSString *providedPassword = request[@"certificatePassword"];
+    slProvidedPasswordLength = providedPassword.length;
     if ([providedPassword isKindOfClass:NSString.class] && providedPassword.length > 0) {
         [lcUserDefaults setObject:providedPassword forKey:@"LCCertificatePassword"];
         [lcUserDefaults synchronize];
@@ -718,13 +722,19 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             NSString *slAppGroup = LCSharedUtils.appGroupID;
             BOOL slGroupUsable = slAppGroup.length > 0 &&
                 [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:slAppGroup] != nil;
+            // 原生路径由 main.m 把 userInfo 里的密码写进 appex 自己的 standard；
+            // XPC 路径由 LCRunGuestExtension 写。两边都看，才能区分
+            // 「宿主压根没送来」和「送来了但 LCSharedUtils 读不到」。
+            NSUInteger slStdPwdLen =
+                [[[NSUserDefaults standardUserDefaults] objectForKey:@"LCCertificatePassword"] length];
+            NSUInteger slPayloadLen = slProvidedPasswordLength ?: slStdPwdLen;
             uint64_t state = (hookDlopen ? 1ULL << 0 : 0)
                            | (LCSharedUtils.certificatePassword.length > 0 ? 1ULL << 1 : 0)
                            | (isSideStore ? 1ULL << 2 : 0)
                            | (isSharedBundle ? 1ULL << 3 : 0)
                            | (isLiveProcess ? 1ULL << 4 : 0)
                            | (checkJITEnabled() ? 1ULL << 5 : 0)
-                           | ((uint64_t)(providedPassword.length & 0xFF) << 8)
+                           | ((uint64_t)(slPayloadLen & 0xFF) << 8)
                            | ((uint64_t)(LCSharedUtils.certificatePassword.length & 0xFF) << 16)
                            | ((uint64_t)(slAppGroup.length & 0xFF) << 24)
                            | (slGroupUsable ? 1ULL << 32 : 0);
