@@ -339,3 +339,56 @@ hookDlopen = !isSideStore && !isSharedBundle && certificatePassword && (isLivePr
 | `diag.pass state=1`（bit0=1 bit1=0） | appex 收到密码但 `LCSharedUtils` 读不到 → appex 沙盒 / App Group suite 问题 |
 | `diag.pass state=3` 且 `diag.hooks` bit0 仍为 0 | 密码已到位但 hookDlopen 判定有其他分支异常，需再查 `isSideStore/isSharedBundle` |
 | `diag.pass state=3` 且 `diag.hooks bit0=1` | 密码链路已修复，JITLess 启用；若仍白屏看 `diag.dyld` / `diag.mmap` 继续定位改道环节 |
+
+### 0.6.167 实测：宿主有密码（24 字节），appex 仍收到 0
+
+新 trace（1796387093 / 1796387107 两次）：
+
+```
+1796387093.70 证书密码读取：LCSharedUtils=24          ← 宿主侧密码在，长度 24
+1796387093.73 appex notify: ...lp.entry state=0
+1796387093.74 NSExtension 成功 pid=947（userInfo 路径）
+1796387093.77 appex notify: ...diag.hooks state=16    ← appex 侧 certPassword 仍为 0
+```
+
+同时**没有 `diag.pass` 行**。`diag.pass` 埋在 `main.m` 的 `LiveProcessMain` 里，它没出现，
+而 `.hooks`（埋在 `LCRunGuestExtension` 里）出现了——说明 appex 实际走的是
+
+```
+NSExtensionMain → bootstrap_look_up 成功 → LivePlugInMain → LCRunGuestExtension
+```
+
+**不是**原生 `orig_NSExtensionMain → UIApplicationMain → LiveProcessMain`。
+宿主 userInfo 里那 24 字节的密码，appex 根本没读，因为那条路径没被执行。
+
+### 根因：`hook_readyPlugIns` 劫持了 NSExtension 原生路径，且配置漏了密码
+
+`NSExtension+GuestHooks.m` 的 `hook_readyPlugIns`（PKHost 路径的 hook）在 NSExtension
+启动 appex 的过程中会被 PlugInKit 内部触发，它做两件事：
+
+```objc
+[LCLivePlugIn startServer];                       // dispatch_once 注册 bootstrap listener，进程内常驻
+LCLivePlugIn* lp = [[LCLivePlugIn alloc] initWithUUID:[plugin uuid]
+                                          configuration:prepareGuestPlugInConfig(guestBundle, nil)];
+```
+
+1. `startServer` 一旦执行，listener 常驻。之后 appex 的 `NSExtensionMain` 里
+   `bootstrap_look_up` 必然成功，于是**永久跳过原生 NSExtensionContext 路径**，
+   改走 `LivePlugInMain` 从 XPC 取配置。
+2. `prepareGuestPlugInConfig` 组装的 envelope 里**没有 `certificatePassword`**，
+   appex 拿到的配置天然无密码 → `hookDlopen=0` → JITLess 不安装 → 沙盒 mmap 被拒。
+
+上游 envelope 也没有这个字段，上游靠 appex 持有宿主 App Group entitlement、
+从 shared defaults 隐式读密码。SLtool 的 appex 被重签后普遍不带该 entitlement，
+`NSUserDefaults.lcSharedDefaults` 读不到，因此必须显式随配置传递。
+
+### 0.6.168 修复
+
+- `NSExtension+GuestHooks.m`：`prepareGuestPlugInConfig` 的 envelope 增加
+  `@"certificatePassword": [LCSharedUtils certificatePassword] ?: @""`。
+  该函数在宿主 target 编译执行，宿主侧读到的就是那 24 字节。
+- `LCBootstrap.m`：`LCRunGuestExtension` 写入密码后新增 `diag.pass` 埋点
+  （bit0=request 带来的密码 bit1=写入后 LCSharedUtils 读到），补上 XPC 路径的可观测性。
+
+验证：`diag.pass state=3` + `diag.hooks bit0=1` 即密码链路打通；若仍白屏，
+下一步看 `diag.dyld` / `diag.mmap` 定位 JITLess 改道本身。
