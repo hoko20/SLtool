@@ -278,3 +278,64 @@ if (!sl_orig_dyld_mmap) {
 | `...diag.mmap` | bit0=到达 bit1=PROT_EXEC失败进入改道 bit2=F_GETPATH成功 bit3=rename成功 bit4=二次mmap成功 | bit3=0 → appex 无权 rename 宿主容器文件（security scope 没生效）；bit4=0 → 改名后仍不允许执行映射 |
 
 一次测试看这三行就能定位到具体是哪一环断掉，不需要再猜。
+
+### 0.6.166 实测结果：`diag.hooks state=16` 已定性
+
+实测 trace 只收到一行 `diag.hooks state=16`，`diag.dyld` / `diag.mmap` 完全没出现。
+按 bit 定义展开 16 = `1 << 4`：
+
+| bit | 开关 | 值 |
+|---|---|---|
+| bit0 | hookDlopen | **0** |
+| bit1 | certPassword | **0** |
+| bit2 | sideStore | 0 |
+| bit3 | sharedBundle | 0 |
+| bit4 | liveProcess | 1 |
+| bit5 | jitEnabled | 0 |
+
+`diag.dyld` / `diag.mmap` 缺失不是新问题，而是 `hookDlopen=0` 的连锁结果——
+JITLess hook 根本没安装，`jitless_hook_dlopen` / `jitless_hook_mmap` 永远不会被调用，
+所以那两个埋点发不出来。
+
+`hookDlopen` 的计算（LCBootstrap.m:686）只有 certPassword 一项为假：
+
+```
+hookDlopen = !isSideStore && !isSharedBundle && certificatePassword && (isLiveProcess || !JIT)
+           = 1         && 1            && 0                && 1
+```
+
+**根因收敛到：appex 侧 `LCSharedUtils.certificatePassword` 为空。**
+
+密码传递链（跨进程，三处断点）：
+
+1. 宿主 `LiveProcessLauncher` 组装 `userInfo / configuration` 时写
+   `certificatePassword: [LCSharedUtils certificatePassword]`
+2. appex `main.m:74-78` 从 `appInfo[@"certificatePassword"]` 写入 appex 自己的
+   `NSUserDefaults.standardUserDefaults`
+3. guest `LCBootstrap` 读 `LCSharedUtils.certificatePassword`
+   = `lcSharedDefaults(App Group) → standard → ~/Documents/LCCertificatePassword`
+
+普通启动路径 `ContainerManager.swift:780` 会在 prepare 时调 `setCertificatePassword`，
+所以普通启动成功过、宿主确实有密码。**多任务入口 `openInNewWindow`
+直接调 `LiveProcessLauncher`，绕过了 `launchGuestAtPath` 的密码硬检查，
+但传参本身也在用 `LCSharedUtils certificatePassword`，理论上应该拿到。**
+
+### 0.6.167 修复与双向诊断
+
+- `LiveProcessLauncher.m`：新增 `sl_guestCertificatePassword`，宿主侧把
+  `LCSharedUtils` + `~/Documents/LCCertificatePassword` 文件兜底都读一遍，长度写进
+  `sl-multitask-trace.log`；三处传参（NSExtension userInfo / XPC configuration /
+  回退 configuration）统一走它。
+- `main.m`：新增 `diag.pass` 通知，把「appex 实际收到的密码长度」和
+  「写入后 `LCSharedUtils certificatePassword` 读到的长度」两个 bit 直接送宿主 trace。
+  这条通知在 `LiveProcessMain` 里，Native NSExtension 和 XPC 两条路径都会经过。
+
+判读（trace 三行一起看）：
+
+| trace 行 | 判读 |
+|---|---|
+| `证书密码读取：LCSharedUtils=0 文件兜底=0` | 宿主根本没密码 → 去「我的」重新登录 Apple ID 导入证书，或先普通启动一次触发 `setCertificatePassword` |
+| `证书密码读取：LCSharedUtils=N (N>0)` 但 `diag.pass state=0` | 宿主有密码但没进 appex → 传参链路（NSExtensionItem userInfo）序列化问题 |
+| `diag.pass state=1`（bit0=1 bit1=0） | appex 收到密码但 `LCSharedUtils` 读不到 → appex 沙盒 / App Group suite 问题 |
+| `diag.pass state=3` 且 `diag.hooks` bit0 仍为 0 | 密码已到位但 hookDlopen 判定有其他分支异常，需再查 `isSideStore/isSharedBundle` |
+| `diag.pass state=3` 且 `diag.hooks bit0=1` | 密码链路已修复，JITLess 启用；若仍白屏看 `diag.dyld` / `diag.mmap` 继续定位改道环节 |
