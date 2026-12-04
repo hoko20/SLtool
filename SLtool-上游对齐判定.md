@@ -63,6 +63,34 @@ Decorated 层：
 同款直写：`scene.updateSettingsWithBlock { foreground=YES; deactivationReasons=0 }`。
 本地完整上游路径：`C:\Users\Administrator\Desktop\全新版本\LiveContainer-main (1)\LiveContainer-main\LiveContainerSwiftUI\MultitaskSupport`。
 
+### 0.6.160+：按用户要求完全对齐，删除全部自创补丁
+
+逐行读完上游 `AppSceneViewController.m`（421 行）后确认了一个决定性事实：
+
+**上游 `setBackgroundNotificationEnabled:` 全仓库只在 `PiPManager.m:105/122` 调用
+（进出画中画），普通窗口打开/最小化/缩放一次都不调。** 那句
+`foreground=YES; deactivationReasons=0` 是 PiP 回归修复，不是常规前台保活。
+上游 `configureParameters` 的初始 settings 里**也没有** `deactivationReasons=0`。
+
+因此 SLtool 之前加的这一整套都是上游没有的自创逻辑，已在 0.6.160 全部删除：
+
+| 删除项 | 上游对应事实 |
+|---|---|
+| `forceForeground` + 0.35/0.8/2/4s 强拉 + 1s watchdog | 上游无，只在 PiP 写一次 |
+| `kill(pid,0) || getpgid` 双判活 | 上游 `isAppRunning` 只有 `getpgid(pid)>0` 一行 |
+| `handleForPredicate` 12 次重试 | 上游无重试 |
+| `appTerminationCleanUpReason:` + 5 档 reason | 上游只有 `appTerminationCleanUp` |
+| `terminate` 的 3.5s 兜底清理 | 上游 terminate 只有 SIGTERM + 3s SIGKILL |
+| 初始 `deactivationReasons=0` | 上游初始 settings 不写 |
+| `SLSceneTrace` / `SLSemanticTrace` 写 trace 文件 | 上游无 |
+| `hostDidBecomeActive` + DidBecomeActive/WillEnterForeground 观察 | 上游无 |
+| `LCBootstrap` 的 `G 1` 后台标记 + 2s 心跳 | 上游 `jumping to main` 前无任何 observer |
+
+**保留的架构差异（不是补丁，删了会启动失败）**：
+- `beginExtensionRequest` 拆到 `LiveProcessLauncher` + `PKHost/XPC` 回退：
+  真机日志证明 NSExtension 两次返回 nil，靠 XPC 回退才拿到 PID。删掉 = 完全打不开。
+- `objc_msgSend`/KVC 占位实现：SLtool 不链接 FrontBoard/RBS 私有框架，上游直接引用。
+
 ## 3. 哪些差异是"补丁"，哪些是"架构差异"
 
 | 差异项 | 类型 | 能否去掉 |
