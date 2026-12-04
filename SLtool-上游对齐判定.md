@@ -427,3 +427,30 @@ rename(newTmpPath, filePath);
    代价是偏离上游原生 NSExtension，且要另解后台终止链。
 
 先拿 0.6.169 的 `diag.mmap` errno 数据，再决定走哪条。
+
+### 刷新型安装的版本错位：`latest` 同名 asset + CDN 缓存
+
+用户用 SLtool 自身「刷新应用」、填构建直链来装，不是手动下载 IPA。这条链路本身
+没问题，问题出在发布侧：
+
+`build.yml` 每次 `gh release delete latest` + `gh release create latest`，
+asset 文件名固定为 `SLtool.ipa`。**URL 始终是同一个**
+（`releases/download/latest/SLtool.ipa`），内容却被覆盖。GitHub 的下载 302
+虽然带 `Cache-Control: no-cache`，但最终 asset 走 `objects.githubusercontent.com`，
+同名覆盖后仍可能取到旧文件。
+
+实测 `?t=<timestamp>` 破缓存**无效**：302 的 `Location` 会把 query 丢掉，重定向到
+不带参数的同一路径。
+
+结果就是：0.6.168 于 20:36 发布，用户 20:40 刷新，装到的仍是 0.6.167——
+而 `diag.pass` 正是 0.6.168 才加的，于是日志里那一行"消失"，看起来像代码没生效。
+
+对策（0.6.171 起）：
+
+1. `build.yml` 在发布 `latest` 之外，额外 `gh release create "v$VERSION"`，
+   asset URL 带版本号，是全新路径，不受同名覆盖影响。
+2. `LiveProcessLauncher.isAvailable` 的 trace 增加 `version=%@ build=%@`，
+   日志第一行就能确认跑的是哪一版，不用再靠"有没有某行诊断"反推。
+
+验证方式：装完后看 `sl-multitask-trace.log` 首行 `isAvailable: appex=1 version=…`，
+与 Release 页版本一致再继续判断。
