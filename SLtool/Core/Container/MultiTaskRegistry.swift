@@ -27,7 +27,10 @@ final class MultiTaskRegistry {
     }
 
     /// 同时最多几个窗口。每个窗口 200MB 起步，再多普通设备扛不住。
-    static let maxConcurrent = 2
+    /// 由设置页的「窗口上限」（1...4）控制，这里只做范围夹取。
+    static var maxConcurrent: Int {
+        min(4, max(1, AppModel.shared.settings.multiTaskLimit))
+    }
 
     private let storeKey = "multiTask.windows"
     private(set) var entries: [Entry] = []

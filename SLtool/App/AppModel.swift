@@ -58,6 +58,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var cacheItemSizes: [CacheItem: Int64] = [:]
 
     private var cancellables = Set<AnyCancellable>()
+    /// 内存警告次数：第一次只记录，之后才回收最小化的后台窗口（分级处理）
+    private var memoryWarningCount = 0
     /// 由「用 SLtool 打开」传进来的 IPA
     @Published var pendingImportURL: URL?
     /// 由 sltool://launch?bundle=… 传进来的容器应用标识（桌面图标 / 快捷指令）
@@ -104,16 +106,12 @@ final class AppModel: ObservableObject {
         observeMemoryPressure()
     }
 
-    /// 内存警告只记录，不结束窗口。
+    /// 分级内存策略。
     ///
-    /// 这里原本是「收到警告就 SIGKILL 全部多窗口」。实测这是「窗口打开几秒变白」
-    /// 的直接原因：拉起一个 guest 要几百 MB 的映射和初始化，宿主几乎必然在启动
-    /// 后的几秒内收到一次内存警告，于是刚起来的 guest 被宿主自己杀掉；
-    /// FBScene 收不到任何 diff，窗口就停在白底上，快捷栏图标也跟着失效。
-    ///
-    /// 上游 LiveContainer 全仓库没有任何「内存警告杀窗口」的逻辑：多任务进程的
-    /// 生死交给系统 jetsam，用户也可以在「设置 - 容器 - 多窗口」手动结束。
-    /// 这里与上游保持一致，只留一条可查的日志。
+    /// 不再「收到警告就 SIGKILL 全部多窗口」：实测宿主拉起 guest 后几乎必然收到
+    /// 一次警告，全杀会让刚起来的 guest 停白底（FBScene 收不到 diff）。
+    /// 现在第一次只记录；从第二次开始只回收**最小化**的后台窗口，
+    /// 用户正在看的前台窗口始终保留，生死交给系统 jetsam。
     private func observeMemoryPressure() {
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
                                                object: nil,
@@ -121,7 +119,14 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 let count = MultiTaskRegistry.shared.liveEntries().count
                 guard count > 0 else { return }
-                LogStore.shared.warn("收到内存警告（\(count) 个多窗口仍在运行，未主动结束；交由系统回收）")
+                self.memoryWarningCount += 1
+                if self.memoryWarningCount == 1 {
+                    LogStore.shared.warn("收到内存警告（\(count) 个多窗口仍在运行，暂不回收）")
+                    return
+                }
+                let reclaimed = SLMultitaskDock.shared.reclaimMinimizedWindows()
+                LogStore.shared.warn("收到内存警告（第 \(self.memoryWarningCount) 次）："
+                    + "回收后台窗口 \(reclaimed.count) 个，剩余 \(count - reclaimed.count) 个")
             }
         }
     }

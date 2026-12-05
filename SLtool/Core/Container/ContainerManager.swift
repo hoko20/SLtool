@@ -18,6 +18,23 @@ struct ContainerIPAMeta {
     let version: String
 }
 
+/// 单个应用的启动方式。
+enum ContainerLaunchMode: String, Codable, CaseIterable, Identifiable {
+    /// 经典：宿主重签后自重启，guest 接管当前进程，全屏运行。
+    case classic
+    /// 独立窗口：LiveProcess.appex 起子进程，宿主里托管可拖动的虚拟窗口。
+    case window
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic: return "经典（全屏）"
+        case .window: return "独立窗口"
+        }
+    }
+}
+
 /// 容器里的一个应用（已解包到 App 私有目录）
 struct ContainerApp: Codable, Identifiable, Hashable {
     var bundleIdentifier: String
@@ -47,6 +64,8 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var favorite: Bool? = nil
     /// 无插件启动：用于判断启动崩溃是不是插件引起的（A/B 开关）
     var noTweaks: Bool? = nil
+    /// 这个应用的启动方式。nil = 跟随全局设置。
+    var launchMode: ContainerLaunchMode? = nil
 
     // id 不能只用 bundleIdentifier：旧版本/恢复备份可能留下同一 bundleID 的两条记录，
     // ForEach 遇到重复 id 会原地复用行 —— 表现就是「删掉一条它还显示」。
@@ -215,6 +234,13 @@ final class ContainerManager: ObservableObject {
     func toggleFavorite(_ app: ContainerApp) {
         guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
         apps[index].favorite = app.favorite != true
+        save()
+    }
+
+    /// 设置单个应用的启动方式。传 nil 表示跟随全局设置。
+    func setLaunchMode(_ mode: ContainerLaunchMode?, for app: ContainerApp) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        apps[index].launchMode = mode
         save()
     }
 
@@ -735,6 +761,21 @@ final class ContainerManager: ObservableObject {
         let dir = root.appendingPathComponent(app.folder, isDirectory: true)
         let contents = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return contents.first { $0.pathExtension == "app" }
+    }
+
+    /// 独立窗口的前置条件：appex 是直接 dlopen guest 主程序，没有经典启动那套
+    /// dylibify + 重签兜底。必须先完成过一次经典启动，否则拉起来只是空转进程。
+    /// 返回 nil 表示可以直接用 appex 拉起。
+    func windowLaunchBlocker(for app: ContainerApp) -> String? {
+        guard let bundle = appBundleURL(for: app) else {
+            return "找不到 \(app.name) 的应用包，请重新导入"
+        }
+        let info = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any]
+        let patchRevision = info?["LCPatchRevision"] as? Int ?? 0
+        guard patchRevision >= 7, SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
+            return "\(app.name) 还没完成容器化签名。请先点一次「启动」，正常进入后再用「在新窗口打开」。"
+        }
+        return nil
     }
 
     /// 把容器里的应用交给 LiveContainer 运行时启动。

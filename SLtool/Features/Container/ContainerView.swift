@@ -281,7 +281,7 @@ struct ContainerView: View {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
                 // guest 失败重拉后 RootView 会把本页切到前台，必须保证错误一定被消费展示。
                 if let message = manager.consumeLaunchError() {
-                    presentError(message)
+                    presentLaunchError(message)
                 }
                 model.syncContainerCertificateIfAvailable()
                 // 登录了却还没有证书时现在补一次：没有证书就判不出「宿主与 guest 是否同一身份」，
@@ -303,7 +303,7 @@ struct ContainerView: View {
                 // 而是回到这里。必须把错误补上，否则用户只会看到按钮转一圈又恢复。
                 launching = nil
                 if let message = manager.consumeLaunchError() {
-                    presentError(message)
+                    presentLaunchError(message)
                 }
             }
             // 删除确认改成独立的 fullScreenCover：
@@ -381,8 +381,8 @@ struct ContainerView: View {
         }
         .contextMenu {
             // 多窗口默认关闭（每开一个窗口就是一份常驻 guest 运行时）。
-            // 入口受设置页「容器 - 多窗口」开关控制。
-            if model.settings.multiTaskEnabled {
+            // 入口受设置页「容器 - 多窗口」开关控制；默认启动方式选了独立窗口时也算开启。
+            if model.settings.multiTaskEnabled || model.settings.launchMode == .window {
                 Button {
                     openInNewWindow(app)
                 } label: {
@@ -465,6 +465,17 @@ struct ContainerView: View {
         errorBody = message
         withAnimation(.easeOut(duration: 0.2)) { error = message }
         LogStore.shared.containerError(message)
+    }
+
+    /// 冷启动时错误来自上一条 guest 日记，`lastFailureApp` 还是空的。
+    /// 从启动快照取回上次尝试的 bundle id，让弹窗里的「再试一次」可用。
+    private func presentLaunchError(_ message: String) {
+        if lastFailureApp == nil,
+           let bundle = LaunchDiagnostics.lastGuestBundleID(),
+           let app = manager.existingApp(bundleIdentifier: bundle) {
+            lastFailureApp = app
+        }
+        presentError(message)
     }
 
     /// 底部这张卡默认收起成一行。「已导入几个 / 占多大」是有用的，但签名与续签说明
@@ -800,29 +811,45 @@ struct ContainerView: View {
 
     // MARK: - 动作
 
+    /// 启动接管结果。
+    private enum WindowLaunchOutcome {
+        /// 已经接管（成功拉起，或切回已有窗口）
+        case started
+        /// 条件不具备，可以安全回退到经典启动
+        case fallback
+        /// 暂时不能启动（有窗口正在拉起 / 已达上限）。
+        /// 这时绝不能回退经典 —— 经典启动会 terminateAll 把已有窗口一起杀掉。
+        case blocked
+    }
+
     /// 在独立进程里再开一个 guest（多任务）。
     /// 单进程模型下同一个 guest 只能跑一份，这里是另起 LiveProcess 进程，
     /// 二者数据互通（同一个 Data 容器），互不影响 UI。
-    private func openInNewWindow(_ app: ContainerApp) {
-        guard model.settings.multiTaskEnabled else {
+    /// - Parameter primary: 来自主按钮的启动。此时不受「多窗口」开关限制，
+    ///   条件不满足也不弹错误，由返回值告诉调用方是否回退。
+    @discardableResult
+    private func openInNewWindow(_ app: ContainerApp, primary: Bool = false) -> WindowLaunchOutcome {
+        guard primary || model.settings.multiTaskEnabled else {
             presentError("多窗口没有开启。到「设置 - 容器 - 多窗口」打开后再试。")
-            return
+            return .blocked
         }
         guard LiveProcessLauncher.isAvailable() else {
-            presentError("当前安装包里没有多任务组件（PlugIns/LiveProcess.appex）。需要 0.6.89 及以后的版本，并且是用这个包重新安装过的。")
-            return
+            if primary {
+                toast = "当前安装包没有多任务组件，改用经典方式启动"
+            } else {
+                presentError("当前安装包里没有多任务组件（PlugIns/LiveProcess.appex）。需要 0.6.89 及以后的版本，并且是用这个包重新安装过的。")
+            }
+            return .fallback
         }
         // 启动是异步的，登记表要等 appex 回调才写入。连点两下会绕过
         // 「已存在窗口」检查，各起一个进程，多花约 200MB 内存。
         guard multiTaskLaunching == nil else {
-            presentError("正在打开另一个多窗口，请等它完成后再次操作。")
-            return
-        }
-        // 启动前先卡上限：每个窗口都是一份完整 guest 运行时，
-        // 让它无限开下去一定会被系统按内存压力直接杀掉。
-        guard MultiTaskRegistry.shared.liveEntries().count < MultiTaskRegistry.maxConcurrent else {
-            presentError("最多同时开 \(MultiTaskRegistry.maxConcurrent) 个窗口。请先到「设置 - 容器 - 多窗口」结束一个。")
-            return
+            if primary {
+                toast = "正在打开另一个窗口，请稍后再试"
+            } else {
+                presentError("正在打开另一个多窗口，请等它完成后再次操作。")
+            }
+            return .blocked
         }
         // 同一个应用只允许一个独立窗口。之前重复点会把同一份数据容器起两个进程：
         // 各占约 200MB，快捷栏只能绑定最后一个，前一个变成没人管的孤儿进程。
@@ -832,31 +859,56 @@ struct ContainerView: View {
         }) {
             launcher.bringToFront()
             withAnimation { toast = "\(app.name) 已在独立窗口运行，已切回该窗口" }
-            return
+            return .started
         }
         // 登记表里有、但本进程已经没有对应窗口：宿主重启后留下的孤儿进程。
         // 清掉再重新启动，避免用户被“已在运行”卡住又找不到窗口。
         for stale in existingEntries {
             MultiTaskRegistry.shared.terminate(stale)
         }
-        guard let bundle = manager.appBundleURL(for: app) else {
-            presentError("找不到 \(app.name) 的应用包")
-            return
+        // 启动前先卡上限。达到上限时优先回收最小化的后台窗口，
+        // 而不是直接把用户挡回去；没有可回收的才提示。
+        var liveCount = MultiTaskRegistry.shared.liveEntries().count
+        if liveCount >= MultiTaskRegistry.maxConcurrent {
+            let reclaimed = SLMultitaskDock.shared.reclaimMinimizedWindows(
+                limit: liveCount - MultiTaskRegistry.maxConcurrent + 1)
+            if let name = reclaimed.first {
+                withAnimation { toast = "已结束后台窗口 \(name) 以腾出内存" }
+            }
+            liveCount = MultiTaskRegistry.shared.liveEntries().count
         }
-        guard let data = manager.dataDirectory(for: app) else {
-            presentError("找不到 \(app.name) 的数据容器")
-            return
+        guard liveCount < MultiTaskRegistry.maxConcurrent else {
+            if primary {
+                toast = "窗口已达上限（\(MultiTaskRegistry.maxConcurrent)），请先结束一个后台窗口"
+            } else {
+                presentError("最多同时开 \(MultiTaskRegistry.maxConcurrent) 个窗口。请先到「设置 - 容器 - 多窗口」结束一个。")
+            }
+            return .blocked
         }
         // 多窗口是把 guest 主程序直接 dlopen 进 appex，没有宿主启动路径那套
         // dylibify + 重签兜底。没跑过普通启动的包还是 MH_EXECUTE / 旧签名，
         // 硬拉只会得到一个空转进程。先要求完成一次普通启动。
-        let appInfo = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any]
-        let patchRevision = appInfo?["LCPatchRevision"] as? Int ?? 0
-        guard patchRevision >= 7, SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
-            presentError("\(app.name) 还没完成容器化签名。请先点一次「启动」，正常进入后再用「在新窗口打开」。")
-            return
+        if let blocker = manager.windowLaunchBlocker(for: app) {
+            if primary {
+                toast = "首次启动先完成容器化，正在用经典方式启动"
+            } else {
+                presentError(blocker)
+            }
+            return .fallback
+        }
+        guard let bundle = manager.appBundleURL(for: app),
+              let data = manager.dataDirectory(for: app) else {
+            if primary {
+                toast = "找不到应用包或数据容器，改用经典方式启动"
+            } else {
+                presentError("找不到 \(app.name) 的应用包或数据容器")
+            }
+            return .fallback
         }
         let launcher = LiveProcessLauncher()
+        // 主按钮进来的窗口直接最大化，和经典启动的观感一致；
+        // 长按菜单「在新窗口打开」保留小窗，方便同时看多个应用。
+        launcher.launchMaximized = primary
         multiTaskLaunchers.append(launcher)
         withAnimation { multiTaskLaunching = app.name }
         // 和 LiveContainer 一样：点「在新窗口打开」的那一刻就把图标挂到快捷栏，
@@ -892,6 +944,7 @@ struct ContainerView: View {
                 }
             }
         }
+        return .started
     }
 
     private func presentDelete(_ app: ContainerApp) {
@@ -976,6 +1029,16 @@ struct ContainerView: View {
         // 新一轮启动：丢掉上一次的诊断文件，免得分享出来的是旧现场
         diagnosticURL = nil
         defer { launching = nil }
+        // 按应用/全局设置选启动方式。只有明确「可以回退」时才走经典启动；
+        // 已有窗口正在拉起或已达上限时直接返回，避免经典启动把窗口一起结束。
+        if (app.launchMode ?? model.settings.launchMode) == .window {
+            switch openInNewWindow(app, primary: true) {
+            case .started, .blocked:
+                return
+            case .fallback:
+                break
+            }
+        }
         do {
             // 首次运行需要 dylibify + 用证书重签，可能要几秒
             try await manager.launch(app)

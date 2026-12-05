@@ -129,6 +129,30 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         launcher.terminate()
     }
 
+    /// 内存压力 / 窗口达上限时回收最小化的后台窗口。
+    /// 只动 `minimized == true` 的窗口：用户当前看不见，回收不会打断正在看的应用；
+    /// 前台窗口一律保留（旧版「收到内存警告就杀全部」正是白屏的直接原因）。
+    /// - Parameter limit: 最多回收几个，默认不限。
+    /// - Returns: 被回收窗口的名字。
+    @discardableResult
+    func reclaimMinimizedWindows(limit: Int = .max) -> [String] {
+        guard limit > 0 else { return [] }
+        var reclaimed: [String] = []
+        for entry in apps where entry.minimized {
+            guard reclaimed.count < limit, let launcher = entry.launcher else { continue }
+            // 先让登记表把 pid 摘掉（SIGKILL + 同步移除记录），
+            // 再收起窗口，避免窗口还要等 1.5s 判活才消失。
+            if let record = MultiTaskRegistry.shared.liveEntries()
+                .first(where: { $0.pid == launcher.pid }) {
+                MultiTaskRegistry.shared.terminate(record)
+            }
+            launcher.terminate()
+            remove(id: entry.id)
+            reclaimed.append(entry.name)
+        }
+        return reclaimed
+    }
+
     /// 原生 pan 手势：直接改 hosting view 的 frame，不经过 SwiftUI 手势 →
     /// 布局 → 再改 frame 的回环，所以跟手、没有延迟；同时支持 2D 自由移动。
     private var panStartFrame: CGRect?

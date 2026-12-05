@@ -688,6 +688,8 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
 
     self.windowController = window;
     self->_pid = pid;
+    // 主按钮启动：直接落到最大化，避免先出现小窗再放大。
+    if (self.launchMaximized) [window maximizeWindow];
     SLMultiTaskTrace(@"装饰窗口已创建 pid=%d frame=%@ parent=%@ window=%@",
                      pid, NSStringFromCGRect(window.view.frame),
                      NSStringFromClass(rootVC.class), NSStringFromClass(hostWindow.class));

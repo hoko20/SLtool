@@ -101,6 +101,19 @@ enum LaunchDiagnostics {
         return lines.joined(separator: "\n")
     }
 
+    /// 启动快照里记录的 guest bundle id。
+    /// 冷启动时错误来自上一条 guest 日记，此时界面上没有「刚点过的应用」，
+    /// 用它把失败弹窗的「再试一次」接回具体的应用，避免还要用户自己再找一遍。
+    static func lastGuestBundleID() -> String? {
+        let path = AppPaths.support.appendingPathComponent("last-launch.txt").path
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") where line.hasPrefix("guest.id=") {
+            let value = line.dropFirst("guest.id=".count)
+            return value.isEmpty ? nil : String(value)
+        }
+        return nil
+    }
+
     /// 写到 Documents 下并返回 URL，供 ShareLink / 分享面板使用
     static func write(error: String, app: ContainerApp?) -> URL? {
         let text = text(error: error, app: app)

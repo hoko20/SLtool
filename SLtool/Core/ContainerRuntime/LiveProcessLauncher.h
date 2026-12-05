@@ -42,6 +42,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setMinimized:(BOOL)minimized;
 
 @property (nonatomic, readonly) pid_t pid;
+/// 窗口创建后直接最大化（主按钮启动时用；从菜单手动多开则保持小窗）
+@property (nonatomic) BOOL launchMaximized;
 @property (nonatomic, readonly, nullable) UIWindow *guestWindow;
 @property (nonatomic, readonly, copy) NSString *dataUUID;
 /// 窗口被关闭（用户点关闭按钮 / 宿主主动 terminate）后回调，主线程

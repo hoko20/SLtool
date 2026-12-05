@@ -251,6 +251,35 @@ struct SettingsView: View {
             }
             .tint(SLTheme.accent)
 
+            // 单应用的启动方式可以在应用设置页单独覆盖。
+            Picker(selection: binding(\.launchMode)) {
+                ForEach(ContainerLaunchMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("默认启动方式")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("经典：全屏运行，只在宿主进程里跑；独立窗口：每个应用一个子进程，可切后台保留。还没完成首次容器化的应用会自动改用经典方式。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
+
+            Stepper(value: binding(\.multiTaskLimit), in: 1...4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("窗口上限：\(model.settings.multiTaskLimit)")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("达到上限时优先回收最小化的后台窗口。每个窗口常驻一份完整运行时，按设备内存选择。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
+
             // 正在跑的多窗口：能看见、能单独结束。没有这一块，
             // 用户开了窗口之后既不知道占了多少，也没有地方关。
             if model.settings.multiTaskEnabled, !runningMultiTasks.isEmpty {
@@ -285,7 +314,7 @@ struct SettingsView: View {
         } header: {
             Text("容器")
         } footer: {
-            Text("多窗口会为每个窗口常驻一份完整运行时（200MB 起），切后台只是挂起、内存不释放；内存紧张时系统会直接杀掉，进度可能丢失。这里最多同时开 \(MultiTaskRegistry.maxConcurrent) 个。")
+            Text("多窗口会为每个窗口常驻一份完整运行时（200MB 起），切后台只是挂起、内存不释放；内存紧张时系统会直接杀掉，进度可能丢失。窗口上限可在上方调整（1–4 个）。")
         }
     }
 

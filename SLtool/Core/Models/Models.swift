@@ -170,6 +170,12 @@ struct Settings: Codable {
     /// 默认关闭 —— 每个窗口是一份完整的 guest 运行时（dyld + 框架 + 应用堆），
     /// 常驻内存且切后台只是挂起、不会退出，不用时白占内存。
     var multiTaskEnabled: Bool = false
+    /// 同时最多几个独立窗口（1...4）。每个窗口都常驻一份完整运行时，
+    /// 给用户一个直接的内存阀门，默认 2。
+    var multiTaskLimit: Int = 2
+    /// 全局启动方式。默认经典单开：独立窗口每个都要常驻一份完整 guest 运行时，
+    /// 内存紧张时反而更容易被系统直接杀掉。
+    var launchMode: ContainerLaunchMode = .classic
     var overrideTunnelPeerIP: String = ""
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
@@ -229,6 +235,8 @@ struct Settings: Codable {
         selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
         multiTaskEnabled = try c.decodeIfPresent(Bool.self, forKey: .multiTaskEnabled) ?? false
+        multiTaskLimit = try c.decodeIfPresent(Int.self, forKey: .multiTaskLimit) ?? 2
+        launchMode = try c.decodeIfPresent(ContainerLaunchMode.self, forKey: .launchMode) ?? .classic
         overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
         deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000

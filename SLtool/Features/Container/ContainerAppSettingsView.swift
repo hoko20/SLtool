@@ -17,6 +17,8 @@ struct ContainerAppSettingsView: View {
     @State private var enabledModulesCount = 0
     @State private var noTweaks = false
     @State private var useLCBundleId = false
+    /// 这个应用的启动方式；nil = 跟随全局设置
+    @State private var launchMode: ContainerLaunchMode?
     @State private var error: String?
 
     private var identity: (matched: Bool, source: String)? {
@@ -164,6 +166,27 @@ struct ContainerAppSettingsView: View {
                         }
                     }
                     .tint(SLTheme.accent)
+
+                    Picker(selection: Binding(get: { launchMode },
+                                              set: { value in
+                        launchMode = value
+                        manager.setLaunchMode(value, for: app)
+                    })) {
+                        Text("跟随设置（\(model.settings.launchMode.title)）")
+                            .tag(nil as ContainerLaunchMode?)
+                        ForEach(ContainerLaunchMode.allCases) { mode in
+                            Text(mode.title).tag(mode as ContainerLaunchMode?)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("启动方式")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("独立窗口会另起一个子进程（可切后台保留），内存占用更高；没有完成首次容器化的应用仍会用经典方式启动。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 } header: {
                     Text("兼容性")
                 } footer: {
@@ -228,6 +251,7 @@ struct ContainerAppSettingsView: View {
                 enabledModulesCount = AppTweakStore.enabledModuleNames(for: app).count
                 noTweaks = AppTweakStore.isNoTweaks(for: app)
                 useLCBundleId = AppTweakStore.usesLCBundleId(for: app)
+                launchMode = manager.apps.first(where: { $0.id == app.id })?.launchMode
             }
             .confirmationDialog("清空 \(app.name) 的数据？",
                                 isPresented: $confirmClearData,
