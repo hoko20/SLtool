@@ -5,6 +5,7 @@
 
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <errno.h>
 #import <signal.h>
 #import <unistd.h>
 
@@ -21,6 +22,12 @@
 @property (nonatomic, strong, nullable) id hostingController;
 @property (nonatomic) NSInteger resizeDebounceToken;
 @property (nonatomic) BOOL isAppTerminationCleanUpCalled;
+/// 注册 settings diff action 的那个宿主 scene。只在它上面注销，
+/// 不能用 viewDidMoveToWindow 里的 self.view.window（那时已经是 nil）。
+@property (nonatomic, weak, nullable) UIScene *registeredHostScene;
+/// 上一次强制拉回前台的时刻，避免「写 settings → diff → 再写」的风暴。
+@property (nonatomic) CFTimeInterval lastForegroundReassertTime;
+- (UIScene *)hostSceneForSettingsDiff;
 @end
 
 @implementation SLAppSceneViewController
@@ -48,9 +55,22 @@
     return self;
 }
 
-/// 上游 337-339，原样：只用 getpgid 判活，没有 kill(pid,0) 双判活、没有重试。
+/// 上游 337-339 的判据是 `getpgid(pid) > 0`，但那只在「宿主对 appex 有进程可见性」
+/// 时成立（上游包里有 get-task-allow，而且 appex 由同一个 NSExtension 对象拉起）。
+/// SLtool 的包会被各种自签工具重签，企业证书 / 重写 entitlements 的包装完之后
+/// getpgid 常常返回 -1 EPERM —— 上游那一行就会把活着的 guest 判成死，
+/// 于是第一次 settings diff 就 destroyScene：窗口还在，内容变白。
+///
+/// 这里用「存在性探测 + 上游判据」的组合，且 EPERM 明确算活着：
+///   kill(pid, 0) == 0    → 进程存在
+///   errno == EPERM       → 进程存在，只是没权限发信号
+///   getpgid(pid) > 0     → 上游判据，兜底
 - (BOOL)isAppRunning {
-    return _pid > 0 && getpgid(_pid) > 0;
+    if (_pid <= 0) return NO;
+    errno = 0;
+    if (kill(_pid, 0) == 0) return YES;
+    if (errno == EPERM) return YES;
+    return getpgid(_pid) > 0;
 }
 
 #pragma mark - 场景托管（逐行对照上游 AppSceneViewController.m setUpAppPresenter 121-239）
@@ -122,8 +142,12 @@
     NSString *presenterID = SLSceneObject(presenter, @"identifier");
     if (presenterID.length > 0) self.sceneID = presenterID;
 
-    // 上游 129-143：初始 settings 只写 foreground=YES / level=1 等，
-    // 不写 deactivationReasons（上游只在 PiP 的 setBackgroundNotificationEnabled 里写）。
+    // 上游 129-143 的初始 settings 只有 foreground=YES / level=1，没有 deactivationReasons：
+    // 上游有 PiPManager，进出画中画时会用 setBackgroundNotificationEnabled: 把它清零。
+    // SLtool 没有 PiP 这条路径，初始值如果留着系统给的「后台原因位」，子场景一创建
+    // 就是 deactivated 状态 —— guest 的 UIWindow 画完启动页就停住，表现为「开几秒白屏」。
+    // 所以初始 block 里直接写 0；值和上游 setBackgroundNotificationEnabled: 的
+    // hosting 分支完全一致（foreground=YES; deactivationReasons=0），不是新语义。
     void (^updateSceneSettings)(id) = ^(SLSLApplicationSceneSettings *settings) {
         settings.canShowAlerts = YES;
         Class cornerClass = SLPrivateClass(@"BSCornerRadiusConfiguration");
@@ -139,6 +163,7 @@
         id display = SLSceneObject(UIScreen.mainScreen, @"displayConfiguration");
         if (display) settings.displayConfiguration = display;
         settings.foreground = YES;
+        settings.deactivationReasons = 0;
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
         settings.statusBarDisabled = YES;
@@ -177,11 +202,11 @@
     sceneView.layer.position = CGPointZero;
 
     // 上游 238：注册 settings diff action。
-    UIScene *hostScene = self.view.window.windowScene
-        ?: UIApplication.sharedApplication.keyWindow.windowScene;
+    UIScene *hostScene = [self hostSceneForSettingsDiff];
     SEL registerSel = NSSelectorFromString(@"_registerSettingsDiffActionArray:forKey:");
     if ([hostScene respondsToSelector:registerSel] && self.sceneID.length > 0) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(hostScene, registerSel, @[self], self.sceneID);
+        self.registeredHostScene = hostScene;
     }
 
     if (self.onSceneSetUp) self.onSceneSetUp(nil);
@@ -274,7 +299,77 @@
     }
 }
 
-#pragma mark - scene 事件（逐行对照上游 250-260）
+#pragma mark - scene 事件（上游 250-260 + 白屏修正）
+
+- (UIScene *)hostSceneForSettingsDiff {
+    UIScene *scene = self.view.window.windowScene;
+    if (scene) return scene;
+    if (self.registeredHostScene) return self.registeredHostScene;
+    UIWindow *key = UIApplication.sharedApplication.keyWindow;
+    if (!key) {
+        for (UIWindow *window in UIApplication.sharedApplication.windows) {
+            if (window.rootViewController) { key = window; break; }
+        }
+    }
+    return key.windowScene;
+}
+
+/// 上游 AppSceneViewController.setBackgroundNotificationEnabled: 的 hosting 分支原文：
+/// 直接往真实 FBScene 写 foreground=YES; deactivationReasons=0。
+/// 这里只在「窗口可见 + 进程活着」时调用，不做任何后台保活。
+- (void)assertSceneForeground {
+    if (self.isAppTerminationCleanUpCalled || !self.presenter) return;
+    if (!self.isAppRunning) return;
+    if (!self.contentView || !self.contentView.window || self.contentView.hidden) return;
+
+    id scene = SLSceneObject(self.presenter, @"scene");
+    SEL updateSel = NSSelectorFromString(@"updateSettingsWithBlock:");
+    if (![scene respondsToSelector:updateSel]) return;
+    ((void (*)(id, SEL, id))objc_msgSend)(scene, updateSel,
+        ^(SLSLApplicationSceneSettings *settings) {
+            settings.foreground = YES;
+            settings.deactivationReasons = 0;
+        });
+}
+
+/// 系统把子场景当后台处理时（foreground=NO 或 deactivationReasons 非 0），
+/// guest 的 UIWindow 会停在最后一帧 / 直接变白，而进程还活着 —— 这就是
+/// 「窗口开几秒白屏」在场景层的成因。上游在 iOS 18+ 靠 hostingController
+/// 自己维持前台，SLtool 的宿主题材不同（自签、无 PiP、appex 无完整 entitlement），
+/// 系统会在场景真正连上之后补一次「后台」diff。
+/// 这里只在系统主动给出 diff 的那一次纠正，不挂定时器、不轮询。
+- (void)reassertForegroundIfNeededFromSettings:(id)baseSettings {
+    if (self.isAppTerminationCleanUpCalled || !baseSettings) return;
+
+    // 只有宿主自己在前台时，子场景被判成后台才是"错的"。
+    // 用户切走 App 时子场景本来就该跟着降级，这时不能拉回（否则等于给 guest 做 PiP 保活）。
+    UIApplication *app = UIApplication.sharedApplication;
+    if (app.applicationState != UIApplicationStateActive) return;
+    UIScene *hostScene = [self hostSceneForSettingsDiff];
+    if (hostScene && hostScene.activationState != UISceneActivationStateForegroundActive) return;
+
+    BOOL deactivated = NO;
+    NSUInteger reasons = 0;
+    SEL fgSel = NSSelectorFromString(@"isForeground");
+    if ([baseSettings respondsToSelector:fgSel]) {
+        deactivated = !((BOOL (*)(id, SEL))objc_msgSend)(baseSettings, fgSel);
+    }
+    SEL reasonsSel = NSSelectorFromString(@"deactivationReasons");
+    if ([baseSettings respondsToSelector:reasonsSel]) {
+        reasons = ((NSUInteger (*)(id, SEL))objc_msgSend)(baseSettings, reasonsSel);
+    }
+    if (!deactivated && reasons == 0) return;
+
+    // 写 settings 本身会产生新的 diff。如果系统坚持把场景按回后台，
+    // 没有节流就会变成「写→diff→写」的风暴。1 秒内最多纠正一次。
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - self.lastForegroundReassertTime < 1.0) return;
+
+    self.lastForegroundReassertTime = now;
+    NSLog(@"[SLtool][scene] 系统 set deactivated（foreground=%d reasons=%lu），按上游写法拉回",
+          deactivated ? 0 : 1, (unsigned long)reasons);
+    [self assertSceneForeground];
+}
 
 - (void)_performActionsForUIScene:(UIScene *)scene
              withUpdatedFBSScene:(id)fbsScene
@@ -283,12 +378,16 @@
                  transitionContext:(id)context
                lifecycleActionType:(uint32_t)actionType {
     if (![self isAppRunning]) {
+        // 上游同款，且必须先返回：进程已经没了，下面任何 settings 写入
+        // 都只会作用在一个被销毁的场景上，窗口会停在白底。
         [self appTerminationCleanUp];
+        return;
     }
     if (!diff) return;
     SEL applySel = NSSelectorFromString(@"settingsByApplyingToMutableCopyOfSettings:");
     id baseSettings = ((id (*)(id, SEL, id))objc_msgSend)(diff, applySel, settings);
     if (!baseSettings) baseSettings = settings;
+    [self reassertForegroundIfNeededFromSettings:baseSettings];
     id newContext = [context copy];
     ((void (*)(id, SEL, id))objc_msgSend)(newContext, NSSelectorFromString(@"setActions:"), nil);
     [self.delegate slAppSceneVC:self
@@ -297,16 +396,36 @@
             lifecycleActionType:actionType];
 }
 
+/// 上游 AppSceneViewController.m 末尾：窗口离开时注销 settings diff action。
+/// 不注销的话，窗口关掉后宿主 scene 会一直持有这个 VC 并继续回调，
+/// 下一个同名场景（同一个 dataUUID）会被旧回调覆盖。
+- (void)viewDidMoveToWindow:(UIWindow *)newWindow shouldAppearOrDisappear:(BOOL)appearOrDisappear {
+    [super viewDidMoveToWindow:newWindow shouldAppearOrDisappear:appearOrDisappear];
+    if (newWindow) return;
+    SEL unregisterSel = NSSelectorFromString(@"_unregisterSettingsDiffActionArrayForKey:");
+    UIScene *hostScene = self.registeredHostScene;
+    if (self.sceneID.length > 0 && [hostScene respondsToSelector:unregisterSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(hostScene, unregisterSel, self.sceneID);
+    }
+    self.registeredHostScene = nil;
+    self.delegate = nil;
+}
+
 #pragma mark - 终止（逐行对照上游 241-248、341-365）
 
 - (void)terminate {
-    if (self.isAppRunning) {
-        kill(_pid, SIGTERM);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            kill(_pid, SIGKILL);
-        });
+    if (!self.isAppRunning) return;
+    // 沙盒里 kill() 别人家的进程经常 EPERM。启动器注入的是上游同款实现
+    // （NSExtension 的 _kill:），走扩展宿主发信号，权限一定够。
+    if (self.guestTerminationHandler) {
+        self.guestTerminationHandler();
+        return;
     }
+    kill(_pid, SIGTERM);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (kill(_pid, 0) == 0 || errno == EPERM) kill(_pid, SIGKILL);
+    });
 }
 
 - (void)appTerminationCleanUp {

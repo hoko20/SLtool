@@ -100,12 +100,16 @@ final class AppModel: ObservableObject {
         observeMemoryPressure()
     }
 
-    /// 内存警告时立即结束所有多窗口进程。
+    /// 内存警告只记录，不结束窗口。
     ///
-    /// 多窗口的每个进程都是一份完整 guest 运行时，系统挂起它并不释放内存；
-    /// 真到内存紧张时 iOS 会直接按 jetsam 杀掉，用户进度说没就没。
-    /// 与其等系统乱杀，不如我们在收到警告时主动把窗口收掉 ——
-    /// 至少结束后是"你手动重开一次"，而不是"莫名其妙闪退丢进度"。
+    /// 这里原本是「收到警告就 SIGKILL 全部多窗口」。实测这是「窗口打开几秒变白」
+    /// 的直接原因：拉起一个 guest 要几百 MB 的映射和初始化，宿主几乎必然在启动
+    /// 后的几秒内收到一次内存警告，于是刚起来的 guest 被宿主自己杀掉；
+    /// FBScene 收不到任何 diff，窗口就停在白底上，快捷栏图标也跟着失效。
+    ///
+    /// 上游 LiveContainer 全仓库没有任何「内存警告杀窗口」的逻辑：多任务进程的
+    /// 生死交给系统 jetsam，用户也可以在「设置 - 容器 - 多窗口」手动结束。
+    /// 这里与上游保持一致，只留一条可查的日志。
     private func observeMemoryPressure() {
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
                                                object: nil,
@@ -113,8 +117,7 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 let count = MultiTaskRegistry.shared.liveEntries().count
                 guard count > 0 else { return }
-                LogStore.shared.warn("收到内存警告，结束 \(count) 个多窗口进程释放内存")
-                MultiTaskRegistry.shared.terminateAll()
+                LogStore.shared.warn("收到内存警告（\(count) 个多窗口仍在运行，未主动结束；交由系统回收）")
             }
         }
     }

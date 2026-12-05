@@ -6,12 +6,14 @@
 #import <objc/message.h>
 #import <signal.h>
 #import <stdarg.h>
+#include <errno.h>
 #import <sys/stat.h>
 #import <sys/types.h>
 #import <unistd.h>
 #include <notify.h>
 
 #import "SLDecoratedAppSceneViewController.h"
+#import "SLAppSceneViewController.h"
 #import "SLVirtualWindowsHostView.h"
 #import "LivePlugInSupport/LivePlugInServer.h"
 #import "LCSharedUtils.h"
@@ -392,6 +394,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     };
     ((void (*)(id, SEL, id))objc_msgSend)(item, NSSelectorFromString(@"setUserInfo:"), userInfo);
 
+    __weak typeof(self) weakSelf = self;
     __block NSError *requestError = nil;
     SLLiveProcessCancelBlock cancel = ^(NSUUID *identifier, NSError *error) {
         requestError = error;
@@ -403,6 +406,15 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
         SLMultiTaskTrace(@"NSExtension 请求中断");
         // 此刻 appex 已经退出，guest journal 落盘完毕，把尾部带进 trace。
         SLDumpGuestJournalTail();
+        // 上游 AppSceneViewController.m:99-101：中断 = 进程没了，立刻走场景清理。
+        // 少了这一句，进程死掉后窗口会一直停在白底（没有任何 settings diff 会来）。
+        LiveProcessLauncher *strongSelf = weakSelf;
+        SLDecoratedAppSceneViewController *window = strongSelf.windowController;
+        if (window) {
+            [window.appSceneVC appTerminationCleanUp];
+        } else {
+            strongSelf->_pid = 0;
+        }
     };
     ((void (*)(id, SEL, id))objc_msgSend)(extension,
         NSSelectorFromString(@"setRequestInterruptionBlock:"), interrupt);
@@ -417,7 +429,6 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     // 只有 NSExtension 真的失败时，回退函数里才启动 XPC。
     NSError *serverError = nil;
 
-    __weak typeof(self) weakSelf = self;
     __block NSInteger attempts = 0;
     __block void (^beginRequest)(void);
 
@@ -601,6 +612,34 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
                                                              hostView:hostingView
                                                                   pid:pid];
     __weak typeof(self) weakSelf = self;
+    // 窗口「关闭」按钮最终会走到 appSceneVC.terminate。上游用的是
+    // `[self.extension _kill:SIGTERM]`：由扩展宿主发信号，权限一定够；
+    // 沙盒里直接 kill(pid, …) 对 appex 经常 EPERM，表现就是点了关闭没反应、
+    // 窗口停在白底上。这里把上游那条路注入进去，拿不到就退回 kill()。
+    window.appSceneVC.guestTerminationHandler = ^{
+        LiveProcessLauncher *launcher = weakSelf;
+        if (!launcher) return;
+        id ext = launcher.extension;
+        SEL killSel = NSSelectorFromString(@"_kill:");
+        BOOL viaExtension = (ext != nil) && [ext respondsToSelector:killSel];
+        void (^send)(int) = ^(int sig) {
+            if (viaExtension) {
+                ((void (*)(id, SEL, int))objc_msgSend)(ext, killSel, sig);
+            } else {
+                kill(pid, sig);
+            }
+        };
+        send(SIGTERM);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            LiveProcessLauncher *target = weakSelf;
+            if (!target) return;
+            if (target->_pid > 0 && (kill(target->_pid, 0) == 0 || errno == EPERM)) {
+                send(SIGKILL);
+            }
+        });
+    };
+
     window.onReady = ^(NSError * _Nullable error) {
         LiveProcessLauncher *strongSelf = weakSelf;
         if (!error && strongSelf) {

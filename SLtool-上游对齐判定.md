@@ -454,3 +454,80 @@ asset 文件名固定为 `SLtool.ipa`。**URL 始终是同一个**
 
 验证方式：装完后看 `sl-multitask-trace.log` 首行 `isAvailable: appex=1 version=…`，
 与 Release 页版本一致再继续判断。
+
+## 10. 0.6.184：多任务窗口「开几秒白屏」的宿主侧三个成因
+
+用户复现：点「在新窗口打开」→ 窗口出现 → 几秒后内容变白、快捷栏图标仍在。
+
+这次不再靠猜，逐条对照上游 `LiveContainerSwiftUI/MultitaskSupport`（当前 main 与
+`tools/upstream_reference/` 逐字节一致）后，定位到三处**SLtool 独有**的写法，
+它们各自都能单独造成这个现象：
+
+### 10.1 内存警告时宿主自己 SIGKILL 全部多窗口（根因）
+
+`AppModel.observeMemoryPressure()` 收到 `didReceiveMemoryWarningNotification`
+就 `MultiTaskRegistry.terminateAll()`。
+
+为什么必现：拉起一个 guest 要几百 MB 的映射与初始化，宿主几乎必然在窗口出现的
+几秒内收到一次内存警告。于是刚起来的 guest 被**宿主自己**杀掉。
+FBScene 不会因为"客户端进程没了"主动发 settings diff，
+`_performActionsForUIScene` 不会触发，`appTerminationCleanUp` 也就不执行 ——
+窗口留在屏幕上，只剩 UIStackView 的 `systemBackground` 白底，快捷栏图标还在。
+
+上游事实：`rg 'didReceiveMemoryWarning|terminateAll' /tmp/upsrc` 零命中，
+LiveContainer 全仓库没有"内存压力杀窗口"的逻辑。
+
+修复：只记日志，不结束进程（`AppModel.swift`）。账号切换时的 `terminateAll`
+保留，那是用户主动动作。
+
+### 10.2 初始 settings 缺 `deactivationReasons = 0`
+
+上游 129-143 的初始 block 确实不写它，因为上游有 PiPManager：
+`setBackgroundNotificationEnabled:` 的 hosting 分支会写
+`foreground=YES; deactivationReasons=0`。SLtool 没有 PiP 这条路径，
+系统给子场景的初始"后台原因位"就没人清 —— 场景一创建就是 deactivated，
+guest 画完启动页就停住。
+
+修复：初始 block 补 `settings.deactivationReasons = 0`（值与上游
+`setBackgroundNotificationEnabled:` 完全一致，不是新语义）；并且
+`_performActionsForUIScene` 收到系统主动给出的 deactivation diff 时，
+用同一句写回拉一次。**只在宿主自己前台（applicationState==Active 且
+宿主 scene 是 foregroundActive）时才拉**，用户切走 App 时不拉，
+避免把普通窗口做成 PiP 保活。不挂任何定时器、不轮询。
+
+### 10.3 进程死了窗口不知道（白底一直挂着）
+
+上游 `AppSceneViewController.m:99-101` 的 `setRequestInterruptionBlock:`
+第一句就是 `[weakSelf appTerminationCleanUp]`。SLtool 把扩展对象搬到了
+`LiveProcessLauncher`，中断回调只 dump 了 journal，**没有清理场景** ——
+于是 guest 无论因为什么原因退出，窗口都停在白底。
+
+修复：
+- `LiveProcessLauncher` 的中断回调里调用窗口的 `appTerminationCleanUp`；
+- 窗口侧加一个**只做收尾**的 1.5s 判活（连续 2 次判死才动手），
+  与 0.6.160 删掉的「0.8/2/4s 定时强拉前台」不是一回事：
+  它不写 foreground、不保活，只负责在进程确实没了时关窗口；
+- `isAppRunning` 从上游的 `getpgid(pid)>0` 单判据改成
+  `kill(pid,0)==0 || errno==EPERM || getpgid>0`。自签包被重写 entitlements 后
+  `getpgid` 可能返回 `-1 EPERM`，上游那一行会把活着的 guest 判成死，
+  第一次 diff 就 `destroyScene` —— 同样表现为"窗口还在、内容变白"。
+
+### 10.4 顺手补齐的两处上游行为
+
+| 项 | 上游 | 0.6.183 | 0.6.184 |
+|---|---|---|---|
+| `viewDidMoveToWindow:shouldAppearOrDisappear:` 注销 diff action | 有 | 无 | 有（用注册时的 hostScene 注销，`self.view.window` 在那时已是 nil） |
+| 结束 guest 的方式 | `[extension _kill:SIGTERM]` | `kill(pid, SIGTERM)`（沙盒常 EPERM，点关闭无反应） | 优先 `_kill:`，失败退回 `kill()` |
+
+### 10.5 下次真机怎么确认是哪一条
+
+`sl-multitask-trace.log` / Console 里看三类行：
+
+| 日志 | 含义 |
+|---|---|
+| `收到内存警告（N 个多窗口仍在运行，未主动结束…）` | 10.1 的触发时机确实在启动后几秒内出现过 |
+| `[SLtool][scene] 系统 set deactivated（foreground=0 reasons=…），按上游写法拉回` | 10.2 成立：系统确实把子场景置后台了 |
+| `[SLtool][window] guest 已退出（连续 2 次判死），关闭窗口而不是留白底` | guest 真的死了；窗口不再留白，接着查 `sl-crash.log` / `sl-guest.log` 的死因 |
+
+三条都没出现、但画面仍然白：问题不在场景层，按第 9 节的 `diag.*` 通道继续查
+JITLess 改道（`diag.mmap` 的 errno 位）。

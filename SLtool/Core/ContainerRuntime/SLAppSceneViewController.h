@@ -56,6 +56,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)isAppRunning;
 - (void)terminate;
 
+/// 上游 AppSceneViewController.setBackgroundNotificationEnabled: 的 hosting 分支
+/// 只做一件事：直接往真实 FBScene 写 foreground=YES + deactivationReasons=0。
+/// 这里把它独立出来，用于
+///   1. 场景 settings diff 报告了 deactivation（系统把我们的子场景当后台）之后的拉回；
+///   2. 窗口从最小化恢复时。
+/// 只在「进程还活着 + 窗口可见」时执行，不会凭空造前台状态。
+- (void)assertSceneForeground;
+
+/// 结束 guest 的方式。默认是 kill(pid, SIGTERM/SIGKILL)，但沙盒里对别人家的
+/// 进程发信号经常 EPERM。启动器会注入上游同款实现（NSExtension 的 _kill:），
+/// 走扩展宿主发信号，权限一定够。
+@property (nonatomic, copy, nullable) void (^guestTerminationHandler)(void);
+
 /// 上游 appTerminationCleanUp：销毁场景、invalidate hosting、通知 delegate。
 /// 只应由「进程真的退出」或「用户点关闭」触发。
 - (void)appTerminationCleanUp;

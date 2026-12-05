@@ -20,6 +20,10 @@
 @property (nonatomic) CGRect pinchStartFrame;
 @property (nonatomic) BOOL didExit;
 @property (nonatomic) BOOL readyReported;
+/// 只做收尾的判活定时器：guest 进程真的没了就把窗口关掉。
+/// 不做「定时强拉前台」那种保活（那才是偏离上游的补丁）。
+@property (nonatomic, strong, nullable) NSTimer *exitWatchdog;
+@property (nonatomic) NSInteger missedLivenessChecks;
 - (void)setupDecoratedView;
 - (CGRect)usableMaxFrame;
 - (void)updateMaximizedSafeAreaWithSettings:(SLSLApplicationSceneSettings *)settings;
@@ -30,6 +34,9 @@
 - (void)resizeByPinch:(UIPinchGestureRecognizer *)sender;
 - (void)applyWindowSize:(CGSize)size;
 - (void)updateOriginalFrame;
+- (void)startExitWatchdog;
+- (void)stopExitWatchdog;
+- (void)checkGuestLiveness;
 @end
 
 @implementation SLDecoratedAppSceneViewController
@@ -68,6 +75,7 @@
             SLDecoratedAppSceneViewController *strongSelf = weakSelf;
             if (!strongSelf || strongSelf.readyReported) return;
             strongSelf.readyReported = YES;
+            if (!error) [strongSelf startExitWatchdog];
             if (strongSelf.onReady) strongSelf.onReady(error);
         };
         [self setupDecoratedView];
@@ -258,7 +266,55 @@
     });
 }
 
+#pragma mark - 收尾判活（只关窗口，不保活）
+
+/// guest 进程被系统杀掉（jetsam / 自身崩溃 / 用户从设置页结束）时，FBScene 不会
+/// 主动发一个「客户端没了」的 diff，`_performActionsForUIScene` 也就不会被调用，
+/// 窗口会一直停在白底上 —— 这正是「开几秒白屏」的第二半：进程死了但窗口不知道。
+/// 上游靠 NSExtension 的 requestInterruptionBlock 兜这一下；SLtool 的扩展对象
+/// 在启动器里，已经补上了回调（见 LiveProcessLauncher）。这里的定时器是最后一道：
+/// 只判活、只关窗口，连续两次判死才动手，判据用 isAppRunning（含 EPERM=活着）。
+- (void)startExitWatchdog {
+    if (self.exitWatchdog || self.didExit) return;
+    __weak typeof(self) weakSelf = self;
+    self.exitWatchdog =
+        [NSTimer scheduledTimerWithTimeInterval:1.5
+                                       repeats:YES
+                                         block:^(NSTimer * _Nonnull timer) {
+        [weakSelf checkGuestLiveness];
+    }];
+}
+
+- (void)stopExitWatchdog {
+    [self.exitWatchdog invalidate];
+    self.exitWatchdog = nil;
+    self.missedLivenessChecks = 0;
+}
+
+- (void)dealloc {
+    // 定时器由 runloop 持有，VC 先走掉的话没人 invalidate，会一直空转。
+    [_exitWatchdog invalidate];
+}
+
+- (void)checkGuestLiveness {
+    if (self.didExit) {
+        [self stopExitWatchdog];
+        return;
+    }
+    if ([self.appSceneVC isAppRunning]) {
+        self.missedLivenessChecks = 0;
+        return;
+    }
+    self.missedLivenessChecks += 1;
+    if (self.missedLivenessChecks < 2) return;
+    [self stopExitWatchdog];
+    NSLog(@"[SLtool][window] guest 已退出（连续 %ld 次判死），关闭窗口而不是留白底",
+          (long)self.missedLivenessChecks);
+    [self.appSceneVC appTerminationCleanUp];
+}
+
 - (void)slAppSceneVCAppDidExit:(SLAppSceneViewController *)vc {
+    [self stopExitWatchdog];
     if (self.didExit) return;
     self.didExit = YES;
 
@@ -345,6 +401,10 @@
     self.view.alpha = 1;
     self.view.transform = CGAffineTransformIdentity;
     [self.view.superview bringSubviewToFront:self.view];
+    // 收起时场景会被系统降级成后台（窗口不在层级上），恢复后必须把
+    // foreground/deactivationReasons 写回去，否则画面停在收起前那一帧/白底。
+    [self.appSceneVC assertSceneForeground];
+    [self.appSceneVC updateFrameWithSettingsBlock:nil];
     if (self.onMinimized) self.onMinimized(NO);
 }
 
