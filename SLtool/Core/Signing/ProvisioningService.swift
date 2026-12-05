@@ -228,45 +228,56 @@ final class ProvisioningService {
         let listed = (try? await portal.listProvisioningProfiles(for: team, session: session)) ?? []
         let old = listed.filter { $0.bundleIdentifier == bundleID }
 
+        /// 成功后清理旧文件。`old` 是申请前拉的列表，不含刚签发的这份。
+        func cleanupOldProfiles() async {
+            for item in old {
+                guard let profileID = item.identifier else { continue }
+                _ = try? await portal.deleteProvisioningProfile(profileID: profileID,
+                                                                team: team,
+                                                                session: session)
+            }
+        }
+
+        // 和 ensureProfile 一样走「团队级」申请：让 Apple 按团队现有的证书/设备
+        // 自动生成，不手传 device ID。手传会撞上 35 号错误
+        // （There are no current IOS devices on this team matching the provided device IDs），
+        // 因为设备列表里的标识未必和本地 UDID 一致；团队级由服务端自己匹配。
+        LogStore.shared.info("重新签发描述文件 \(bundleID)…")
+        do {
+            let profile = try await portal.downloadProvisioningProfile(for: appID,
+                                                                       isTeamProfile: true,
+                                                                       type: .iOS,
+                                                                       team: team,
+                                                                       session: session)
+            let hasCert = profile.certificates.contains {
+                $0.serialNumberHex.lowercased() == certificateSerial.lowercased()
+            }
+            let hasDevice = profile.deviceIDs.contains(udid)
+            if hasCert && hasDevice && profile.expirationDate > Date() {
+                await cleanupOldProfiles()
+                return profile
+            }
+            LogStore.shared.warn("团队级描述文件不含本地证书或设备，改为按证书显式创建")
+        } catch {
+            LogStore.shared.warn("团队级申请失败，回退显式创建：\(error.localizedDescription)")
+        }
+
+        // 回退路径：显式指定证书/设备。设备标识不一致时这里可能报 35，
+        // 只作为团队级申请失败后的兜底。
         let resolvedCertID = try await resolveCertificateID(serial: certificateSerial,
                                                             provided: certificateID,
                                                             team: team,
                                                             session: session)
         let resolvedDeviceID = try await ensureDevice(udid: udid, team: team, session: session)
-
-        LogStore.shared.info("重新签发描述文件 \(bundleID)…")
-        let profile: ProvisioningProfile
-        do {
-            profile = try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
+        LogStore.shared.info("手动创建描述文件…")
+        let profile = try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
                                                                  appID: appID,
                                                                  certificateIDs: [resolvedCertID],
                                                                  deviceIDs: [resolvedDeviceID],
                                                                  type: .iOS,
                                                                  team: team,
                                                                  session: session)
-        } catch {
-            // 门户限制同一 App ID 的描述文件数量时，先清旧再重试一次。
-            // 只有走到这一步才删除，正常路径不会提前动旧文件。
-            LogStore.shared.warn("描述文件创建失败，清理旧文件后重试：\(error.localizedDescription)")
-            for item in old {
-                guard let profileID = item.identifier else { continue }
-                _ = try? await portal.deleteProvisioningProfile(profileID: profileID, team: team, session: session)
-            }
-            profile = try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
-                                                                 appID: appID,
-                                                                 certificateIDs: [resolvedCertID],
-                                                                 deviceIDs: [resolvedDeviceID],
-                                                                 type: .iOS,
-                                                                 team: team,
-                                                                 session: session)
-        }
-
-        // 新文件已经拿到，旧文件可以安全清掉。
-        // `old` 是创建之前拉的列表，里面不可能包含刚签发的这份。
-        for item in old {
-            guard let profileID = item.identifier else { continue }
-            _ = try? await portal.deleteProvisioningProfile(profileID: profileID, team: team, session: session)
-        }
+        await cleanupOldProfiles()
         return profile
     }
 }
