@@ -79,19 +79,11 @@ struct SettingsView: View {
                 teamRow(account: account)
 
                 NavigationLink {
-                    AccountCredentialsView()
-                } label: {
-                    SLRow(icon: "key.fill",
-                          title: "账号授权文件",
-                          subtitle: "重装后免登录，可浏览 / 导出 / 导入")
-                }
-
-                NavigationLink {
-                    AccountVaultView()
+                    AccountCenterView()
                 } label: {
                     SLRow(icon: "key.viewfinder",
-                          title: "多账号保险库",
-                          subtitle: "已保存 \(model.vaultEntries.count) 个 Apple ID，切换免重登")
+                          title: "账号与授权",
+                          subtitle: "已保存 \(model.vaultEntries.count) 个 Apple ID · 切换 / 导入 / 导出")
                 }
 
                 // 添加账号：登录成功后自动存进保险库，当前账号不会丢
@@ -130,11 +122,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
 
                 NavigationLink {
-                    AccountCredentialsView()
+                    AccountCenterView()
                 } label: {
-                    SLRow(icon: "key.fill",
-                          title: "导入账号授权文件",
-                          subtitle: "已有 JSON 的话可以免登录恢复")
+                    SLRow(icon: "key.viewfinder",
+                          title: "账号与授权",
+                          subtitle: "导入已有授权文件，或恢复保存过的账号")
                 }
             }
         } header: {
