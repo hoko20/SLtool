@@ -13,6 +13,9 @@
 #include <unistd.h>
 #include <math.h>
 #include <stdlib.h>
+#if __has_include(<os/proc.h>)
+#include <os/proc.h>
+#endif
 #import <objc/message.h>
 
 /// LCBootstrap.m 里实现，用于把 NSBundle.mainBundle / CFBundleGetMainBundle 换回宿主
@@ -761,6 +764,16 @@ static void SLGuestStartupHook(void) {
     NSString *dataDir = [dataRoot stringByAppendingPathComponent:uuid];
     if (![fm createDirectoryAtPath:dataDir withIntermediateDirectories:YES attributes:nil error:error]) return nil;
     return uuid;
+}
+
++ (NSString *)processMemorySummary {
+    unsigned long long available = 0;
+#if __has_include(<os/proc.h>)
+    available = (unsigned long long)os_proc_available_memory();
+#endif
+    unsigned long long phys = [NSProcessInfo processInfo].physicalMemory;
+    return [NSString stringWithFormat:@"avail=%lluMB phys=%lluMB",
+            available / (1024 * 1024), phys / (1024 * 1024)];
 }
 
 + (BOOL)isGuestSignatureValid:(NSString *)bundlePath {

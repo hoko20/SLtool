@@ -816,6 +816,10 @@ final class ContainerManager: ObservableObject {
             //    不一致才装 fcntl 豁免把加载推过去。
             SLContainerRuntime.setGuestIdentityMatched(identityMatched)
 
+            // 5.4 单开启动会重启宿主，多开窗口必然一起消失；先把它们结束掉，
+            //     每个 appex 约占 200MB，遗留进程会让 guest boot 阶段被 jetsam 无信号终止。
+            MultiTaskRegistry.shared.terminateAll()
+
             // 5.5 落一份「启动快照」。guest 被内核无信号掐死时，用户态什么都留不下，
             //     只能靠宿主在启动前写下的这些事实还原现场（宿主/guest 各自身份、签名结构）。
             writeLaunchSnapshot(app: app,
@@ -955,6 +959,9 @@ final class ContainerManager: ObservableObject {
         lines.append("env LP_HOME_PATH=\(ProcessInfo.processInfo.environment["LP_HOME_PATH"] ?? "-")")
         lines.append("env LC_HOME_PATH=\(ProcessInfo.processInfo.environment["LC_HOME_PATH"] ?? "-")")
         lines.append("loadMode=\(loadMode)")
+        // boot 阶段无信号终止的另一大来源是 jetsam：把启动瞬间的可用内存也记下来，
+        // 下次就能区分「amfid 拒绝执行」还是「内存超限」。
+        lines.append("mem=\(SLContainerRuntime.processMemorySummary())")
         try? lines.joined(separator: "\n").write(to: launchSnapshotURL,
                                                   atomically: true,
                                                   encoding: .utf8)

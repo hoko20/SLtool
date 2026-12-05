@@ -69,6 +69,9 @@ extern NSString *const SLGuestRestartDidFailNotification;
 /// dylibify 会改写 Mach-O 头部，必须用同一张证书重新签名后才能 dlopen。
 + (BOOL)isGuestSignatureValid:(NSString *)bundlePath;
 
+/// 当前进程可用内存摘要（MB）。写进启动快照，用来判断 boot 阶段被掐是否因为内存超限。
++ (NSString *)processMemorySummary;
+
 /// 上一次 guest 启动是否失败。宿主冷启动后据此自动跳回 APP 页展示错误。
 + (BOOL)guestLaunchDidFail;
 
