@@ -142,6 +142,14 @@ final class DeviceService: ObservableObject {
         LogStore.shared.info("安装完成 \(bundleID)")
     }
 
+    /// 只把描述文件装进设备的 Profile 数据库（misagent），不重装应用。
+    /// 这是 Gnoix / SideStore 的经典刷新方式：应用本体和签名都不动。
+    func installProvisioningProfile(_ data: Data) async throws {
+        LogStore.shared.info("注入描述文件（\(data.count / 1024) KB）")
+        try await Minimuxer.shared.core.installProvisioningProfile(profile: data)
+        LogStore.shared.info("描述文件已注入")
+    }
+
     /// 为已安装应用启用 JIT（attach 调试器后由系统放开内存限制）
     func enableJIT(bundleID: String) async throws {
         try await Minimuxer.shared.core.debugApp(appId: bundleID)

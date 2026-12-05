@@ -166,6 +166,9 @@ struct Settings: Codable {
     var selfBundleIDTeam: String = ""
     /// 安装时移除应用扩展（每个扩展会占用一个 App ID）
     var stripExtensions: Bool = true
+    /// 快捷指令「续签全部应用」的提前天数：剩余天数 ≤ 该值才续签。
+    /// -1 = 不限制（每次执行都续签）。默认 3 天。
+    var shortcutRenewDays: Int = 3
     /// 多窗口：用 LiveProcess.appex 为同一个应用另起一个独立进程。
     /// 默认关闭 —— 每个窗口是一份完整的 guest 运行时（dyld + 框架 + 应用堆），
     /// 常驻内存且切后台只是挂起、不会退出，不用时白占内存。
@@ -234,6 +237,7 @@ struct Settings: Codable {
         // 老用户升级后这里为空，会自动使用当前团队 ID（推荐行为）。
         selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
+        shortcutRenewDays = try c.decodeIfPresent(Int.self, forKey: .shortcutRenewDays) ?? 3
         multiTaskEnabled = try c.decodeIfPresent(Bool.self, forKey: .multiTaskEnabled) ?? false
         multiTaskLimit = try c.decodeIfPresent(Int.self, forKey: .multiTaskLimit) ?? 2
         launchMode = try c.decodeIfPresent(ContainerLaunchMode.self, forKey: .launchMode) ?? .classic

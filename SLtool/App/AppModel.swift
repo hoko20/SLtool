@@ -1131,10 +1131,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// - Parameter selfOnlyIfDue: 快捷指令用。没到期就不重装自身 ——
-    ///   Gnoix 的自动续签同样会先看剩余天数再决定要不要动宿主。
-    ///   自身安装会覆盖重启，后台快捷指令里每次强制装一遍必然会卡。
-    func refreshAll(includeSelf: Bool = true, selfOnlyIfDue: Bool = false) async {
+    /// 手动「刷新安装」：全部重签并覆盖安装（含 SLtool 自身）。
+    /// 到期判断请用 `renewProfiles`，那条路径只换描述文件、不重装。
+    func refreshAll(includeSelf: Bool = true) async {
         guard signedIn else {
             banner = "请先登录 Apple ID"
             return
@@ -1143,11 +1142,10 @@ final class AppModel: ObservableObject {
         let targets = installed.filter { !$0.isCurrentApp && !$0.ipaFile.isEmpty }
         // 形参就叫 includeSelf，这里**不能**再用同名 let：那是重声明（编译错误），
         // 退一步说即便放行，局部变量恒等于"本机确实有自身记录"，
-        // 快捷指令传进来的 includeSelf=false 会被彻底忽略，
+        // includeSelf=false 会被彻底忽略，
         // 结果就是"只刷新应用"仍然把 SLtool 自己重签并覆盖安装、进程被杀重启。
         let hasSelfRecord = installed.contains { $0.isCurrentApp }
-        let selfDue = !selfOnlyIfDue || SelfRenew.due() != nil
-        let shouldRefreshSelf = includeSelf && hasSelfRecord && selfDue
+        let shouldRefreshSelf = includeSelf && hasSelfRecord
         guard !targets.isEmpty || shouldRefreshSelf else {
             banner = "没有需要刷新的应用"
             return
@@ -1192,6 +1190,164 @@ final class AppModel: ObservableObject {
             banner = "已刷新 \(succeeded) 个应用"
         } else {
             banner = "刷新完成：成功 \(succeeded) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
+        }
+    }
+
+    // MARK: - 只续签描述文件（不重装）
+
+    /// 给已安装应用换一份新的描述文件并注入设备（misagent），
+    /// 不重签二进制、不重装应用 —— Gnoix / SideStore 的经典刷新方式。
+    ///
+    /// - Parameters:
+    ///   - withinDays: 只处理剩余天数 ≤ 该值的应用；nil = 不限制（全部处理）。
+    ///   - includeSelf: 是否连 SLtool 自身一起续签。
+    @discardableResult
+    func renewProfiles(withinDays: Int? = nil,
+                       includeSelf: Bool = true) async -> (done: Int, failed: Int) {
+        guard signedIn else {
+            banner = "请先登录 Apple ID"
+            return (0, 0)
+        }
+        guard let pairing else {
+            banner = "请先导入配对文件"
+            return (0, 0)
+        }
+        guard activeTask == nil, bulkTotal == 0, !isBusy else {
+            banner = "已有任务正在进行，请稍后再试"
+            return (0, 0)
+        }
+
+        // 停用的应用已经不在设备上，注入描述文件没有意义。
+        let targets = installed.filter { app in
+            guard !app.isCurrentApp, !app.deactivated, !app.ipaFile.isEmpty else { return false }
+            guard let withinDays else { return true }
+            return app.daysLeft <= withinDays
+        }
+        let selfApp = installed.first { $0.isCurrentApp }
+        let renewSelf = includeSelf && selfApp.map {
+            withinDays == nil || $0.daysLeft <= (withinDays ?? 0)
+        } == true
+        guard !targets.isEmpty || renewSelf else {
+            banner = "没有需要续签的应用"
+            return (0, 0)
+        }
+
+        // 自身用的是 ContainerSigner 选出的签名身份（可能与安装应用用的证书不同），
+        // 续签自身必须按它的证书序列号去申请描述文件，否则新文件里的证书对不上签名。
+        let selfIdentity = renewSelf ? (try? ContainerSigner.signingIdentity(account: account)) : nil
+
+        bulkDone = 0
+        bulkTotal = targets.count + (renewSelf ? 1 : 0)
+        var done = 0
+        var failures: [String] = []
+
+        do {
+            let udid = try await DeviceService.shared.connect(pairing: pairing, settings: settings)
+            // 所有应用共用同一张证书：先确认它还在门户里，避免逐个重复请求。
+            let certificate = try await runWithRenewedSession { account in
+                try await CertificateService.shared.ensure(team: account.team, session: account.session)
+            }
+
+            func apply(_ profile: ProvisioningProfile, to app: InstalledApp) {
+                guard let index = installed.firstIndex(where: { $0.bundleIdentifier == app.bundleIdentifier }) else { return }
+                installed[index].expiresAt = profile.expirationDate
+                installed[index].profileUUID = profile.uuid.uuidString
+                installed[index].profileData = profile.data
+                if app.isCurrentApp {
+                    SelfRenew.recordInjectedProfile(profile)
+                }
+            }
+
+            for app in targets {
+                do {
+                    // 用户手动指定过描述文件时必须优先用它：
+                    // 自动申请的新文件不一定包含原来的 App Groups，装上去反而打不开。
+                    if let manual = app.manualProfile {
+                        guard let parsed = try? ProvisioningProfile(data: manual),
+                              parsed.expirationDate > Date() else {
+                            throw NSError(domain: "SLtool", code: -1,
+                                          userInfo: [NSLocalizedDescriptionKey: "手动描述文件已过期，请重新选择或改用「刷新安装」"])
+                        }
+                        try await DeviceService.shared.installProvisioningProfile(parsed.data)
+                        apply(parsed, to: app)
+                    } else {
+                        let profile = try await renewProfile(for: app,
+                                                             udid: udid,
+                                                             certificateSerial: certificate.serial,
+                                                             certificateID: certificate.portalID)
+                        try await DeviceService.shared.installProvisioningProfile(profile.data)
+                        apply(profile, to: app)
+                    }
+                    done += 1
+                } catch {
+                    failures.append(app.name)
+                    LogStore.shared.warn("\(app.name) 续签描述文件失败：\(error.localizedDescription)")
+                }
+                bulkDone += 1
+            }
+
+            if renewSelf, let selfApp {
+                do {
+                    if let manual = selfApp.manualProfile {
+                        // 手动描述文件优先，原因同上面的应用循环；过期就不猜、直接报错。
+                        guard let parsed = try? ProvisioningProfile(data: manual),
+                              parsed.expirationDate > Date() else {
+                            throw NSError(domain: "SLtool", code: -1,
+                                          userInfo: [NSLocalizedDescriptionKey: "手动描述文件已过期，请重新选择或改用「刷新安装」"])
+                        }
+                        try await DeviceService.shared.installProvisioningProfile(parsed.data)
+                        apply(parsed, to: selfApp)
+                    } else {
+                        guard let selfIdentity else {
+                            throw NSError(domain: "SLtool", code: -2,
+                                          userInfo: [NSLocalizedDescriptionKey: "没有可用的签名身份"])
+                        }
+                        let profile = try await renewProfile(for: selfApp,
+                                                             udid: udid,
+                                                             certificateSerial: selfIdentity.serial)
+                        try await DeviceService.shared.installProvisioningProfile(profile.data)
+                        apply(profile, to: selfApp)
+                    }
+                    done += 1
+                } catch {
+                    failures.append("SLtool 自身")
+                    LogStore.shared.warn("自身续签描述文件失败：\(error.localizedDescription)")
+                }
+                bulkDone += 1
+            }
+
+            save()
+            if failures.isEmpty {
+                banner = "已续签 \(done) 个应用的描述文件（未重装）"
+            } else {
+                banner = "续签完成：成功 \(done) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
+            }
+        } catch {
+            banner = "续签失败：\(error.localizedDescription)"
+        }
+
+        bulkTotal = 0
+        bulkDone = 0
+        return (done, failures.count)
+    }
+
+    /// 单个应用的描述文件续签：申请新文件并注入设备。
+    private func renewProfile(for app: InstalledApp,
+                              udid: String,
+                              certificateSerial: String,
+                              certificateID: String = "") async throws -> ProvisioningProfile {
+        try await runWithRenewedSession { account in
+            let appID = try await ProvisioningService.shared.ensureAppID(bundleID: app.bundleIdentifier,
+                                                                        name: app.name,
+                                                                        team: account.team,
+                                                                        session: account.session)
+            return try await ProvisioningService.shared.renewProfile(appID: appID,
+                                                                     bundleID: app.bundleIdentifier,
+                                                                     certificateSerial: certificateSerial,
+                                                                     certificateID: certificateID,
+                                                                     udid: udid,
+                                                                     team: account.team,
+                                                                     session: account.session)
         }
     }
 

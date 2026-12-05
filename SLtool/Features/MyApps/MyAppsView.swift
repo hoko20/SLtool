@@ -550,8 +550,17 @@ struct MyAppsView: View {
                     .padding(.vertical, 2)
                     .background(SLTheme.accent.opacity(0.12), in: Capsule())
                 Spacer()
-                Button {
-                    Task { await model.refreshAll() }
+                Menu {
+                    Button {
+                        Task { await model.refreshAll() }
+                    } label: {
+                        Label("刷新安装", systemImage: "arrow.down.app")
+                    }
+                    Button {
+                        Task { await model.renewProfiles() }
+                    } label: {
+                        Label("刷新续签", systemImage: "checkmark.seal")
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         if model.bulkTotal > 0 {
@@ -559,7 +568,7 @@ struct MyAppsView: View {
                             Text("刷新中 \(model.bulkDone)/\(model.bulkTotal)")
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
-                            Text("全部刷新")
+                            Text("刷新")
                         }
                     }
                     .font(.system(size: 12, weight: .medium))

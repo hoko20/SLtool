@@ -7,18 +7,9 @@ import Foundation
 private enum IntentBridge {
     static var signedIn: Bool { AppModel.shared.signedIn }
 
-    static func installedCount() -> Int { AppModel.shared.installed.count }
-
     /// 批量续签前的统一预检：设备隧道 / 可静默重登的凭据。
     static func prepareRenewal() async throws {
         try await AppModel.shared.prepareAutomationRenewal()
-    }
-
-    static func refreshAll(includeSelf: Bool) async {
-        // 原来这里是 fire-and-forget 的 Task，Intents 一返回 App 就被系统挂起，
-        // 续签跑一半断掉。改为 await，配合静音保活撑到安装结束。
-        // selfOnlyIfDue：快捷指令没到期就不重装自身，避免每次自动化都覆盖重启。
-        await AppModel.shared.refreshAll(includeSelf: includeSelf, selfOnlyIfDue: true)
     }
 
     static func refreshSelf() async throws {
@@ -51,15 +42,17 @@ private enum IntentBridge {
         return target.name
     }
 
-    /// 这次批量续签里会不会覆盖安装 SLtool 自身。
-    /// 判定和 refreshAll(selfOnlyIfDue:) 保持一致：没到期就不动自身。
-    /// 自身续签是「重签 + 重装」，installSelf 会在 2.5 秒后主动让出前台；
-    /// 后台起跑时进程没让位，installd 会一直等，快捷指令就卡住了。
-    static func selfInstallPlanned(includeSelf: Bool) -> Bool {
-        guard includeSelf,
-              AppModel.shared.installed.contains(where: { $0.isCurrentApp }),
-              SelfRenew.due() != nil else { return false }
-        return true
+    /// 只换描述文件、不重装应用；返回成功/失败数量。
+    @discardableResult
+    static func renewProfiles(includeSelf: Bool,
+                              withinDays: Int?) async -> (done: Int, failed: Int) {
+        await AppModel.shared.renewProfiles(withinDays: withinDays, includeSelf: includeSelf)
+    }
+
+    /// 快捷指令的提前天数：-1 = 不限制（每次都续签）。
+    static var shortcutRenewDays: Int? {
+        let value = AppModel.shared.settings.shortcutRenewDays
+        return value >= 0 ? value : nil
     }
 
     /// 「保持签名有效」这次会不会真的安装自身（身份不一致或快到期）。
@@ -138,11 +131,17 @@ private actor DialogBox {
     func text() -> String { value }
 }
 
+/// 续签数量回传盒：runRenew 的闭包是 @Sendable，不能直接改外面的 var。
+private actor RenewCountBox {
+    private var value: (done: Int, failed: Int) = (0, 0)
+    func set(_ newValue: (done: Int, failed: Int)) { value = newValue }
+    func get() -> (done: Int, failed: Int) { value }
+}
+
 /// Siri / 快捷指令：一键续签全部应用（含 SLtool 自身）。
 struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
     static var title: LocalizedStringResource = "续签全部应用"
-    static var description = IntentDescription("刷新所有已安装应用的签名。包含 SLtool 自身时会先打开 App 再覆盖安装（重装自身必须在前台完成）。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
-    /// 只刷新第三方应用时后台静默跑；包含自身时先切前台。隧道/配对缺失时快速返回错误。
+    static var description = IntentDescription("只更换所有已安装应用的描述文件，不重新签名、不重装应用，因此可以在后台快速完成。按「设置 → 安装 → 快捷指令续签提前天数」筛选；留空表示每次都续签。运行前需先打开 LocalDevVPN 并连上隧道。")
     static var openAppWhenRun: Bool = false
 
     @Parameter(title: "包含 SLtool 自身", default: true)
@@ -155,26 +154,29 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
         if await IntentBridge.busy() {
             return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
         }
-        let count = await IntentBridge.installedCount()
-        // 先做隧道/凭据预检：缺东西就立刻返回，不要为了一个必然失败的续签把 App 拉到前台
+        // 先做隧道/凭据预检：缺东西就立刻返回，不要白跑一遍
         do {
             try await IntentBridge.prepareRenewal()
         } catch {
             return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
-        // 自身要重装：必须切前台，否则 installd 会一直等进程让位（快捷指令卡住的根因）
-        let needsForeground = await IntentBridge.selfInstallPlanned(includeSelf: includeSelf)
+        let limit = await IntentBridge.shortcutRenewDays
+        let box = RenewCountBox()
         do {
-            try await runRenew(requireForeground: needsForeground) {
-                await IntentBridge.refreshAll(includeSelf: includeSelf)
+            // 只注入描述文件，不需要重装，也就不需要强制切前台
+            try await runRenew(requireForeground: false) {
+                let result = await IntentBridge.renewProfiles(includeSelf: includeSelf,
+                                                              withinDays: limit)
+                await box.set(result)
             }
         } catch {
             return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
-        let selfNote = includeSelf
-            ? (needsForeground ? "，含 SLtool 自身" : "，SLtool 自身未到期已跳过")
-            : ""
-        return .result(dialog: IntentDialog("续签完成，共 \(count) 个应用\(selfNote)。"))
+        let result = await box.get()
+        let limitNote = limit.map { "提前 \($0) 天" } ?? "不限天数"
+        let selfNote = includeSelf ? "，含 SLtool 自身" : ""
+        let failNote = result.failed > 0 ? "，失败 \(result.failed) 个" : ""
+        return .result(dialog: IntentDialog("续签完成：成功 \(result.done) 个\(selfNote)\(failNote)。只更换了描述文件（\(limitNote)），未重装应用。"))
     }
 }
 

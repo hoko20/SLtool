@@ -21,6 +21,7 @@ enum SelfRenew {
     private static let lastSuccessKey = "selfRenew.lastSuccess"
     private static let lastAttemptKey = "selfRenew.lastAttempt"
     private static let lastFailureKey = "selfRenew.lastFailure"
+    private static let injectedExpiryKey = "selfRenew.injectedExpiry"
 
     private static var defaults: UserDefaults { .standard }
 
@@ -85,6 +86,16 @@ enum SelfRenew {
         defaults.set(text, forKey: lastFailureKey)
     }
 
+    /// 只注入描述文件（不重装）后，宿主包里的 embedded.mobileprovision 仍是旧的。
+    /// 记下新文件的到期时间，供界面和自动续签判断使用；它比旧文件晚才生效。
+    static func recordInjectedProfile(_ profile: ProvisioningProfile) {
+        defaults.set(profile.expirationDate, forKey: injectedExpiryKey)
+    }
+
+    static var injectedExpiry: Date? {
+        defaults.object(forKey: injectedExpiryKey) as? Date
+    }
+
     // MARK: - 到期时间
 
     struct Expiry {
@@ -105,8 +116,11 @@ enum SelfRenew {
     /// 所有会「到期就开不了 App」的时间点，按先后排序
     static func expiries() -> [Expiry] {
         var list: [Expiry] = []
-        if let profile = hostProfile() {
-            list.append(Expiry(date: profile.expirationDate, label: "SLtool 的描述文件"))
+        // 注入式续签不会改写宿主的 embedded.mobileprovision，
+        // 所以取「包内文件」和「最近注入文件」里更晚的那个。
+        let embedded = hostProfile()?.expirationDate
+        if let date = [embedded, injectedExpiry].compactMap({ $0 }).max() {
+            list.append(Expiry(date: date, label: "SLtool 的描述文件"))
         }
         if let record = CertificateService.shared.stored(), !record.isExpired {
             list.append(Expiry(date: record.expiry, label: "容器签名证书"))

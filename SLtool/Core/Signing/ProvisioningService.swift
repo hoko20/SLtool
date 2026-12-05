@@ -209,4 +209,64 @@ final class ProvisioningService {
                                                           team: team,
                                                           session: session)
     }
+
+    /// 强制换一份**新的**描述文件，用于「只续签描述文件、不重装应用」。
+    ///
+    /// `ensureProfile` 会复用未过期的旧文件，这样到期时间不会往后推 ——
+    /// 对续签来说等于没续。这里直接让 Apple 重新签发一份（免费账号 7 天），
+    /// 再尽力清理同 Bundle ID 的旧文件。
+    ///
+    /// 先创建、后删除：如果创建失败，设备上原有的描述文件不受影响，
+    /// 不会出现「旧的删了、新的没拿到」导致应用打不开的窗口。
+    func renewProfile(appID: AppID,
+                      bundleID: String,
+                      certificateSerial: String,
+                      certificateID: String,
+                      udid: String,
+                      team: Team,
+                      session: Session) async throws -> ProvisioningProfile {
+        let listed = (try? await portal.listProvisioningProfiles(for: team, session: session)) ?? []
+        let old = listed.filter { $0.bundleIdentifier == bundleID }
+
+        let resolvedCertID = try await resolveCertificateID(serial: certificateSerial,
+                                                            provided: certificateID,
+                                                            team: team,
+                                                            session: session)
+        let resolvedDeviceID = try await ensureDevice(udid: udid, team: team, session: session)
+
+        LogStore.shared.info("重新签发描述文件 \(bundleID)…")
+        let profile: ProvisioningProfile
+        do {
+            profile = try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
+                                                                 appID: appID,
+                                                                 certificateIDs: [resolvedCertID],
+                                                                 deviceIDs: [resolvedDeviceID],
+                                                                 type: .iOS,
+                                                                 team: team,
+                                                                 session: session)
+        } catch {
+            // 门户限制同一 App ID 的描述文件数量时，先清旧再重试一次。
+            // 只有走到这一步才删除，正常路径不会提前动旧文件。
+            LogStore.shared.warn("描述文件创建失败，清理旧文件后重试：\(error.localizedDescription)")
+            for item in old {
+                guard let profileID = item.identifier else { continue }
+                _ = try? await portal.deleteProvisioningProfile(profileID: profileID, team: team, session: session)
+            }
+            profile = try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
+                                                                 appID: appID,
+                                                                 certificateIDs: [resolvedCertID],
+                                                                 deviceIDs: [resolvedDeviceID],
+                                                                 type: .iOS,
+                                                                 team: team,
+                                                                 session: session)
+        }
+
+        // 新文件已经拿到，旧文件可以安全清掉。
+        // `old` 是创建之前拉的列表，里面不可能包含刚签发的这份。
+        for item in old {
+            guard let profileID = item.identifier else { continue }
+            _ = try? await portal.deleteProvisioningProfile(profileID: profileID, team: team, session: session)
+        }
+        return profile
+    }
 }

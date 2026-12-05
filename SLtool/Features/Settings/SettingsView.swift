@@ -210,7 +210,43 @@ struct SettingsView: View {
                       title: "证书与容器",
                       subtitle: "创建、导出与身份对齐")
             }
+
+            // 快捷指令「续签全部应用」只换描述文件，按剩余天数决定给谁续。
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("快捷指令续签提前天数")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("剩余天数不超过该值才续签；留空表示每次执行都续签")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                TextField("不限", text: shortcutDaysBinding)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 54)
+                Text("天")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
         }
+    }
+
+    /// 天数输入：空串 = -1（不限制）。只接受数字，避免输入过程把值清成非法状态。
+    private var shortcutDaysBinding: Binding<String> {
+        Binding(get: {
+            let value = model.settings.shortcutRenewDays
+            return value >= 0 ? String(value) : ""
+        }, set: { text in
+            let digits = text.filter(\.isNumber)
+            model.settings.shortcutRenewDays = digits.isEmpty
+                ? -1
+                : min(365, max(0, Int(digits) ?? 0))
+            model.saveSettings()
+        })
     }
 
     private var sessionColor: Color {
