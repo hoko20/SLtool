@@ -380,6 +380,8 @@
             self.view.layer.borderWidth = 1;
             self.resizeHandle.alpha = 1;
             [self.view layoutIfNeeded];
+            // 动画一开始就按最终尺寸重排 guest，避免 0.3s 动画期间露出旧尺寸的白边
+            [self.appSceneVC updateFrameImmediately];
         } completion:^(BOOL finished) {
             self.isMaximized = NO;
             self.maximizeButton.image =
@@ -395,6 +397,7 @@
             CGRect maxFrame = [self usableMaxFrame];
             self.view.frame = maxFrame;
             [self.view layoutIfNeeded];
+            [self.appSceneVC updateFrameImmediately];
         } completion:^(BOOL finished) {
             self.maximizeButton.image =
                 [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle"];
@@ -410,7 +413,7 @@
     // 收起时场景会被系统降级成后台（窗口不在层级上），恢复后必须把
     // foreground/deactivationReasons 写回去，否则画面停在收起前那一帧/白底。
     [self.appSceneVC assertSceneForeground];
-    [self.appSceneVC updateFrameWithSettingsBlock:nil];
+    [self.appSceneVC updateFrameImmediately];
     if (self.onMinimized) self.onMinimized(NO);
 }
 
@@ -473,7 +476,11 @@
     }
     self.view.frame = frame;
     [self updateOriginalFrame];
-    [self.appSceneVC updateFrameWithSettingsBlock:nil];
+    // 先让约束把新尺寸同步给 appSceneVC.view，再立即写 scene 的 frame。
+    // 用防抖版本会被下一次 pan 事件顶掉 token，整个拖动过程 guest 都停在旧尺寸，
+    // 窗口右侧/底部就会一直露白。
+    [self.view layoutIfNeeded];
+    [self.appSceneVC updateFrameImmediately];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -515,23 +522,20 @@
     settings.peripheryInsets = UIEdgeInsetsZero;
     settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
 
+    // 窗口几何由用户的拖动/缩放决定，settings diff 只做边界夹取。
+    // 上游这里会用 center 重新推算 self.view.frame；切前后台时 safeAreaInsets
+    // 会变化，窗口底边跟着重算，就会出现「下边闪一下 / 露白边」。
     CGRect maxFrame = [self usableMaxFrame];
-    CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width,
-                                 self.originalFrame.origin.y * maxFrame.size.height,
-                                 self.originalFrame.size.width,
-                                 self.originalFrame.size.height);
-    CGPoint center = self.view.center;
-    CGRect frame = CGRectZero;
-    frame.size.width = MIN(newFrame.size.width, maxFrame.size.width);
-    frame.size.height = MIN(newFrame.size.height, maxFrame.size.height);
-    CGFloat oobOffset = MAX(30, frame.size.width - 30);
-    frame.origin.x = MAX(maxFrame.origin.x - oobOffset,
-                         MIN(CGRectGetMaxX(maxFrame) - frame.size.width + oobOffset,
-                             center.x - frame.size.width / 2));
+    CGRect frame = self.view.frame;
+    frame.size.width = MIN(frame.size.width, maxFrame.size.width);
+    frame.size.height = MIN(frame.size.height, maxFrame.size.height);
+    frame.origin.x = MAX(maxFrame.origin.x,
+                         MIN(frame.origin.x, CGRectGetMaxX(maxFrame) - frame.size.width));
     frame.origin.y = MAX(maxFrame.origin.y,
-                         MIN(center.y - frame.size.height / 2,
-                             CGRectGetMaxY(maxFrame) - frame.size.height));
-    self.view.frame = frame;
+                         MIN(frame.origin.y, CGRectGetMaxY(maxFrame) - frame.size.height));
+    if (!CGRectEqualToRect(frame, self.view.frame)) {
+        self.view.frame = frame;
+    }
 }
 
 @end

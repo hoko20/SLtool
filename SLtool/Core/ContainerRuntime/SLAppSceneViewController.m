@@ -29,6 +29,7 @@
 @property (nonatomic) CFTimeInterval lastForegroundReassertTime;
 - (UIScene *)hostSceneForSettingsDiff;
 - (void)hostDidBecomeActive;
+- (void)updateFrameWithSettingsBlock:(nullable void (^)(id settings))block force:(BOOL)force;
 @end
 
 @implementation SLAppSceneViewController
@@ -222,8 +223,24 @@
 
 - (void)hostDidBecomeActive {
     if (self.isAppTerminationCleanUpCalled) return;
-    [self assertSceneForeground];
-    [self updateFrameWithSettingsBlock:nil];
+    // 只有场景真的被系统降级过才写 foreground。无条件写会额外产生一次
+    // settings diff，让 guest 在回到前台时整屏重绘一帧（看起来就是闪一下白）。
+    id scene = SLSceneObject(self.presenter, @"scene");
+    id settings = SLSceneObject(scene, @"settings");
+    BOOL needsReassert = NO;
+    if ([settings respondsToSelector:NSSelectorFromString(@"isForeground")]) {
+        BOOL foreground = ((BOOL (*)(id, SEL))objc_msgSend)(
+            settings, NSSelectorFromString(@"isForeground"));
+        needsReassert = !foreground;
+    }
+    if ([settings respondsToSelector:NSSelectorFromString(@"deactivationReasons")]) {
+        NSUInteger reasons = ((NSUInteger (*)(id, SEL))objc_msgSend)(
+            settings, NSSelectorFromString(@"deactivationReasons"));
+        if (reasons != 0) needsReassert = YES;
+    }
+    if (needsReassert) [self assertSceneForeground];
+    // 立即补几何，避免回前台时窗口先出现 50ms 的白边再被内容填满
+    [self updateFrameImmediately];
 }
 
 - (void)failWithError:(NSString *)message {
@@ -238,12 +255,21 @@
 #pragma mark - settings / frame（逐行对照上游 268-335）
 
 - (void)updateFrameWithSettingsBlock:(void (^)(id))block {
+    [self updateFrameWithSettingsBlock:block force:NO];
+}
+
+- (void)updateFrameImmediately {
+    [self updateFrameWithSettingsBlock:nil force:YES];
+}
+
+- (void)updateFrameWithSettingsBlock:(void (^)(id))block force:(BOOL)force {
     __block NSInteger currentToken = ++self.resizeDebounceToken;
     dispatch_block_t queueBlock = ^{
         if (currentToken != self.resizeDebounceToken) return;
         // 上滑进多任务/切后台期间窗口几何会经过过渡值，此时不写 frame，
         // 避免 guest 内容在快照动画里反复重排（底部边缘闪动）。
-        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        // 实时缩放/前台恢复走 force，跳过这个冻结。
+        if (!force && UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
         [self updateSettingsWithBlock:^(SLSLApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
             UIWindowScene *hostScene = self.view.window.windowScene
@@ -263,7 +289,7 @@
             if (block) block(settings);
         }];
     };
-    if (self.shouldSkipDebounceOnce) {
+    if (force || self.shouldSkipDebounceOnce) {
         self.shouldSkipDebounceOnce = NO;
         queueBlock();
     } else {

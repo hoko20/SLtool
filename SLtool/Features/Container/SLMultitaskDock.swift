@@ -146,6 +146,7 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         guard let view = hosting?.view, let window else { return }
         switch gesture.state {
         case .began:
+            view.transform = .identity
             panStartFrame = view.frame
             view.superview?.bringSubviewToFront(view)
         case .changed:
@@ -158,8 +159,22 @@ final class SLMultitaskDock: NSObject, ObservableObject {
                                        size: base.size,
                                        in: window.bounds,
                                        safe: window.safeAreaInsets)
-            view.frame = CGRect(origin: origin, size: base.size)
+            // 拖动过程只改 transform（GPU 合成，不触发布局/重绘），
+            // 直接改 frame 会让里面的 SwiftUI 内容每次事件都重新布局，看起来有延迟。
+            view.transform = CGAffineTransform(translationX: origin.x - base.origin.x,
+                                               y: origin.y - base.origin.y)
         case .ended, .cancelled, .failed:
+            guard let base = panStartFrame else { return }
+            let delta = gesture.translation(in: window)
+            let target = CGPoint(x: base.origin.x + delta.x,
+                                 y: base.origin.y + delta.y)
+            let origin = clampedOrigin(target,
+                                       size: base.size,
+                                       in: window.bounds,
+                                       safe: window.safeAreaInsets)
+            // transform 归零和 frame 落位在同一次提交里完成，视觉上不会跳
+            view.transform = .identity
+            view.frame = CGRect(origin: origin, size: base.size)
             panStartFrame = nil
         default:
             break
@@ -222,9 +237,10 @@ final class SLMultitaskDock: NSObject, ObservableObject {
             + CGFloat(max(0, buttons + iconCount - 1)) * spacing
             + CGFloat(iconCount) * icon
         let width: CGFloat = 76
+        hosting.view.transform = .identity
         let screen = window.bounds
         let safe = window.safeAreaInsets
-        var frame = hosting.view.frame
+        let frame = hosting.view.frame
         // 首次出现默认贴右；之后保留用户拖到的位置，只做边界夹取。
         // 旧逻辑每次 add/remove/折叠都吸回左右边缘，看起来就像只能上下滑。
         let target = frame.isEmpty

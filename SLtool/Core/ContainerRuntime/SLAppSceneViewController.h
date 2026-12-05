@@ -49,6 +49,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateFrameWithSettingsBlock:(nullable void (^)(id settings))block;
 @property (nonatomic) BOOL shouldSkipDebounceOnce;
 
+/// 跳过防抖，立刻把当前几何写进 scene 并同步 contentView。
+/// 连续拖动缩放时每次都会顶掉防抖 token，防抖版本要等停手 50ms 才生效，
+/// 结果 guest 全程停在旧尺寸，窗口右侧/底部露出白边。
+/// 实时缩放、回到前台等场景用它。
+- (void)updateFrameImmediately;
+
 /// 场景真正建好（contentView 已拿到、settings 已 configure）或失败时回调。
 /// 上层必须用这个回调判断「窗口可用」，不能只看 PID。
 @property (nonatomic, copy, nullable) void (^onSceneSetUp)(NSError * _Nullable error);
