@@ -95,6 +95,10 @@ final class AppModel: ObservableObject {
         // 必须先于 load()：重装后 Keychain 里还留着上个安装的账号，
         // 这里先按安装 ID 判断并清掉，界面才不会显示旧保险库账号。
         InstallIdentity.reconcileKeychain()
+        // 冷启动时上一轮的窗口（decor 视图）随着宿主进程一起没了，
+        // 但 appex 进程可能还挂着，每个占约 200MB。留着不仅浪费内存，
+        // 还会让下一次 guest 启动被 jetsam 连带杀掉（表现成 boot 阶段无信号终止 / 黑屏）。
+        MultiTaskRegistry.shared.terminateAll()
         load()
         observePipeline()
         observeMemoryPressure()

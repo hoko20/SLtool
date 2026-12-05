@@ -204,6 +204,10 @@ void slGuestJournalMarkBackground(void) {
         write(gJournalFD, line, strlen(line));
         fsync(gJournalFD);   // 划掉进程前必须落盘，否则下次读不到
     }
+    // 单开模式下 SwiftUI 已经不在进程里，RootView 的 scenePhase 不会触发，
+    // 必须由 guest 自己补写宿主后台标记；否则用户划掉 App 后下次启动
+    // 仍会把 boot 阶段的终止误判成 amfid 强杀。
+    slHostSessionMarkBackgrounded();
 }
 
 void slGuestJournalWriteException(NSException *exception) {
@@ -506,9 +510,24 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
             }
         }
 
+        // 同一次失败的 journal 只报一次。用户划掉 App、重开宿主但没重试启动时，
+        // journal 还是同一条，重复报错会让人以为「每次打开都失败」。
+        BOOL alreadyReported = NO;
+        NSString *reportedPath = [gCachesDir stringByAppendingPathComponent:@"sl-journal-reported"];
+        if (beginTime > 0) {
+            NSString *reported = [NSString stringWithContentsOfFile:reportedPath
+                                                           encoding:NSUTF8StringEncoding
+                                                              error:nil];
+            alreadyReported = (reported.longLongValue == beginTime);
+        }
+        BOOL previousFailed = previous.length > 0
+            && !ended && !ranSuccessfully && !hostLeftAfterBegin;
+        BOOL staleRepeat = previousFailed && alreadyReported;
+
         NSInteger failures = slReadFailures();
         if (previous.length > 0) {
-            if (ended || ranSuccessfully || hostLeftAfterBegin) {
+            if (ended || ranSuccessfully || hostLeftAfterBegin || staleRepeat) {
+                // staleRepeat：这次只是重开宿主，并没有重新启动 guest，失败不该再累计
                 failures = 0;
             } else {
                 failures += 1;
@@ -526,12 +545,18 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
 
         gBlocked = failures >= SLMaxConsecutiveFailures;
         gPrevReport = nil;
-        if (previous.length > 0 && !ended && !ranSuccessfully && !hostLeftAfterBegin) {
+        if (previousFailed && !staleRepeat) {
             gPrevReport = slBuildFailureReport(previous, lastStage, crashed, sig, ended, reachedMain);
             if (gBlocked) {
                 gPrevReport = [[NSString stringWithFormat:
                                 @"连续 %ld 次启动失败，已暂停自动重试（避免一直闪退）。\n\n%@",
                                 (long)failures, gPrevReport] mutableCopy];
+            }
+            if (beginTime > 0) {
+                [[NSString stringWithFormat:@"%lld", beginTime] writeToFile:reportedPath
+                                                                 atomically:YES
+                                                                   encoding:NSUTF8StringEncoding
+                                                                      error:nil];
             }
         }
 
@@ -543,6 +568,7 @@ void slHostSessionMarkBackgrounded(void) {
         if (!gCachesDir) {
             gCachesDir = slCachesDirectory(NSHomeDirectory());
         }
+        // 单开模式下这段代码跑在 guest 里，gCachesDir 已由 Activate 指向宿主缓存目录
         if (!gCachesDir) return;
         NSString *markerPath = [gCachesDir stringByAppendingPathComponent:@"sl-host-backgrounded"];
         NSString *text = [NSString stringWithFormat:@"%lld", (long long)time(NULL)];
