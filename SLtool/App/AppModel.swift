@@ -474,9 +474,17 @@ final class AppModel: ObservableObject {
         }
         // 可能是「添加另一个 Apple ID」：覆盖当前账号前先把它存回保险库，
         // 否则旧账号最新的会话/证书会丢，切回来还得重新登录。
-        if let current = self.account,
-           current.account.appleID.caseInsensitiveCompare(account.appleID) != .orderedSame {
+        let switchingAccount = self.account.map {
+            $0.account.appleID.caseInsensitiveCompare(account.appleID) != .orderedSame
+        } ?? false
+        if switchingAccount {
             saveCurrentToVault()
+            // 本地证书属于上一个 Apple ID，不能带给新账号；
+            // 旧证书（含 p12）已经随保险库存好，这里只清本机现场。
+            CertificateService.shared.clearCache()
+            certificateReady = false
+            certificateExpiry = nil
+            certificateError = nil
         }
         self.account = AccountState(account: account, session: session, team: team, teams: teams)
         persist()
