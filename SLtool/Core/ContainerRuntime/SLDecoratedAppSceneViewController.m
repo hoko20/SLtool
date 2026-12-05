@@ -409,7 +409,15 @@
     self.view.hidden = NO;
     self.view.alpha = 1;
     self.view.transform = CGAffineTransformIdentity;
-    [self.view.superview bringSubviewToFront:self.view];
+    UIView *superview = self.view.superview;
+    [superview bringSubviewToFront:self.view];
+    // 兜底再显式抬 layer.zPosition。
+    // iOS 18+ 的 _UISceneHostingController 在场景激活/窗口重建时可能重排宿主
+    // 视图层级，只改 subview 顺序会出现「点了快捷图标，窗口仍在另一个窗口下面」。
+    // 用单调递增的 zPosition 保证最后一次 raise 的一定在最上面。
+    static CGFloat SLLastRaisedZPosition = 1000;
+    SLLastRaisedZPosition += 1;
+    self.view.layer.zPosition = SLLastRaisedZPosition;
     // 收起时场景会被系统降级成后台（窗口不在层级上），恢复后必须把
     // foreground/deactivationReasons 写回去，否则画面停在收起前那一帧/白底。
     [self.appSceneVC assertSceneForeground];

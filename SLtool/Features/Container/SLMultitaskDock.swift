@@ -97,11 +97,16 @@ final class SLMultitaskDock: NSObject, ObservableObject {
     func activate(id: String) {
         guard let index = apps.firstIndex(where: { $0.id == id }),
               let launcher = apps[index].launcher else { return }  // 启动中占位不可切
+        slDockTrace("dock activate id=\(id) minimized=\(apps[index].minimized) pid=\(launcher.pid)")
         if apps[index].minimized {
             apps[index].minimized = false
             launcher.setMinimized(false)
         }
         launcher.bringToFront()
+        // 快捷栏固定在 window 层，切窗口后要保持它在最上面，避免被刚抬起的窗口盖住
+        if let view = hosting?.view {
+            view.superview?.bringSubviewToFront(view)
+        }
     }
 
     /// 全部收起：进程继续跑，再点图标即可恢复。
