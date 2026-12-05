@@ -18,16 +18,21 @@ struct AnisetteServersView: View {
     @State private var showClientInfoEditor = false
     @State private var clientInfoDraft = ""
     @State private var userAgentDraft = ""
+    /// 编辑页内的二次确认：内容真的变了才弹，避免“改回去”也要求重新登录
+    @State private var showClientInfoConfirm = false
+    @State private var pendingClientInfoJSON: String?
     /// 破坏性操作统一走居中确认，避免误触清空客户端信息或删节点
     @State private var pendingAction: PendingAction?
 
     private enum PendingAction: Identifiable {
+        case applyClientInfo(json: String)
         case clearOverrides
         case clearCache
         case deleteServer(AnisetteServer)
 
         var id: String {
             switch self {
+            case .applyClientInfo: return "applyClientInfo"
             case .clearOverrides: return "clearOverrides"
             case .clearCache: return "clearCache"
             case .deleteServer(let server): return "delete:\(server.address)"
@@ -36,6 +41,7 @@ struct AnisetteServersView: View {
 
         var title: String {
             switch self {
+            case .applyClientInfo: return "应用新的客户端信息？"
             case .clearOverrides: return "清除客户端信息覆盖？"
             case .clearCache: return "清除 Anisette 缓存？"
             case .deleteServer(let server): return "删除「\(server.name)」？"
@@ -44,10 +50,16 @@ struct AnisetteServersView: View {
 
         var message: String {
             switch self {
+            case .applyClientInfo:
+                return AnisetteServersView.clientInfoChangeWarning
             case .clearOverrides:
-                return "会清空本机保存的 clientInfo / User-Agent，并清除当前节点的 ADI；下次登录需要重新同步，否则 Apple 可能返回 503。"
+                return "会清空本机保存的 clientInfo / User-Agent，并清空各节点的 ADI。"
+                    + "当前登录态会被判失效，下一次续签需要重新登录，Apple 可能要求验证码；"
+                    + "后台和快捷指令无法输入验证码。账号、证书和已安装应用不受影响。"
             case .clearCache:
-                return "会清除本机保存的各节点 ADI 与「最近可用」记录，固定节点和客户端信息不受影响；下次登录需要重新获取。"
+                return "会清除本机保存的各节点 ADI、Anisette 设备标识和「最近可用」记录，"
+                    + "相当于换一台新设备。当前登录态可能立即失效，下一次续签需要重新登录，"
+                    + "Apple 可能要求验证码。固定节点和客户端信息不受影响。"
             case .deleteServer:
                 return "只从本机列表移除这个自定义节点，不影响服务器本身；如果它正被固定，会切回自动选择。"
             }
@@ -55,11 +67,19 @@ struct AnisetteServersView: View {
 
         var confirmTitle: String {
             switch self {
+            case .applyClientInfo: return "应用并重新登录"
             case .deleteServer: return "删除"
             default: return "清除"
             }
         }
     }
+
+    /// 客户端信息变化的影响说明：二次确认和编辑页共用同一段文案，避免两处说法不一致。
+    private static let clientInfoChangeWarning = """
+    客户端信息与 User-Agent 一起决定 Apple 看到的设备指纹。换掉后当前登录态会被判失效（1100），\
+    下一次续签需要用密码重新登录，Apple 可能要求验证码；后台和快捷指令无法输入验证码。
+    账号、证书和已安装应用不会丢。内容没有变化时保存不会清空设备身份，也不需要重新登录。
+    """
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
@@ -152,7 +172,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("客户端信息")
             } footer: {
-                Text("选中节点会自动同步。点上方一栏可直接修改 clientInfo / User-Agent；保存或清除后需要重新登录。Apple 会拒绝过时或被拉黑的客户端信息，表现为 503 或无法解析的响应。\(syncNote.map { "\n" + $0 } ?? "")")
+                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹。点上方一栏可直接修改；只有内容真的变化时才会清空 ADI 并要求重新登录（Apple 可能要求验证码），内容没变则完全不影响登录态。选中节点会自动同步，同步结果与当前不一致时也会先询问。Apple 会拒绝过时或被拉黑的客户端信息，表现为 503 或无法解析的响应。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             // 登录环境原本散落在「连接与高级」里，和节点管理是同一件事，合并到这里
@@ -183,7 +203,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("登录环境")
             } footer: {
-                Text("Xcode 版本标识会随节点自动更新，也可手动改。清除缓存只丢弃各节点 ADI 与最近可用记录，不影响固定节点和客户端信息；下次登录会重新获取。")
+                Text("Xcode 版本标识会随节点自动更新，也可手动改。清除缓存会更换本机 Anisette 设备身份，当前登录态可能立即失效并要求重新验证；只有持续出现 503/401 时才需要使用。")
             }
 
             Section {
@@ -398,7 +418,7 @@ struct AnisetteServersView: View {
                 } header: {
                     Text("User-Agent")
                 } footer: {
-                    Text("通常与 clientInfo 一起由节点同步。保存后会清空该节点的 ADI，需要重新登录。")
+                    Text("通常与 clientInfo 一起由节点同步。保存后如果内容有变化，会清空各节点的 ADI 并需要重新登录一次；内容未变化则不会影响登录态。")
                 }
             }
             .navigationTitle("客户端信息")
@@ -410,6 +430,19 @@ struct AnisetteServersView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { saveClientInfoDraft() }
                 }
+            }
+            .alert("应用新的客户端信息？", isPresented: $showClientInfoConfirm) {
+                Button("取消", role: .cancel) {
+                    pendingClientInfoJSON = nil
+                }
+                Button("应用并重新登录", role: .destructive) {
+                    if let json = pendingClientInfoJSON {
+                        applyClientInfo(json)
+                    }
+                    pendingClientInfoJSON = nil
+                }
+            } message: {
+                Text(Self.clientInfoChangeWarning)
             }
         }
     }
@@ -432,19 +465,38 @@ struct AnisetteServersView: View {
         if !clientInfo.isEmpty { dict["client_info"] = clientInfo }
         if !userAgent.isEmpty { dict["user_agent"] = userAgent }
 
-        if dict.isEmpty {
-            model.settings.anisetteOverrides = ""
-        } else if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
-                  let text = String(data: data, encoding: .utf8) {
-            model.settings.anisetteOverrides = text
+        let json = Self.normalizedOverrides(dict)
+        // 内容没变（包括改错后又改回去）：不要清 ADI，也不要求重新登录
+        guard json != model.settings.anisetteOverrides else {
+            syncNote = "客户端信息没有变化，不需要重新登录"
+            error = nil
+            showClientInfoEditor = false
+            return
         }
+
+        pendingClientInfoJSON = json
+        showClientInfoConfirm = true
+    }
+
+    /// 真正应用新的客户端信息。
+    ///
+    /// 覆盖是全局的：所有节点当初都是按旧指纹签发的 ADI，一旦换指纹就全部失效，
+    /// 所以这里清空全部 ADI，而不是只清当前节点。内容没变时根本不会走到这里。
+    private func applyClientInfo(_ json: String) {
+        model.settings.anisetteOverrides = json
         model.saveSettings()
-        if let address = syncSourceAddress {
-            AnisetteService.shared.clearBlob(for: address)
-        }
-        syncNote = dict.isEmpty ? "已清除客户端信息覆盖，请重新登录" : "已保存客户端信息，请重新登录"
+        AnisetteService.shared.clearAllBlobs()
+        syncNote = "已应用新的客户端信息，请重新登录一次"
         error = nil
         showClientInfoEditor = false
+    }
+
+    /// 与保存时一致的排序 JSON，用来判断“内容是否真的变了”
+    private static func normalizedOverrides(_ dict: [String: String]) -> String {
+        guard !dict.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return "" }
+        return text
     }
 
     private var addSheet: some View {
@@ -510,13 +562,24 @@ struct AnisetteServersView: View {
         defer { syncing = false }
         do {
             let identity = try await AnisetteService.shared.fetchClientIdentity(from: address)
-            model.settings.anisetteOverrides = AnisetteService.overridesJSON(identity)
             if let version = identity.xcodeVersion, !version.isEmpty {
                 model.settings.xcodeVersion = version
             }
+            let json = AnisetteService.overridesJSON(identity)
+            let host = URL(string: address)?.host ?? address
+
+            // 同步结果与当前一致：说明本机指纹没变，不要清 ADI
+            guard json != model.settings.anisetteOverrides else {
+                model.saveSettings()
+                syncNote = "\(host) 的客户端信息与当前一致，不需要重新登录"
+                error = nil
+                return
+            }
+
+            // 真正不同：先让用户确认，避免一次点选节点就把当前登录态弄失效
             model.saveSettings()
-            AnisetteService.shared.clearBlob(for: address)
-            syncNote = "已从 \(URL(string: address)?.host ?? address) 同步，请重新登录"
+            syncNote = nil
+            pendingAction = .applyClientInfo(json: json)
             error = nil
         } catch {
             // 自动同步失败不算致命：节点仍已固定，用户还可以手动编辑或换节点
@@ -527,14 +590,14 @@ struct AnisetteServersView: View {
     /// 确认后的破坏性操作
     private func perform(_ action: PendingAction) {
         switch action {
+        case .applyClientInfo(let json):
+            applyClientInfo(json)
         case .clearOverrides:
             model.settings.anisetteOverrides = ""
             model.saveSettings()
-            // 覆盖清掉后旧 ADI 已和新指纹不一致，必须一起丢弃
-            if let address = syncSourceAddress {
-                AnisetteService.shared.clearBlob(for: address)
-            }
-            syncNote = "已清除客户端信息覆盖，请重新登录"
+            // 覆盖清掉后所有节点当初签发的 ADI 都和新指纹不一致了，必须一起丢弃
+            AnisetteService.shared.clearAllBlobs()
+            syncNote = "已清除客户端信息覆盖，请重新登录一次"
             error = nil
         case .clearCache:
             AnisetteService.shared.clearCache()

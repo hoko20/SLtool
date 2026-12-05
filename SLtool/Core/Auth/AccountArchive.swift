@@ -52,10 +52,13 @@ struct AccountArchive: Codable {
         return formatter.string(from: date)
     }
 
-    /// 需要脱敏的字段（授权令牌与 Anisette 设备标识）
+    /// 需要脱敏的字段（授权令牌、GrandSlam 长效票据与 Anisette 设备标识）
     var secrets: [String] {
         var list: [String] = [session.authToken, session.dsid]
         if let machine = session.machinePassword { list.append(machine) }
+        if let idmsToken = session.idmsToken { list.append(idmsToken) }
+        if let key = session.sessionKey { list.append(key.base64EncodedString()) }
+        if let cookie = session.identityCookie { list.append(cookie.base64EncodedString()) }
         let anisette = session.anisetteData
         list.append(contentsOf: [anisette.machineID,
                                  anisette.oneTimePassword,

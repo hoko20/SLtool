@@ -65,20 +65,41 @@ final class AuthService {
         }
     }
 
-    /// 用本机保管的密码静默重登。
+    /// 令牌过期时的统一续期入口。
     ///
-    /// GrandSlam 令牌过期（1100）时唯一能"不打扰用户"的路径：
-    /// 用新 Anisette + 已保存的密码重新走一遍 authenticate。
-    /// 设备已被该 Apple ID 信任、Anisette 与设备一致时，多数情况能直接通过；
-    /// 需要验证码时抛 `requiresTwoFactorAuthentication`，由界面引导重新登录。
-    func silentRenew(appleID: String, password: String, settings: Settings) async throws -> (account: Account, session: Session) {
+    /// 顺序对齐 Gnoix / SideStore：
+    ///   1. **长效票据**（`idmsToken + sk + c`）直接换新 App Token —— 0 密码、0 SRP、0 2FA，
+    ///      后台和快捷指令都能完成；
+    ///   2. 票据缺失或被 Apple 拒绝，才降级用本机保存的密码静默重登；
+    ///   3. 两者都不行，再把「需要重新验证」交给界面。
+    func renew(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
         let anisette = try await AnisetteService.shared.fetch(settings: settings)
         portal = Self.makePortal(settings: settings)
-        LogStore.shared.info("令牌已过期，用本机凭据静默续期：\(appleID)")
 
+        if session.hasGrandSlamTicket {
+            do {
+                let renewed = try await portal.refreshSession(session,
+                                                              anisetteData: anisette,
+                                                              xcodeVersion: settings.xcodeVersion)
+                LogStore.shared.info("长效票据续期成功（免密码、免验证码）")
+                return (account, renewed)
+            } catch {
+                LogStore.shared.warn("长效票据续期失败，降级为密码重登：\(error.localizedDescription)")
+            }
+        }
+
+        guard let saved = CredentialVault.load(preferredAppleID: account.appleID) else {
+            throw SLToolError.message("""
+            Apple 会话已过期，本机没有可用的长效票据，也没有保存密码。
+            打开 SLtool 重新登录一次（输入验证码并勾选「记住密码」），之后过期会自动续期。
+            账号、证书和已安装应用都不会丢。
+            """)
+        }
+
+        LogStore.shared.info("令牌已过期，用本机凭据静默续期：\(saved.appleID)")
         do {
-            let auth = try await portal.authenticate(appleID: appleID,
-                                                     password: password,
+            let auth = try await portal.authenticate(appleID: saved.appleID,
+                                                     password: saved.password,
                                                      anisetteData: anisette,
                                                      xcodeVersion: settings.xcodeVersion,
                                                      verificationHandler: nil)

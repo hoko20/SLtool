@@ -1393,7 +1393,7 @@ final class AppModel: ObservableObject {
             guard AuthService.isSessionExpired(error) else { throw error }
             LogStore.shared.warn("操作过程中命中 1100，静默重登后自动重试一次")
             // 把「正在自动重登」显式写出来，用户不会觉得步骤退回去了
-            setTaskSubtitle("登录态已过期，正在自动重新登录…")
+            setTaskSubtitle("登录态已过期，正在自动续期…")
             let fresh = try await renewedAccount(force: true)
             setTaskSubtitle("登录已续期，正在继续…")
             do {
@@ -1460,9 +1460,9 @@ final class AppModel: ObservableObject {
     /// "session has expired"；而这时令牌其实还能调开发者接口。用户看到的就是
     /// 「老是提示登录失效，再点一次又好了」。
     ///
-    /// 现在只在**明确知道**令牌过期（session.isExpired）时才重登；其余情况
-    /// 只换一份新 anisette 就直接用，让真正的业务请求决定会话是否有效。
-    /// 业务请求真吃到 1100 时，`runWithRenewedSession` 会走 force 路径静默重登。
+    /// 现在只在**明确知道**令牌过期（session.isExpired）时才续期：有长效票据就免密换新，
+    /// 没有才用密码重登；其余情况只换一份新 anisette 就直接用，让真正的业务请求
+    /// 决定会话是否有效。业务请求真吃到 1100 时，`runWithRenewedSession` 会走 force 路径续期。
     private func performSessionRefresh(_ current: AccountState) async throws -> AccountState {
         if current.session.isExpired {
             return try await silentReauthenticate(current, reason: "令牌已过期")
@@ -1482,25 +1482,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 用本机保存的密码静默重登。没有凭据时抛一个**操作级**错误，
-    /// 不把全局 `sessionCheck` 打成失效——账号、证书、安装记录都还在，
-    /// 只是这一次需要用户重新验证。
+    /// 用长效票据续期，票据不可用才降级密码静默重登。
+    ///
+    /// 票据刷新不需要密码、不会要求验证码，所以后台/快捷指令也能完成；
+    /// 只有票据缺失、被 Apple 拒绝，或者设备指纹被换掉时，才会退化到密码重登。
+    /// 没有可用凭据时抛一个**操作级**错误，不把全局 `sessionCheck` 打成失效——
+    /// 账号、证书、安装记录都还在，只是这一次需要用户重新验证。
     private func silentReauthenticate(_ current: AccountState, reason: String) async throws -> AccountState {
-        guard let saved = CredentialVault.load(preferredAppleID: current.account.appleID) else {
-            throw SLToolError.message("""
-            这次的 Apple 操作被判定会话过期（1100），需要重新验证一次 Apple ID。
-            账号和已安装的应用都不会丢；到「我的应用 → 账号授权文件」点「校验」，或退出后重新登录一次即可。
-            登录成功后密码会保存在本机，之后过期会自动续期，不会再反复提示。
-            """)
-        }
         do {
-            let renewed = try await AuthService.shared.silentRenew(appleID: saved.appleID,
-                                                                   password: saved.password,
-                                                                   settings: settings)
+            let renewed = try await AuthService.shared.renew(account: current.account,
+                                                             session: current.session,
+                                                             settings: settings)
             var base = current
             base.account = renewed.account
             let updated = applySession(account: renewed.account, session: renewed.session, base: base)
-            LogStore.shared.info("登录已自动续期（\(reason)），无需重新登录")
+            LogStore.shared.info("登录态已续期（\(reason)），无需重新登录")
             return updated
         } catch {
             LogStore.shared.warn("自动续期失败：\(error.localizedDescription)")
@@ -1511,11 +1507,14 @@ final class AppModel: ObservableObject {
                 // 后台不能代替用户输入验证码，提前把话说清楚，避免自动化里反复重试。
                 throw SLToolError.message("""
                 Apple 这次要求两步验证，后台无法自动输入验证码。
+                如果刚改过客户端信息或清除过 Anisette 缓存，设备指纹会变，必须重新验证一次。
                 打开 SLtool 完成一次登录（输入验证码并勾选「记住密码」），
                 之后续签会继续使用这次会话，一般不会再要求验证。
                 账号、证书和已安装应用都不会丢。
                 """)
             }
+            // AuthService 已经把「没有票据/没有密码」翻成了完整中文说明，直接透传。
+            if error is SLToolError { throw error }
             throw SLToolError.message("""
             登录会话已过期，自动续期未成功：\(error.localizedDescription)。
             账号和安装记录都还在；到登录页重新登录一次即可（这次会记住凭据，之后可自动续期）。

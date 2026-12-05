@@ -137,15 +137,21 @@ final class AnisetteService {
     func clearCache() {
         store.remove(stateKey)
         UserDefaults.standard.removeObject(forKey: "sl.anisette.identifier")
+        // 内存里还可能留着上一次的 Anisette，不清掉会立刻被下一次请求复用
+        manager.clearCache()
         LogStore.shared.info("Anisette 缓存已清除")
     }
 
-    /// 清掉某台服务器的 ADI，让下次请求重新签发（同步新的客户端信息后必须做）
-    func clearBlob(for address: String) {
+    /// 客户端信息是全局覆盖：换指纹后，所有节点当初签发的 ADI 都不再匹配。
+    func clearAllBlobs() {
         var current = state
-        current.blobs.removeValue(forKey: address)
-        if current.lastServer == address { current.lastServer = nil }
-        store.write(current, to: stateKey)
+        if !current.blobs.isEmpty {
+            current.blobs.removeAll()
+            store.write(current, to: stateKey)
+        }
+        // 即使磁盘上没有 ADI，内存缓存也可能拿到旧指纹的数据
+        manager.clearCache()
+        LogStore.shared.info("客户端信息已变化，已清空全部节点的 ADI")
     }
 
     // MARK: - 客户端信息同步

@@ -27,23 +27,7 @@ public extension DeveloperPortal {
         debugLog("[SideSign] Starting authenticate...")
         verboseLog("[SideSign] Authenticating Apple ID: \(sanitizedAppleID)")
 
-        let clientDictionary: [String: any Sendable] = [
-            "bootstrap": true,
-            "icscrec": true,
-            "pbe": false,
-            "prkgen": true,
-            "svct": customHeaders.grandSlam.service,
-            "loc": anisetteData.locale,
-            "X-Apple-Locale": anisetteData.locale,
-            "X-Apple-I-MD": anisetteData.oneTimePassword,
-            "X-Apple-I-MD-M": anisetteData.machineID,
-            "X-Mme-Device-Id": anisetteData.deviceID,
-            "X-Apple-I-MD-LU": anisetteData.localUserID,
-            "X-Apple-I-MD-RINFO": anisetteData.routingInfo,
-            "X-Apple-I-SRL-NO": anisetteData.serialNumber,
-            "X-Apple-I-Client-Time": anisetteData.clientTime,
-            "X-Apple-I-TimeZone": anisetteData.timeZone
-        ]
+        let clientDictionary = makeClientDictionary(anisetteData: anisetteData)
 
         guard let srpClient = SRPClient(),
               let publicKey = srpClient.startAuthentication()
@@ -296,10 +280,88 @@ public extension DeveloperPortal {
             machinePassword: machinePassword,
             creationDate: fetchedToken.creationDate,
             expirationDate: fetchedToken.expirationDate,
-            timeToLive: fetchedToken.timeToLive
+            timeToLive: fetchedToken.timeToLive,
+            idmsToken: idmsToken,
+            sessionKey: sessionKey,
+            identityCookie: c
         )
         let account = try await fetchAccount(session: session)
         return AuthSession(account: account, session: session)
+    }
+
+    /// 用登录时拿到的 GrandSlam 长效票据换新的 App Token。
+    ///
+    /// 与 `authenticate` 的区别：完全不碰密码、不走 SRP，因此也不会触发两步验证。
+    /// Apple 只是校验 `dsid + idmsToken + sk/c` 这组票据，再返回一份新的短效令牌。
+    /// 票据由 `Session.hasGrandSlamTicket` 判断是否齐全。
+    func refreshSession(_ session: Session,
+                        anisetteData: AnisetteData,
+                        xcodeVersion: String? = nil) async throws -> Session
+    {
+        guard let idmsToken = session.idmsToken, !idmsToken.isEmpty,
+              let sessionKey = session.sessionKey, !sessionKey.isEmpty,
+              let identityCookie = session.identityCookie, !identityCookie.isEmpty
+        else {
+            debugLog("[SideSign] refreshSession skipped: missing GrandSlam ticket fields")
+            throw DeveloperPortalError.authenticationHandshakeFailed(cause: "Missing GrandSlam ticket (idmsToken/sessionKey/identityCookie)")
+        }
+
+        let clientDictionary = makeClientDictionary(anisetteData: anisetteData)
+        let app = customHeaders.grandSlam.authApp
+
+        guard let checksum = CryptoUtilities.hmacSHA256(key: sessionKey, strings: ["apptokens", session.dsid, app]) else {
+            debugLog("[SideSign] Failed to compute apptokens checksum while refreshing session")
+            throw DeveloperPortalError.authenticationHandshakeFailed(cause: "Failed to compute apptokens checksum")
+        }
+
+        let appTokensParameters: [String: any Sendable] = [
+            "app": [app],
+            "c": identityCookie,
+            "checksum": checksum,
+            "cpd": clientDictionary,
+            "o": "apptokens",
+            "t": idmsToken,
+            "u": session.dsid
+        ]
+
+        debugLog("[SideSign] Refreshing App Token with GrandSlam ticket (no password, no SRP)")
+        let fetchedToken = try await fetchAuthToken(app: app,
+                                                    parameters: appTokensParameters,
+                                                    sessionKey: sessionKey,
+                                                    anisetteData: anisetteData)
+
+        var renewed = session
+        renewed.authToken = fetchedToken.token
+        renewed.anisetteData = anisetteData
+        if let xcodeVersion, !xcodeVersion.isEmpty {
+            renewed.xcodeVersion = xcodeVersion
+        }
+        renewed.creationDate = fetchedToken.creationDate
+        renewed.expirationDate = fetchedToken.expirationDate
+        renewed.timeToLive = fetchedToken.timeToLive
+        return renewed
+    }
+
+    /// 登录、刷新 App Token 共用的客户端指纹。两处必须完全一致，
+    /// 否则 Apple 会把刷新请求当成另一台设备。
+    private func makeClientDictionary(anisetteData: AnisetteData) -> [String: any Sendable] {
+        [
+            "bootstrap": true,
+            "icscrec": true,
+            "pbe": false,
+            "prkgen": true,
+            "svct": customHeaders.grandSlam.service,
+            "loc": anisetteData.locale,
+            "X-Apple-Locale": anisetteData.locale,
+            "X-Apple-I-MD": anisetteData.oneTimePassword,
+            "X-Apple-I-MD-M": anisetteData.machineID,
+            "X-Mme-Device-Id": anisetteData.deviceID,
+            "X-Apple-I-MD-LU": anisetteData.localUserID,
+            "X-Apple-I-MD-RINFO": anisetteData.routingInfo,
+            "X-Apple-I-SRL-NO": anisetteData.serialNumber,
+            "X-Apple-I-Client-Time": anisetteData.clientTime,
+            "X-Apple-I-TimeZone": anisetteData.timeZone
+        ]
     }
 
     func sendAuthenticationRequest(parameters requestParameters: [String: any Sendable], anisetteData: AnisetteData) async throws -> [String: any Sendable] {
