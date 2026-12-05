@@ -432,7 +432,13 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 注意落盘位置：appex 对宿主容器只有 security-scoped 读权限，
     // 往 LC_HOME_PATH 写 open(O_WRONLY|O_CREAT) 会失败（实测 journal 一直为空）。
     // App Group 才是 appex 可写、宿主也能读到同一份的共享区。
-    {
+    //
+    // 经典模式（宿主进程直接接管 guest）里 journal 在 constructor 阶段已经打开，
+    // 文件就在宿主自己的 Library/Caches。这里若再 Begin/Activate 一次，journal 会被
+    // 换到 guest 数据目录，宿主那份就永远停在 "S boot"；下次冷启动按它判断失败，
+    // 明明跑成功过的会话也会被报成「boot 阶段被系统强制终止」，失败计数还会一路上涨。
+    // 所以只在 journal 尚未打开时（appex / 原生 NSExtension）才重建。
+    if (!slGuestJournalIsActive()) {
         // 落盘位置必须同时满足：appex 能写、宿主能读。
         //  - guest 数据容器（宿主 Documents/Data/Application/<uuid>）：appex 通过宿主给的
         //    security-scoped bookmark 可写，宿主本来就有读权限 —— 唯一两边都通的目录；

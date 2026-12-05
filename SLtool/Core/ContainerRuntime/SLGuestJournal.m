@@ -725,6 +725,15 @@ void slGuestJournalAbort(void) {
     // 注意：这里也不清 gPrevReport —— 本次宿主界面还要把它显示出来
 }
 
+void slGuestJournalAcknowledge(void) {
+    // 界面已经把错误展示给用户：内存里的报告可以放下，但文件必须留着。
+    // 诊断文件要读它（阶段/调用栈），下次 Begin 也靠 reported 标记去重，
+    // 不会因为文件还在就重复报同一次失败。
+    if (gJournalFD >= 0) { close(gJournalFD); gJournalFD = -1; }
+    gPrevReport = nil;
+    gBlocked = NO;
+}
+
 void slGuestJournalClear(void) {
     if (gJournalFD >= 0) { close(gJournalFD); gJournalFD = -1; }
     gPrevReport = nil;

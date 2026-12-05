@@ -376,6 +376,20 @@ static void SLGuestStartupHook(void) {
     // 这里只读结果、不装信号处理器；真正进 guest 时再调 slGuestJournalActivate。
     slGuestJournalBegin(slHostHome.length > 0 ? slHostHome : NSHomeDirectory());
 
+    // 日记布局升级：v2 起经典模式固定写宿主 Caches。旧版本在 invokeAppMain 里把
+    // journal 切到了 guest 数据目录，宿主这份永远停在 "S boot"；不清掉的话，
+    // 升级后第一次冷启动仍会拿这份旧文件误报「boot 阶段被系统强制终止」。
+    {
+        static NSString *const layoutKey = @"slJournalLayoutVersion";
+        NSString *layout = @"2";
+        if (![[bootDefaults stringForKey:layoutKey] isEqualToString:layout]) {
+            slGuestJournalClear();
+            [bootDefaults setObject:layout forKey:layoutKey];
+            [bootDefaults synchronize];
+            NSLog(@"[SL] journal 布局升级到 %@，已清理旧日记", layout);
+        }
+    }
+
     // 上一次「已经在接管 guest、却没活下来」：意图文件还停在 entering。
     // 这是整条链上唯一一个 journal 看不到的死角（进程在 constructor 里、还没写任何阶段
     // 就被内核掐掉），以前它表现为「点了运行，App 退出，再打开什么都没有，也没有错误卡片」。
@@ -943,7 +957,9 @@ static void SLGuestStartupHook(void) {
 }
 
 + (void)acknowledgeGuestFailure {
-    slGuestJournalClear();
+    // 只标记已读：保留 journal 文件，错误详情里的「guest 阶段日记」才有内容可看。
+    // 删文件会让用户分享出来的诊断只剩一句「boot 阶段被强制终止」，没法再定位。
+    slGuestJournalAcknowledge();
     [[NSFileManager defaultManager] removeItemAtPath:SLLastLaunchErrorPath() error:nil];
     [self clearGuestLaunchState];
 }

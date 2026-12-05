@@ -77,4 +77,9 @@ void slGuestJournalAbort(void);
 /// 清掉全部状态（用户主动清除错误时调用）
 void slGuestJournalClear(void);
 
+/// 用户已经看过这次失败（界面消费完错误）时调用：只清内存状态，**保留 journal 文件**。
+/// 日记本身是下一次失败时唯一能说明「死在哪一步」的现场，删掉诊断就只剩一行结论；
+/// 重复上报靠 Begin 里的 alreadyReported 标记抑制，不需要靠删文件。
+void slGuestJournalAcknowledge(void);
+
 NS_ASSUME_NONNULL_END
