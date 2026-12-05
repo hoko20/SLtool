@@ -165,7 +165,27 @@ struct CertificateView: View {
         let usable = record.map { !$0.isExpired } ?? false
         return SLCard {
             VStack(alignment: .leading, spacing: 12) {
-                SLSectionTitle(text: "本机开发证书")
+                // 「强制换新」放到标题右上角：它是低频、危险的操作，
+                // 不该和「校验并复用」「导出证书包」并排抢注意力。
+                HStack(alignment: .center) {
+                    SLSectionTitle(text: "本机开发证书")
+                    Spacer()
+                    if record != nil {
+                        Button {
+                            confirmForceNew = true
+                        } label: {
+                            Label("换新", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(SLTheme.danger)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(SLTheme.danger.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(exportingBundle || !model.signedIn)
+                        .accessibilityLabel("强制换新证书")
+                    }
+                }
 
                 if let record = record {
                     VStack(alignment: .leading, spacing: 6) {
@@ -209,19 +229,6 @@ struct CertificateView: View {
                     }
                     .buttonStyle(.glass)
                     .disabled(exportingBundle)
-                }
-
-                // 证书有效时默认复用；只有明确需要换一张时才走这里，并二次确认。
-                if record != nil {
-                    Button {
-                        confirmForceNew = true
-                    } label: {
-                        Label("强制换新证书", systemImage: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(SLTheme.danger)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(exportingBundle || !model.signedIn)
                 }
 
                 if let exportedBundle {

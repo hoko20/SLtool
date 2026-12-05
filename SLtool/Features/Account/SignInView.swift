@@ -183,7 +183,7 @@ struct SignInView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             // 说清楚为什么要留密码：不留就只能每次过期都让用户重登一次
-            Text("登录成功后密码会存进 iOS 钥匙串，仅用于登录过期时自动续期；可在「账号授权文件」里随时清除。")
+            Text("登录成功后密码会存进 iOS 钥匙串，仅用于登录过期时自动续期；可在「账号与授权」里随时清除。")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }

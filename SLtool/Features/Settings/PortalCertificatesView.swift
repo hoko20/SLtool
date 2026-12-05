@@ -17,7 +17,6 @@ struct PortalCertificatesView: View {
     @State private var pendingRevoke: X509Certificate?
 
     private var team: Team? { model.account?.team }
-    private var session: Session? { model.account?.session }
     private var isFree: Bool { team?.type == .free }
 
     private var revokeBinding: Binding<Bool> {
@@ -193,7 +192,7 @@ struct PortalCertificatesView: View {
     }
 
     private func load() async {
-        guard let team, let session else {
+        guard model.signedIn else {
             error = "请先登录 Apple ID"
             return
         }
@@ -201,19 +200,21 @@ struct PortalCertificatesView: View {
         error = nil
         defer { loading = false }
         do {
-            certificates = try await CertificateService.shared.listCertificates(team: team, session: session)
+            // 走 AppModel 的续期通道：令牌被 Apple 提前作废（1100）时会静默重登后重试，
+            // 不再把英文的 session expired 直接显示在列表上。
+            certificates = try await model.portalCertificates()
         } catch {
             self.error = error.localizedDescription
         }
     }
 
     private func revoke(_ cert: X509Certificate) async {
-        guard let team, let session else { return }
+        guard model.signedIn else { return }
         pendingRevoke = nil
         loading = true
         defer { loading = false }
         do {
-            _ = try await CertificateService.shared.revoke(certificate: cert, team: team, session: session)
+            _ = try await model.revokePortalCertificate(cert)
             toast = "已撤销 \(cert.name)"
             await load()
         } catch {
