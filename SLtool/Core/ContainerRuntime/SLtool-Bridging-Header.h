@@ -1,4 +1,5 @@
 #import "SLContainerRuntime.h"
+#import "SLGuestJournal.h"
 #import "SLCodeSignature.h"
 #import "SLLiveContainerSigner.h"
 #import "LiveProcessLauncher.h"

@@ -433,11 +433,14 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
 
         BOOL ended = NO, crashed = NO, hasStage = NO, wentBackground = NO;
         NSInteger sig = 0;
+        long long beginTime = 0;
         NSString *lastStage = nil;
 
         if (previous.length > 0) {
             for (NSString *line in [previous componentsSeparatedByString:@"\n"]) {
-                if ([line hasPrefix:@"S "]) {
+                if ([line hasPrefix:@"BEGIN "]) {
+                    beginTime = [[line substringFromIndex:6] longLongValue];
+                } else if ([line hasPrefix:@"S "]) {
                     hasStage = YES;
                     lastStage = [line substringFromIndex:2];
                 } else if ([line hasPrefix:@"X sig="]) {
@@ -486,18 +489,44 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
         // 第一条指令就 SIGKILL，不可能收到 UIKit 的 didEnterBackground。
         BOOL ranSuccessfully = stayedAlive || wentBackground;
         BOOL reachedMain = [lastStage isEqualToString:@"entered-main"] || ranSuccessfully;
+        // 宿主在上次 guest 启动之后切过后台（随后被用户从多任务里划掉）：
+        // guest 是被系统连带终止的，停在 boot 阶段并不代表签名/内存失败。
+        // 不识别这一种，会把「用户主动退出」误报成 amfid 强杀，还会把加载策略
+        // 一级级往上推，最后变成点启动黑屏。
+        BOOL hostLeftAfterBegin = NO;
+        if (beginTime > 0) {
+            NSString *markerPath = [gCachesDir stringByAppendingPathComponent:@"sl-host-backgrounded"];
+            NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:markerPath error:nil];
+            NSDate *modified = attrs[NSFileModificationDate];
+            if (modified && modified.timeIntervalSince1970 >= (double)beginTime - 1) {
+                hostLeftAfterBegin = YES;
+            }
+            if (attrs) {
+                [[NSFileManager defaultManager] removeItemAtPath:markerPath error:nil];
+            }
+        }
+
         NSInteger failures = slReadFailures();
         if (previous.length > 0) {
-            failures = (ended || ranSuccessfully) ? 0 : failures + 1;
+            if (ended || ranSuccessfully || hostLeftAfterBegin) {
+                failures = 0;
+            } else {
+                failures += 1;
+                // 上次没跑起来（含"进了 main 立刻死"）：换下一条加载策略再试。
+                // 真的跑起来过（alive / 切后台）就不动，保持当前这条路。
+                slBumpLoadMode();
+            }
             slWriteFailures(failures);
-            // 上次没跑起来（含"进了 main 立刻死"）：换下一条加载策略再试。
-            // 真的跑起来过（alive / 切后台）就不动，保持当前这条路。
-            if (!ended && !ranSuccessfully) slBumpLoadMode();
+            if (hostLeftAfterBegin) {
+                // 因误判升上去的加载策略也一并拨回默认，避免黑屏持续
+                [NSUserDefaults.standardUserDefaults setInteger:0 forKey:slLoadModeKey];
+                [NSUserDefaults.standardUserDefaults synchronize];
+            }
         }
 
         gBlocked = failures >= SLMaxConsecutiveFailures;
         gPrevReport = nil;
-        if (previous.length > 0 && !ended && !ranSuccessfully) {
+        if (previous.length > 0 && !ended && !ranSuccessfully && !hostLeftAfterBegin) {
             gPrevReport = slBuildFailureReport(previous, lastStage, crashed, sig, ended, reachedMain);
             if (gBlocked) {
                 gPrevReport = [[NSString stringWithFormat:
@@ -506,6 +535,18 @@ void slGuestJournalBegin(NSString *hostHomeDirectory) {
             }
         }
 
+    }
+}
+
+void slHostSessionMarkBackgrounded(void) {
+    @autoreleasepool {
+        if (!gCachesDir) {
+            gCachesDir = slCachesDirectory(NSHomeDirectory());
+        }
+        if (!gCachesDir) return;
+        NSString *markerPath = [gCachesDir stringByAppendingPathComponent:@"sl-host-backgrounded"];
+        NSString *text = [NSString stringWithFormat:@"%lld", (long long)time(NULL)];
+        [text writeToFile:markerPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
 }
 

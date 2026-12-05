@@ -50,6 +50,11 @@ BOOL slGuestJournalIsActive(void);
 /// 用于一次性记录 JITLess 相关开关：hookDlopen / 证书密码 / dyld mmap 解析结果。
 void slGuestJournalWriteInfo(const char *text);
 
+/// 宿主自己切到后台时调用（RootView scenePhase == .background）。
+/// 用来区分「guest 真的启动失败」和「用户把宿主滑掉、guest 跟着被系统杀掉」：
+/// 后者会在 journal 里停在 boot 阶段，看起来和 amfid 强杀一模一样。
+void slHostSessionMarkBackgrounded(void);
+
 /// guest 收到 didEnterBackground 时调用：这是「进程真的活着跑起来过」的强证据。
 /// 内核 cs_invalid_page 在 guest 第一条指令就杀进程，绝不可能走到切后台。
 /// 用户点启动后立刻划掉 APP 时，alive 心跳可能还没到点，靠这条把「主动离开」

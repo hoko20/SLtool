@@ -77,8 +77,16 @@ struct RootView: View {
             model.autoMaintainSigning(force: true)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            model.autoMaintainSigning()
+            switch phase {
+            case .active:
+                model.autoMaintainSigning()
+            case .background:
+                // 记录「宿主自己切过后台」。用户从多任务里划掉宿主时 guest 会一起被杀，
+                // 下次启动不能把它当成 amfid 强杀误报，也不能因此升级加载策略。
+                slHostSessionMarkBackgrounded()
+            default:
+                break
+            }
         }
         .overlay { autoMaintainOverlay }
         .onOpenURL { url in

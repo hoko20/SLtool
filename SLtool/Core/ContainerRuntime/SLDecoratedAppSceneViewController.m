@@ -430,17 +430,38 @@
 
 - (void)moveWindow:(UIPanGestureRecognizer *)sender {
     if (self.isMaximized) return;
-    CGPoint point = [sender translationInView:self.view];
-    [sender setTranslation:CGPointZero inView:self.view];
-    self.view.center = CGPointMake(self.view.center.x + point.x,
-                                   self.view.center.y + point.y);
+    // 用父视图坐标：窗口自己在移动，用 self.view 会把位移反馈成新的 translation
+    UIView *space = self.view.superview ?: self.view;
+    CGPoint point = [sender translationInView:space];
+    [sender setTranslation:CGPointZero inView:space];
+
+    // 保护区域：和快捷图标一致，窗口不能被拖进状态栏 / 底部 Home 条，
+    // 否则会盖住系统手势区，返回、上滑都变得很难点。
+    CGRect bounds = [self usableMaxFrame];
+    CGRect frame = self.view.frame;
+    const CGFloat margin = 4;
+    CGFloat minX = CGRectGetMinX(bounds) + margin;
+    CGFloat minY = CGRectGetMinY(bounds) + margin;
+    CGFloat maxX = CGRectGetMaxX(bounds) - frame.size.width - margin;
+    CGFloat maxY = CGRectGetMaxY(bounds) - frame.size.height - margin;
+
+    CGFloat x = frame.origin.x + point.x;
+    CGFloat y = frame.origin.y + point.y;
+    if (maxX >= minX) x = MIN(MAX(x, minX), maxX);
+    else x = minX;
+    if (maxY >= minY) y = MIN(MAX(y, minY), maxY);
+    else y = minY;
+    frame.origin = CGPointMake(x, y);
+    self.view.frame = frame;
     [self updateOriginalFrame];
 }
 
 - (void)resizeWindow:(UIPanGestureRecognizer *)sender {
     if (self.isMaximized) return;
-    CGPoint point = [sender translationInView:self.view];
-    [sender setTranslation:CGPointZero inView:self.view];
+    // 缩放时右下角手柄在动，同样要用父视图坐标，否则越拖越迟钝
+    UIView *space = self.view.superview ?: self.view;
+    CGPoint point = [sender translationInView:space];
+    [sender setTranslation:CGPointZero inView:space];
     [self applyWindowSize:CGSizeMake(self.view.frame.size.width + point.x,
                                     self.view.frame.size.height + point.y)];
 }
@@ -507,9 +528,12 @@
 }
 
 - (void)updateMaximizedSafeAreaWithSettings:(SLSLApplicationSceneSettings *)settings {
-    UIEdgeInsets insets = self.view.window.safeAreaInsets;
-    settings.peripheryInsets = UIEdgeInsetsMake(0, insets.left, insets.bottom, insets.right);
-    settings.safeAreaInsetsPortrait = UIEdgeInsetsMake(insets.top, 0, 0, 0);
+    // 我们的最大化窗口本身已经落在宿主安全区内（usableMaxFrame 已按
+    // window.safeAreaInsets 内缩）。如果这里再把 bottom 的 34pt 作为
+    // peripheryInsets 传给 guest，guest 会在窗口内二次内缩，底部永久留一条白边；
+    // 前后台切换时 insets 变化还会让这条白边跳动。和 windowed 模式一样清零。
+    settings.peripheryInsets = UIEdgeInsetsZero;
+    settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
 }
 
 - (void)updateMaximizedFrameWithSettings:(SLSLApplicationSceneSettings *)settings {
