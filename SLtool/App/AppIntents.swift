@@ -163,7 +163,7 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
         let limit = await IntentBridge.shortcutRenewDays
         let box = RenewCountBox()
         do {
-            // 只注入描述文件，不需要重装，也就不需要强制切前台
+            // 优先只注入描述文件；注入被系统拒绝时内部会自愈为覆盖安装
             try await runRenew(requireForeground: false) {
                 let result = await IntentBridge.renewProfiles(includeSelf: includeSelf,
                                                               withinDays: limit)
@@ -176,7 +176,7 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
         let limitNote = limit.map { "提前 \($0) 天" } ?? "不限天数"
         let selfNote = includeSelf ? "，含 SLtool 自身" : ""
         let failNote = result.failed > 0 ? "，失败 \(result.failed) 个" : ""
-        return .result(dialog: IntentDialog("续签完成：成功 \(result.done) 个\(selfNote)\(failNote)。只更换了描述文件（\(limitNote)），未重装应用。"))
+        return .result(dialog: IntentDialog("续签完成：成功 \(result.done) 个\(selfNote)\(failNote)（\(limitNote)）。优先只更换描述文件；注入被系统拦截时会自动覆盖安装。"))
     }
 }
 

@@ -1239,6 +1239,8 @@ final class AppModel: ObservableObject {
         bulkDone = 0
         bulkTotal = targets.count + (renewSelf ? 1 : 0)
         var done = 0
+        /// 注入被系统拒绝后改为覆盖安装的数量
+        var healed = 0
         var failures: [String] = []
 
         do {
@@ -1280,8 +1282,17 @@ final class AppModel: ObservableObject {
                     }
                     done += 1
                 } catch {
-                    failures.append(app.name)
-                    LogStore.shared.warn("\(app.name) 续签描述文件失败：\(error.localizedDescription)")
+                    // 与 Gnoix 一致：misagent 注入被系统拒绝时不再反复重试，
+                    // 直接切「重签 + 覆盖安装」保底自愈，保证 7 天真正续上。
+                    LogStore.shared.warn("\(app.name) 描述文件注入失败，改为覆盖安装：\(error)")
+                    do {
+                        try await refresh(app: app)
+                        done += 1
+                        healed += 1
+                    } catch {
+                        failures.append(app.name)
+                        LogStore.shared.warn("\(app.name) 覆盖安装失败：\(error.localizedDescription)")
+                    }
                 }
                 bulkDone += 1
             }
@@ -1310,15 +1321,26 @@ final class AppModel: ObservableObject {
                     }
                     done += 1
                 } catch {
-                    failures.append("SLtool 自身")
-                    LogStore.shared.warn("自身续签描述文件失败：\(error.localizedDescription)")
+                    // 同上：注入失败就走覆盖安装。自身重装会重启进程，
+                    // 这是唯一能保证自身描述文件真正更新的路径。
+                    LogStore.shared.warn("自身描述文件注入失败，改为覆盖安装：\(error)")
+                    do {
+                        try await refreshSelf(forceUseTeamID: true)
+                        done += 1
+                        healed += 1
+                    } catch {
+                        failures.append("SLtool 自身")
+                        LogStore.shared.warn("自身覆盖安装失败：\(error.localizedDescription)")
+                    }
                 }
                 bulkDone += 1
             }
 
             persist()
             if failures.isEmpty {
-                banner = "已续签 \(done) 个应用的描述文件（未重装）"
+                banner = healed > 0
+                    ? "已续签 \(done) 个（其中 \(healed) 个因注入失败改为覆盖安装）"
+                    : "已续签 \(done) 个应用的描述文件（未重装）"
             } else {
                 banner = "续签完成：成功 \(done) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
             }
