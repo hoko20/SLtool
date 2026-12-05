@@ -124,17 +124,41 @@ final class SLMultitaskDock: ObservableObject {
         launcher.terminate()
     }
 
-    /// 拖动后重新贴边：只改 y，x 始终吸在最近的左右边缘。
-    func move(by translation: CGSize) {
-        guard let hosting else { return }
-        var frame = hosting.view.frame
-        let screen = window?.bounds ?? UIScreen.main.bounds
-        let minY: CGFloat = 60
-        let maxY = max(minY, screen.height - frame.height - 30)
-        frame.origin.y = min(maxY, max(minY, frame.origin.y + translation.height))
-        let onRight = frame.midX > screen.width / 2
-        frame.origin.x = onRight ? screen.width - frame.width - 4 : 4
-        UIView.animate(withDuration: 0.18) { hosting.view.frame = frame }
+    /// 手势开始时的基准 frame。translation 来自全局坐标，叠加到它上面即可，
+    /// 不会因为快捷栏自己移动而产生「拖不动」的反馈。
+    private var dragBaseFrame: CGRect?
+
+    /// 把 origin 夹在窗口安全区内，保证快捷栏不会被拖出屏幕。
+    private func clampedOrigin(_ origin: CGPoint,
+                               size: CGSize,
+                               in screen: CGRect,
+                               safe: UIEdgeInsets) -> CGPoint {
+        let minX = 4 + safe.left
+        let maxX = max(minX, screen.width - size.width - 4 - safe.right)
+        let minY = 8 + safe.top
+        let maxY = max(minY, screen.height - size.height - 8 - safe.bottom)
+        return CGPoint(x: min(maxX, max(minX, origin.x)),
+                       y: min(maxY, max(minY, origin.y)))
+    }
+
+    /// 实时拖动：每次手势变化直接改 hosting view 的 frame，跟手不松手。
+    /// 允许自由 2D 移动，不再强制吸附左右边缘。
+    func drag(translation: CGSize) {
+        guard let hosting, let window else { return }
+        if dragBaseFrame == nil { dragBaseFrame = hosting.view.frame }
+        guard let base = dragBaseFrame else { return }
+        let target = CGPoint(x: base.origin.x + translation.width,
+                             y: base.origin.y + translation.height)
+        let origin = clampedOrigin(target, size: base.size,
+                                   in: window.bounds, safe: window.safeAreaInsets)
+        hosting.view.frame = CGRect(origin: origin, size: base.size)
+    }
+
+    func endDrag() {
+        dragBaseFrame = nil
+        if let view = hosting?.view {
+            view.superview?.bringSubviewToFront(view)
+        }
     }
 
     /// 把快捷栏视图挂到主窗口。与上游 MultitaskDockManager.showDock 一致。
@@ -185,12 +209,20 @@ final class SLMultitaskDock: ObservableObject {
             + CGFloat(iconCount) * icon
         let width: CGFloat = 76
         let screen = window.bounds
+        let safe = window.safeAreaInsets
         var frame = hosting.view.frame
-        let x: CGFloat = frame.isEmpty || frame.midX >= screen.width / 2
-            ? screen.width - width - 4 : 4
-        let y = min(max(56, screen.height - height - 24),
-                   max(56, frame.isEmpty ? (screen.height - height) / 2 : frame.midY - height / 2))
-        hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
+        // 首次出现默认贴右；之后保留用户拖到的位置，只做边界夹取。
+        // 旧逻辑每次 add/remove/折叠都吸回左右边缘，看起来就像只能上下滑。
+        let target = frame.isEmpty
+            ? CGPoint(x: screen.width - width - 4 - safe.right,
+                      y: (screen.height - height) / 2)
+            : frame.origin
+        let origin = clampedOrigin(target,
+                                   size: CGSize(width: width, height: height),
+                                   in: screen,
+                                   safe: safe)
+        hosting.view.frame = CGRect(origin: origin,
+                                    size: CGSize(width: width, height: height))
         hosting.view.isHidden = apps.isEmpty
         // 必须压在 guest 虚拟窗口之上；keyWindow.addSubview 默认已在 rootVC 之上，
         // 这里再抬一次，避免某些 SwiftUI 重建把 dock 盖回去。
@@ -285,8 +317,11 @@ struct SLMultitaskDockView: View {
                 .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
         )
         .gesture(
-            DragGesture(minimumDistance: 8)
-                .onEnded { value in dock.move(by: value.translation) }
+            // 全局坐标：快捷栏自身在移动，局部坐标会把位移反馈进 translation，
+            // 表现出来就是「拖不动 / 一卡一卡」。
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { value in dock.drag(translation: value.translation) }
+                .onEnded { _ in dock.endDrag() }
         )
         .onChange(of: dock.isCollapsed) { _, _ in dock.layout() }
     }

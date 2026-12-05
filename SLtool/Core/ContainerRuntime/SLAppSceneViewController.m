@@ -28,6 +28,7 @@
 /// 上一次强制拉回前台的时刻，避免「写 settings → diff → 再写」的风暴。
 @property (nonatomic) CFTimeInterval lastForegroundReassertTime;
 - (UIScene *)hostSceneForSettingsDiff;
+- (void)hostDidBecomeActive;
 @end
 
 @implementation SLAppSceneViewController
@@ -209,7 +210,20 @@
         self.registeredHostScene = hostScene;
     }
 
+    // 切后台期间几何更新会被冻结（避免快照动画里底部边缘闪动），
+    // 回到前台后必须主动补一次，否则窗口尺寸会停在切走前那一刻。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(hostDidBecomeActive)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+
     if (self.onSceneSetUp) self.onSceneSetUp(nil);
+}
+
+- (void)hostDidBecomeActive {
+    if (self.isAppTerminationCleanUpCalled) return;
+    [self assertSceneForeground];
+    [self updateFrameWithSettingsBlock:nil];
 }
 
 - (void)failWithError:(NSString *)message {
@@ -227,6 +241,9 @@
     __block NSInteger currentToken = ++self.resizeDebounceToken;
     dispatch_block_t queueBlock = ^{
         if (currentToken != self.resizeDebounceToken) return;
+        // 上滑进多任务/切后台期间窗口几何会经过过渡值，此时不写 frame，
+        // 避免 guest 内容在快照动画里反复重排（底部边缘闪动）。
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
         [self updateSettingsWithBlock:^(SLSLApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
             UIWindowScene *hostScene = self.view.window.windowScene
@@ -293,6 +310,7 @@
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     if (!self.contentView) return;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (self.contentView.autoresizingMask !=
         (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight)) {
         [self updateFrameWithSettingsBlock:nil];
@@ -438,6 +456,7 @@
     if (self.isAppTerminationCleanUpCalled) return;
     self.isAppTerminationCleanUpCalled = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] removeObserver:self];
         if (self.sceneID.length > 0) {
             id manager = ((id (*)(id, SEL))objc_msgSend)(
                 SLPrivateClass(@"FBSceneManager"), NSSelectorFromString(@"sharedInstance"));
@@ -463,6 +482,10 @@
         self.presenter = nil;
         [self.delegate slAppSceneVCAppDidExit:self];
     });
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 @end

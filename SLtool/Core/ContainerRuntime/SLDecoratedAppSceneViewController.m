@@ -226,11 +226,17 @@
  didUpdateFromSettings:(id)baseSettings
    transitionContext:(id)context
  lifecycleActionType:(uint32_t)actionType {
+    // 上滑进多任务 / 切到后台时，宿主窗口尺寸和 safeAreaInsets 会经过一段过渡值。
+    // 这时如果照常按最新几何写 settings.frame，guest 内容会在系统快照动画里反复重排，
+    // 视觉上就是窗口底部边缘闪动。冻结几何，只同步外观和 foreground 标记，
+    // 回到前台后由 SLAppSceneViewController 的 DidBecomeActive 观察者补一次 frame。
+    BOOL hostActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     [vc updateSettingsWithBlock:^(SLSLApplicationSceneSettings *settings) {
         settings.userInterfaceStyle = (NSInteger)self.view.traitCollection.userInterfaceStyle;
         settings.interfaceOrientation = (NSInteger)UIApplication.sharedApplication.statusBarOrientation;
         settings.deviceOrientation = (NSInteger)UIDevice.currentDevice.orientation;
         settings.foreground = YES;
+        if (!hostActive) return;
 
         if (self.isMaximized) {
             [self updateMaximizedFrameWithSettings:settings];
