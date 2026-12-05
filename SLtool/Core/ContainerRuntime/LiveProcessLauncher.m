@@ -73,14 +73,31 @@ static void SLMultiTaskTrace(NSString *format, ...) {
 }
 
 /// appex 退出时把 guest journal 的尾部带进 trace。
-/// journal 现在写在 App Group（appex 对宿主容器只有读权限，写不进去），
-/// 宿主从同一处读，用户只导 sl-multitask-trace.log 就能看到 guest 死在哪一步。
-static void SLDumpGuestJournalTail(void) {
+/// journal 的首选落盘位置是 guest 数据容器（appex 可经 security-scoped bookmark 写、
+/// 宿主本来就能读）；App Group 作为备选（自签重签后宿主可能没有同一份 entitlement）。
+static void SLDumpGuestJournalTail(NSString *dataUUID) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *hostBundleID = NSBundle.mainBundle.bundleIdentifier;
-    SLMultiTaskTrace(@"guest-journal| 查找 hostBundleID=%@", hostBundleID ?: @"?");
+    SLMultiTaskTrace(@"guest-journal| 查找 hostBundleID=%@ dataUUID=%@",
+                     hostBundleID ?: @"?", dataUUID ?: @"-");
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
-    NSMutableArray<NSString *> *groups = [NSMutableArray arrayWithObject:@"group.com.hoko20.SLtool"];
+
+    if (dataUUID.length > 0) {
+        NSString *p = [[[[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Data/Application"]
+                         stringByAppendingPathComponent:dataUUID]
+                        stringByAppendingPathComponent:@"Library/Caches"]
+                       stringByAppendingPathComponent:@"sl-guest.log"];
+        BOOL exists = [fm fileExistsAtPath:p];
+        SLMultiTaskTrace(@"guest-journal| guest 容器日志%@：%@", exists ? @"存在" : @"不存在", p);
+        [candidates addObject:p];
+    }
+
+    NSMutableArray<NSString *> *groups = [NSMutableArray array];
+    NSString *sharedGroup = LCSharedUtils.appGroupID;
+    if (sharedGroup.length > 0) [groups addObject:sharedGroup];
+    if (![groups containsObject:@"group.com.hoko20.SLtool"]) {
+        [groups addObject:@"group.com.hoko20.SLtool"];
+    }
     if (hostBundleID.length > 0) {
         NSString *derived = [@"group" stringByAppendingPathExtension:hostBundleID];
         if (![groups containsObject:derived]) [groups addObject:derived];
@@ -108,7 +125,8 @@ static void SLDumpGuestJournalTail(void) {
         return;
     }
     NSArray<NSString *> *lines = [content componentsSeparatedByString:@"\n"];
-    NSInteger startIdx = (NSInteger)lines.count - 14;
+    // 崩溃时后面是两段 backtrace，尾部要留够行数才能看到真正的调用栈
+    NSInteger startIdx = (NSInteger)lines.count - 60;
     if (startIdx < 0) startIdx = 0;
     for (NSInteger i = startIdx; i < (NSInteger)lines.count; i++) {
         if (lines[i].length > 0) SLMultiTaskTrace(@"guest-journal| %@", lines[i]);
@@ -405,7 +423,7 @@ typedef void (^SLLiveProcessCancelBlock)(NSUUID *identifier, NSError *error);
     SLLiveProcessRequestBlock interrupt = ^(NSUUID *identifier) {
         SLMultiTaskTrace(@"NSExtension 请求中断");
         // 此刻 appex 已经退出，guest journal 落盘完毕，把尾部带进 trace。
-        SLDumpGuestJournalTail();
+        SLDumpGuestJournalTail(dataUUID);
         // 上游 AppSceneViewController.m:99-101：中断 = 进程没了，立刻走场景清理。
         // 少了这一句，进程死掉后窗口会一直停在白底（没有任何 settings diff 会来）。
         LiveProcessLauncher *strongSelf = weakSelf;

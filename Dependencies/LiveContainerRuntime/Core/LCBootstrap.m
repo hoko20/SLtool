@@ -433,38 +433,44 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 往 LC_HOME_PATH 写 open(O_WRONLY|O_CREAT) 会失败（实测 journal 一直为空）。
     // App Group 才是 appex 可写、宿主也能读到同一份的共享区。
     {
-        // 实测 diag.hooks bit33=1 说明 gJournalFD 打开成功，但宿主始终读不到 ——
-        // 说明不是写不进去，而是两边算出的 App Group 目录不同：
-        // appex 的 LCSharedUtils.appGroupID 会从 bundle id 推出带团队后缀的 34 字符名字
-        // （group.com.hoko20.SLtool.PJP25LQZNX），而宿主 bundle id 在部分签名方式下
-        // 不带后缀，算出来是 23 字符的 group.com.hoko20.SLtool。
-        // 这里按固定优先级逐个探测「目录能创建 + 能落盘」，用第一个真的写得进去的，
-        // 宿主侧按同一组候选读取。
-        NSMutableArray<NSString *> *slGroupCandidates = [NSMutableArray array];
-        [slGroupCandidates addObject:@"group.com.hoko20.SLtool"];
-        NSString *slDerivedGroup = LCSharedUtils.appGroupID;
-        if (slDerivedGroup.length > 0 && ![slGroupCandidates containsObject:slDerivedGroup]) {
-            [slGroupCandidates addObject:slDerivedGroup];
-        }
+        // 落盘位置必须同时满足：appex 能写、宿主能读。
+        //  - guest 数据容器（宿主 Documents/Data/Application/<uuid>）：appex 通过宿主给的
+        //    security-scoped bookmark 可写，宿主本来就有读权限 —— 唯一两边都通的目录；
+        //  - App Group：appex 可写，但自签重签后宿主可能没有同一份 entitlement，实测读不到；
+        //  - 宿主 HOME：appex 只有读权限，写不进去，只作为最后兜底。
+        // 逐个探测「能创建 Library/Caches + 能落盘」，用第一个真的写得进去的。
+        NSFileManager *slFM = NSFileManager.defaultManager;
         const char *slHostHomeC = getenv("LC_HOME_PATH");
         if (!slHostHomeC || slHostHomeC[0] == '\0') slHostHomeC = getenv("HOME");
+        NSString *slHostHome = (slHostHomeC && slHostHomeC[0] != '\0') ? @(slHostHomeC) : nil;
 
-        NSFileManager *slFM = NSFileManager.defaultManager;
+        NSMutableArray<NSString *> *slJournalHomes = [NSMutableArray array];
+        if (slHostHome.length > 0 && selectedContainer.length > 0) {
+            NSString *guestHome = [[slHostHome stringByAppendingPathComponent:@"Documents/Data/Application"]
+                                   stringByAppendingPathComponent:selectedContainer];
+            [slJournalHomes addObject:guestHome];
+        }
+        NSString *slDerivedGroup = LCSharedUtils.appGroupID;
+        if (slDerivedGroup.length > 0) {
+            NSURL *u = [slFM containerURLForSecurityApplicationGroupIdentifier:slDerivedGroup];
+            if (u) [slJournalHomes addObject:u.path];
+        }
+        NSURL *slLiteralGroup = [slFM containerURLForSecurityApplicationGroupIdentifier:@"group.com.hoko20.SLtool"];
+        if (slLiteralGroup) [slJournalHomes addObject:slLiteralGroup.path];
+
         NSString *slJournalHome = nil;
-        for (NSString *g in slGroupCandidates) {
-            NSURL *u = [slFM containerURLForSecurityApplicationGroupIdentifier:g];
-            if (!u) continue;
-            NSString *caches = [u.path stringByAppendingPathComponent:@"Library/Caches"];
+        for (NSString *home in slJournalHomes) {
+            NSString *caches = [home stringByAppendingPathComponent:@"Library/Caches"];
             [slFM createDirectoryAtPath:caches withIntermediateDirectories:YES attributes:nil error:nil];
             NSString *probe = [caches stringByAppendingPathComponent:@".sl-probe"];
             if ([[NSData data] writeToFile:probe atomically:YES]) {
                 [slFM removeItemAtPath:probe error:nil];
-                slJournalHome = u.path;
+                slJournalHome = home;
                 break;
             }
         }
-        if (slJournalHome.length == 0 && slHostHomeC && slHostHomeC[0] != '\0') {
-            slJournalHome = @(slHostHomeC);
+        if (slJournalHome.length == 0 && slHostHome.length > 0) {
+            slJournalHome = slHostHome;
         }
         if (slJournalHome.length > 0) {
             slGuestJournalBegin(slJournalHome);

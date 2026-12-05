@@ -143,6 +143,16 @@ jobs:
               echo "::error::UIApplicationMain 被剥离，appex 启动即 EXC_BREAKPOINT"
               exit 1
             fi
+            # 回归护栏：appex 用 -undefined dynamic_lookup 链接，缺少 SLtool 符号
+            # 编译期不会报错，而是在第一次调用时动态绑定失败、进程当场退出
+            # （曾表现为进 main 约 2 秒后窗口自动消失）。
+            echo "=== appex 未定义的 SLtool 符号检查 ==="
+            UNDEF=$(nm -u "$LP_BIN" 2>/dev/null | grep -E " _sl[A-Za-z]+" || true)
+            if [ -n "$UNDEF" ]; then
+              echo "::error::LiveProcess.appex 存在未定义的 SLtool 符号：$UNDEF"
+              exit 1
+            fi
+            echo "OK: 没有未定义的 _sl* 符号"
           else
             echo "WARN: 未找到 $LP_BIN，跳过符号检查"
           fi

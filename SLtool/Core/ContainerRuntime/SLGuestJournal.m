@@ -667,3 +667,15 @@ void slGuestJournalClear(void) {
         [[NSFileManager defaultManager] removeItemAtPath:slFailurePath() error:nil];
     }
 }
+
+#pragma mark - 意图标记兜底（LiveProcess.appex）
+
+/// LCBootstrap 的 alive 心跳（进 main 后 2 秒）与后台观察者都会调用它。
+/// 真正的实现在 SLContainerRuntime.m，但 LiveProcess.appex 只编译本文件，
+/// 不包含那个文件；appex 又用 `-undefined dynamic_lookup` 链接，构建期不报错，
+/// 于是心跳触发的那一刻动态绑定失败、进程直接退出 —— 表现就是
+/// 「窗口打开约 2 秒后自动消失」。这里提供弱定义兜底，宿主链接时强符号优先。
+__attribute__((weak)) void slClearGuestIntentMarker(void) {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SLGuestIntent.plist"];
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+}
