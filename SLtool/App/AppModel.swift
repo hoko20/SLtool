@@ -722,6 +722,18 @@ final class AppModel: ObservableObject {
         selfRenewNote = nil
     }
 
+    /// 快捷指令预判：这次「保持签名有效」会不会真的覆盖安装自身。
+    ///
+    /// 会安装时必须先把 App 切到前台：后台调 suspendToHomeScreen 后
+    /// installd 会一直等当前进程让位，表现就是快捷指令卡住、
+    /// 再打开 App 看到任务卡停在「安装中…」。
+    func maintainSigningNeedsInstall() -> Bool {
+        guard signedIn, pairing != nil else { return false }
+        let usable = (try? ContainerSigner.signingIdentity(account: account)) != nil
+        if !usable || ContainerSigner.shouldBlockLaunch(account: account) { return true }
+        return SelfRenew.due() != nil
+    }
+
     /// 快捷指令 / 自动化入口：同步做一次「保持签名有效」，用一句话返回结论。
     ///
     /// 与 `autoMaintainSigning` 的区别：不看 60 秒节流、也不看 12 小时成功冷却，
@@ -1119,7 +1131,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshAll(includeSelf: Bool = true) async {
+    /// - Parameter selfOnlyIfDue: 快捷指令用。没到期就不重装自身 ——
+    ///   Gnoix 的自动续签同样会先看剩余天数再决定要不要动宿主。
+    ///   自身安装会覆盖重启，后台快捷指令里每次强制装一遍必然会卡。
+    func refreshAll(includeSelf: Bool = true, selfOnlyIfDue: Bool = false) async {
         guard signedIn else {
             banner = "请先登录 Apple ID"
             return
@@ -1131,7 +1146,8 @@ final class AppModel: ObservableObject {
         // 快捷指令传进来的 includeSelf=false 会被彻底忽略，
         // 结果就是"只刷新应用"仍然把 SLtool 自己重签并覆盖安装、进程被杀重启。
         let hasSelfRecord = installed.contains { $0.isCurrentApp }
-        let shouldRefreshSelf = includeSelf && hasSelfRecord
+        let selfDue = !selfOnlyIfDue || SelfRenew.due() != nil
+        let shouldRefreshSelf = includeSelf && hasSelfRecord && selfDue
         guard !targets.isEmpty || shouldRefreshSelf else {
             banner = "没有需要刷新的应用"
             return
@@ -1410,7 +1426,7 @@ final class AppModel: ObservableObject {
                     sessionCheck = .unknown
                     throw SLToolError.message("""
                     Apple 判定这次操作需要重新验证（1100）。账号和安装记录都还在；
-                    到「我的应用 → 账号授权文件」点「校验」，或重新登录一次即可。
+                    到「设置 → 账号与授权」点「校验」，或重新登录一次即可。
                     登录后会记住凭据，之后可自动续期。
                     """)
                 }
@@ -1451,6 +1467,29 @@ final class AppModel: ObservableObject {
         }
         cachedOperationAccount = (updated, Date())
         return updated
+    }
+
+    // MARK: - 门户证书
+
+    /// 读取 Apple 开发者门户的证书列表。
+    ///
+    /// 以前界面直接拿 `account.session` 去请求，令牌一旦被 Apple 提前作废，
+    /// 就把 "Your session has expired. Please log in. (-1)" 原样甩到列表上，
+    /// 用户只能退出页面再重进。现在走统一的会话续期：命中 1100 会静默重登并重试一次。
+    func portalCertificates() async throws -> [X509Certificate] {
+        try await runWithRenewedSession { account in
+            try await CertificateService.shared.listCertificates(team: account.team,
+                                                                 session: account.session)
+        }
+    }
+
+    /// 撤销门户里的一张证书，同样带 1100 自动续期重试。
+    func revokePortalCertificate(_ certificate: X509Certificate) async throws -> Bool {
+        try await runWithRenewedSession { account in
+            try await CertificateService.shared.revoke(certificate: certificate,
+                                                       team: account.team,
+                                                       session: account.session)
+        }
     }
 
     /// 平时的续期：**只换 Anisette，不把令牌送去 Apple 校验**。

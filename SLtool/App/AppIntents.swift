@@ -17,7 +17,8 @@ private enum IntentBridge {
     static func refreshAll(includeSelf: Bool) async {
         // 原来这里是 fire-and-forget 的 Task，Intents 一返回 App 就被系统挂起，
         // 续签跑一半断掉。改为 await，配合静音保活撑到安装结束。
-        await AppModel.shared.refreshAll(includeSelf: includeSelf)
+        // selfOnlyIfDue：快捷指令没到期就不重装自身，避免每次自动化都覆盖重启。
+        await AppModel.shared.refreshAll(includeSelf: includeSelf, selfOnlyIfDue: true)
     }
 
     static func refreshSelf() async throws {
@@ -49,18 +50,59 @@ private enum IntentBridge {
         try await AppModel.shared.refresh(app: target)
         return target.name
     }
+
+    /// 这次批量续签里会不会覆盖安装 SLtool 自身。
+    /// 判定和 refreshAll(selfOnlyIfDue:) 保持一致：没到期就不动自身。
+    /// 自身续签是「重签 + 重装」，installSelf 会在 2.5 秒后主动让出前台；
+    /// 后台起跑时进程没让位，installd 会一直等，快捷指令就卡住了。
+    static func selfInstallPlanned(includeSelf: Bool) -> Bool {
+        guard includeSelf,
+              AppModel.shared.installed.contains(where: { $0.isCurrentApp }),
+              SelfRenew.due() != nil else { return false }
+        return true
+    }
+
+    /// 「保持签名有效」这次会不会真的安装自身（身份不一致或快到期）。
+    static func maintainInstallPlanned() -> Bool {
+        AppModel.shared.maintainSigningNeedsInstall()
+    }
+
+    /// Gnoix 同样的做法：已有任务在跑时先等 1.2 秒，仍然占用就明确返回，
+    /// 不叠第二个续签任务，避免两个安装互相踩。
+    static func busy() async -> Bool {
+        guard isBusy else { return false }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        return isBusy
+    }
+
+    private static var isBusy: Bool {
+        AppModel.shared.activeTask != nil || AppModel.shared.bulkTotal > 0
+    }
 }
 
 /// 后台续签超时哨兵：27 秒内没跑完就请求切前台。
 private enum IntentRenewTimeout: Error { case timedOut }
 
-/// SideStore 的做法：续签 Intent 默认在后台静默跑，靠静音音频吊住进程；
-/// 只有超过 deadline 还没结束，才 requestToContinueInForeground 把 App 切到前台。
-/// 绝大多数「没到期直接跳过」的场景 1 秒内返回，用户完全无感。
+/// 续签 Intent 的执行方式。
+///
+/// 普通应用续签沿用 SideStore 的做法：后台静默跑，靠静音音频吊住进程，
+/// 超过 deadline 才 requestToContinueInForeground 把 App 切到前台。
+///
+/// 但 SLtool 自身续签是「重签 + 重装」：installSelf 会在 2.5 秒后主动让出前台，
+/// 后台起跑时进程没让位，installd 会一直等 —— 表现就是快捷指令卡住、
+/// 再打开 App 看到任务卡停在「安装中…」。Gnoix 的宿主续签只注入描述文件，
+/// 不需要重装，所以没这个问题；SLtool 只能重装，就必须先切前台再跑。
 private extension ForegroundContinuableIntent {
-    func runRenewInBackground(_ work: @escaping @Sendable () async throws -> Void) async throws {
+    func runRenew(requireForeground: Bool,
+                  _ work: @escaping @Sendable () async throws -> Void) async throws {
         BackgroundTaskManager.shared.start()
         defer { BackgroundTaskManager.shared.stop() }
+
+        if requireForeground {
+            try await requestToContinueInForeground()
+            try await work()
+            return
+        }
 
         // 独立的 Task：即使 taskGroup 在超时后收尾，续签本身也不会被 cancel。
         let renewTask = Task { try await work() }
@@ -81,6 +123,10 @@ private extension ForegroundContinuableIntent {
         } catch is IntentRenewTimeout {
             // 后台窗口不够用，请求切前台继续（用户会看到 SLtool 自动跳出来）
             try await requestToContinueInForeground()
+            // 关键：切前台后必须等任务真正跑完再返回。
+            // 原实现请求完就 return，defer 立刻关掉静音保活，任务在半路被挂起，
+            // 对话框却已经报了成功 —— 用户看到的就是「快捷指令卡住 / App 一直安装中」。
+            try await renewTask.value
         }
     }
 }
@@ -95,8 +141,8 @@ private actor DialogBox {
 /// Siri / 快捷指令：一键续签全部应用（含 SLtool 自身）。
 struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
     static var title: LocalizedStringResource = "续签全部应用"
-    static var description = IntentDescription("刷新所有已安装应用的签名，包含 SLtool 自身。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
-    /// 后台静默续签；27 秒超时才切前台。隧道/配对缺失时快速返回错误。
+    static var description = IntentDescription("刷新所有已安装应用的签名。包含 SLtool 自身时会先打开 App 再覆盖安装（重装自身必须在前台完成）。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
+    /// 只刷新第三方应用时后台静默跑；包含自身时先切前台。隧道/配对缺失时快速返回错误。
     static var openAppWhenRun: Bool = false
 
     @Parameter(title: "包含 SLtool 自身", default: true)
@@ -106,31 +152,54 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
         guard await IntentBridge.signedIn else {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
+        if await IntentBridge.busy() {
+            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+        }
         let count = await IntentBridge.installedCount()
+        // 先做隧道/凭据预检：缺东西就立刻返回，不要为了一个必然失败的续签把 App 拉到前台
         do {
-            try await runRenewInBackground {
-                try await IntentBridge.prepareRenewal()
+            try await IntentBridge.prepareRenewal()
+        } catch {
+            return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
+        }
+        // 自身要重装：必须切前台，否则 installd 会一直等进程让位（快捷指令卡住的根因）
+        let needsForeground = await IntentBridge.selfInstallPlanned(includeSelf: includeSelf)
+        do {
+            try await runRenew(requireForeground: needsForeground) {
                 await IntentBridge.refreshAll(includeSelf: includeSelf)
             }
         } catch {
             return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
-        return .result(dialog: IntentDialog("续签完成，共 \(count) 个应用（含自身：\(includeSelf ? "是" : "否")）。"))
+        let selfNote = includeSelf
+            ? (needsForeground ? "，含 SLtool 自身" : "，SLtool 自身未到期已跳过")
+            : ""
+        return .result(dialog: IntentDialog("续签完成，共 \(count) 个应用\(selfNote)。"))
     }
 }
 
 /// 快捷指令：续签 SLtool 自身（不联网下载，用当前包重签）。
 struct RefreshSelfIntent: AppIntent, ForegroundContinuableIntent {
     static var title: LocalizedStringResource = "续签 SLtool 自身"
-    static var description = IntentDescription("重新签名 SLtool 本体，延长 7 天有效期。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
+    static var description = IntentDescription("重新签名并覆盖安装 SLtool 本体，延长 7 天有效期。会先打开 App 完成安装。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard await IntentBridge.signedIn else {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
+        if await IntentBridge.busy() {
+            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+        }
+        // 预检放在切前台之前：没开 VPN / 缺配对文件就直接报错，不白跳一次界面
         do {
-            try await runRenewInBackground {
+            try await IntentBridge.prepareRenewal()
+        } catch {
+            return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
+        }
+        do {
+            // 自身续签必须在前台完成覆盖安装
+            try await runRenew(requireForeground: true) {
                 try await IntentBridge.refreshSelf()
             }
         } catch {
@@ -145,16 +214,21 @@ struct RefreshSelfIntent: AppIntent, ForegroundContinuableIntent {
 /// 建议在「快捷指令 → 自动化 → 每天定时」里挂这个，7 天有效期就再也不会断。
 struct MaintainSigningIntent: AppIntent, ForegroundContinuableIntent {
     static var title: LocalizedStringResource = "保持签名有效（自动判断）"
-    static var description = IntentDescription("检查签名身份与有效期：不一致就自动对齐，快到期就自动续签自身，没到期不做任何事。适合放进快捷指令的每日自动化。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
+    static var description = IntentDescription("检查签名身份与有效期：不一致就自动对齐，快到期就自动续签自身，没到期不做任何事。需要安装自身时会先打开 App。适合放进快捷指令的每日自动化。运行前需先打开 LocalDevVPN 并连上隧道，否则续签会失败。")
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard await IntentBridge.signedIn else {
             return .result(dialog: IntentDialog("请先登录 Apple ID"))
         }
+        if await IntentBridge.busy() {
+            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+        }
+        // 没到期时只读本地状态、1 秒内返回，不切前台；真要安装才切。
+        let needsForeground = await IntentBridge.maintainInstallPlanned()
         let box = DialogBox()
         do {
-            try await runRenewInBackground {
+            try await runRenew(requireForeground: needsForeground) {
                 let text = await IntentBridge.maintainSigning()
                 await box.set(text)
             }
@@ -193,6 +267,9 @@ struct RefreshAppByNameIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard await IntentBridge.signedIn else {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
+        }
+        if await IntentBridge.busy() {
+            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
         }
         do {
             try await IntentBridge.prepareRenewal()
