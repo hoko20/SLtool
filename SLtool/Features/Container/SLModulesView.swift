@@ -87,6 +87,37 @@ struct SLModulesView: View {
         self.folder = folder
     }
 
+    // 拆成独立 Binding：内联的 get/set 闭包会让 SwiftUI 的类型推断在
+    // 大 body 里超时（error: unable to type-check this expression in reasonable time）
+    private var renameItemBinding: Binding<Bool> {
+        Binding(get: { renameItem != nil },
+                set: { if !$0 { renameItem = nil; renameText = "" } })
+    }
+
+    private var renameFolderBinding: Binding<Bool> {
+        Binding(get: { renameFolderTarget != nil },
+                set: { if !$0 { renameFolderTarget = nil; renameFolderText = "" } })
+    }
+
+    private var deleteFolderBinding: Binding<Bool> {
+        Binding(get: { pendingDeleteFolder != nil },
+                set: { if !$0 { pendingDeleteFolder = nil } })
+    }
+
+    private var sheetFolderBinding: Binding<Bool> {
+        Binding(get: { sheetFolder != nil },
+                set: { if !$0 { sheetFolder = nil } })
+    }
+
+    private var footerHint: String {
+        if isAppScope {
+            return "勾选后只对「\(app?.name ?? "")」生效，插件文件仍在全局库里，不会复制。"
+                + "标红表示上次加载失败（文件夹行会汇总数量），标黄表示缺运行时依赖。"
+        }
+        return "这里勾选的插件对所有容器应用生效，也可以在单个应用的设置里单独启用。"
+            + "标红＝上次加载失败（文件夹行会汇总数量）；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。"
+    }
+
     struct ModuleItem: Identifiable, Hashable, Sendable {
         let fileURL: URL
         /// 相对 Tweaks 的路径（含文件夹前缀），如 "游戏/FLEX.dylib"
@@ -255,11 +286,7 @@ struct SLModulesView: View {
                         }
                     }
                 } footer: {
-                    Text(isAppScope
-                         ? "勾选后只对「\(app?.name ?? "")」生效，插件文件仍在全局库里，不会复制。"
-                         + "标红表示上次加载失败（文件夹行会汇总数量），标黄表示缺运行时依赖。"
-                         : "这里勾选的插件对所有容器应用生效，也可以在单个应用的设置里单独启用。"
-                         + "标红＝上次加载失败（文件夹行会汇总数量）；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。")
+                    Text(footerHint)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
@@ -357,8 +384,7 @@ struct SLModulesView: View {
             } message: {
                 Text("文件夹建在模块库根目录，可把相关模块归类放一起。创建后点进文件夹，用右上角 + 导入的插件会直接放进这里。")
             }
-            .alert("重命名插件", isPresented: Binding(get: { renameItem != nil },
-                                                   set: { if !$0 { renameItem = nil; renameText = "" } })) {
+            .alert("重命名插件", isPresented: renameItemBinding) {
                 TextField("名称", text: $renameText)
                 Button("重命名") {
                     if let item = renameItem { rename(item, to: renameText) }
@@ -369,8 +395,7 @@ struct SLModulesView: View {
             } message: {
                 Text("只改显示名，扩展名（.dylib / .framework）会自动保留；已勾选这个模块的 App 会自动跟着更新。")
             }
-            .alert("重命名文件夹", isPresented: Binding(get: { renameFolderTarget != nil },
-                                                     set: { if !$0 { renameFolderTarget = nil; renameFolderText = "" } })) {
+            .alert("重命名文件夹", isPresented: renameFolderBinding) {
                 TextField("文件夹名称", text: $renameFolderText)
                 Button("重命名") {
                     if let old = renameFolderTarget { renameFolder(old, to: renameFolderText) }
@@ -381,8 +406,7 @@ struct SLModulesView: View {
             } message: {
                 Text("改名后，已勾选这个文件夹里插件的 App 会自动跟着更新。")
             }
-            .alert("删除文件夹", isPresented: Binding(get: { pendingDeleteFolder != nil },
-                                                   set: { if !$0 { pendingDeleteFolder = nil } })) {
+            .alert("删除文件夹", isPresented: deleteFolderBinding) {
                 Button("删除", role: .destructive) {
                     if let name = pendingDeleteFolder { deleteFolder(name) }
                     pendingDeleteFolder = nil
@@ -391,8 +415,7 @@ struct SLModulesView: View {
             } message: {
                 Text("文件夹里的所有插件会一起删除，已勾选它们的 App 会自动取消勾选。此操作不可撤销。")
             }
-            .sheet(isPresented: Binding(get: { sheetFolder != nil },
-                                        set: { if !$0 { sheetFolder = nil } }),
+            .sheet(isPresented: sheetFolderBinding,
                    onDismiss: {
                 // 子页导入/移动插件后，父页的「N 个插件」和开关状态必须跟着刷新。
                 // 之前子页只刷新自己的 items，关回来数量还是 0，看起来像没导入。
