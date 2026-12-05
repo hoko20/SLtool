@@ -812,11 +812,32 @@ struct ContainerView: View {
             presentError("当前安装包里没有多任务组件（PlugIns/LiveProcess.appex）。需要 0.6.89 及以后的版本，并且是用这个包重新安装过的。")
             return
         }
+        // 启动是异步的，登记表要等 appex 回调才写入。连点两下会绕过
+        // 「已存在窗口」检查，各起一个进程，多花约 200MB 内存。
+        guard multiTaskLaunching == nil else {
+            presentError("正在打开另一个多窗口，请等它完成后再次操作。")
+            return
+        }
         // 启动前先卡上限：每个窗口都是一份完整 guest 运行时，
         // 让它无限开下去一定会被系统按内存压力直接杀掉。
         guard MultiTaskRegistry.shared.liveEntries().count < MultiTaskRegistry.maxConcurrent else {
             presentError("最多同时开 \(MultiTaskRegistry.maxConcurrent) 个窗口。请先到「设置 - 容器 - 多窗口」结束一个。")
             return
+        }
+        // 同一个应用只允许一个独立窗口。之前重复点会把同一份数据容器起两个进程：
+        // 各占约 200MB，快捷栏只能绑定最后一个，前一个变成没人管的孤儿进程。
+        let existingEntries = MultiTaskRegistry.shared.entries(forBundleID: app.id)
+        if let launcher = multiTaskLaunchers.first(where: { candidate in
+            existingEntries.contains(where: { $0.pid == candidate.pid })
+        }) {
+            launcher.bringToFront()
+            withAnimation { toast = "\(app.name) 已在独立窗口运行，已切回该窗口" }
+            return
+        }
+        // 登记表里有、但本进程已经没有对应窗口：宿主重启后留下的孤儿进程。
+        // 清掉再重新启动，避免用户被“已在运行”卡住又找不到窗口。
+        for stale in existingEntries {
+            MultiTaskRegistry.shared.terminate(stale)
         }
         guard let bundle = manager.appBundleURL(for: app) else {
             presentError("找不到 \(app.name) 的应用包")

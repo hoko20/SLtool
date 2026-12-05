@@ -27,7 +27,7 @@ private func slDockTrace(_ body: String) {
 /// 屏幕坐标，UIKit 传入的是视图自身坐标，点整个栏都收不到事件。
 /// 直接挂到 keyWindow 后，视图本身就是 74pt 宽的条，命中区域天然正确。
 @MainActor
-final class SLMultitaskDock: ObservableObject {
+final class SLMultitaskDock: NSObject, ObservableObject {
 
     struct Entry: Identifiable {
         /// 用 bundle id 作稳定 key：同一个容器只开一个窗口，且启动前就已知。
@@ -124,9 +124,10 @@ final class SLMultitaskDock: ObservableObject {
         launcher.terminate()
     }
 
-    /// 手势开始时的基准 frame。translation 来自全局坐标，叠加到它上面即可，
-    /// 不会因为快捷栏自己移动而产生「拖不动」的反馈。
-    private var dragBaseFrame: CGRect?
+    /// 原生 pan 手势：直接改 hosting view 的 frame，不经过 SwiftUI 手势 →
+    /// 布局 → 再改 frame 的回环，所以跟手、没有延迟；同时支持 2D 自由移动。
+    private var panStartFrame: CGRect?
+    private var panGestureInstalled = false
 
     /// 把 origin 夹在窗口安全区内，保证快捷栏不会被拖出屏幕。
     private func clampedOrigin(_ origin: CGPoint,
@@ -141,23 +142,27 @@ final class SLMultitaskDock: ObservableObject {
                        y: min(maxY, max(minY, origin.y)))
     }
 
-    /// 实时拖动：每次手势变化直接改 hosting view 的 frame，跟手不松手。
-    /// 允许自由 2D 移动，不再强制吸附左右边缘。
-    func drag(translation: CGSize) {
-        guard let hosting, let window else { return }
-        if dragBaseFrame == nil { dragBaseFrame = hosting.view.frame }
-        guard let base = dragBaseFrame else { return }
-        let target = CGPoint(x: base.origin.x + translation.width,
-                             y: base.origin.y + translation.height)
-        let origin = clampedOrigin(target, size: base.size,
-                                   in: window.bounds, safe: window.safeAreaInsets)
-        hosting.view.frame = CGRect(origin: origin, size: base.size)
-    }
-
-    func endDrag() {
-        dragBaseFrame = nil
-        if let view = hosting?.view {
+    @objc private func handleDockPan(_ gesture: UIPanGestureRecognizer) {
+        guard let view = hosting?.view, let window else { return }
+        switch gesture.state {
+        case .began:
+            panStartFrame = view.frame
             view.superview?.bringSubviewToFront(view)
+        case .changed:
+            guard let base = panStartFrame else { return }
+            // translation(in: window) 是稳定的窗口坐标，视图自己移动不会反馈成新位移
+            let delta = gesture.translation(in: window)
+            let target = CGPoint(x: base.origin.x + delta.x,
+                                 y: base.origin.y + delta.y)
+            let origin = clampedOrigin(target,
+                                       size: base.size,
+                                       in: window.bounds,
+                                       safe: window.safeAreaInsets)
+            view.frame = CGRect(origin: origin, size: base.size)
+        case .ended, .cancelled, .failed:
+            panStartFrame = nil
+        default:
+            break
         }
     }
 
@@ -171,6 +176,15 @@ final class SLMultitaskDock: ObservableObject {
             hosting = controller
         }
         guard let view = hosting?.view else { return }
+
+        if !panGestureInstalled {
+            // cancelsTouchesInView = false：拖动时仍允许里面的按钮收到点击；
+            // pan 只有在明显移动后才接管，轻点图标不会误触发拖动。
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDockPan(_:)))
+            pan.cancelsTouchesInView = false
+            view.addGestureRecognizer(pan)
+            panGestureInstalled = true
+        }
 
         // 关键：不要每次都重新找 keyWindow。定位权限弹窗 / 系统 alert 会成为临时
         // keyWindow，若此时 layout 被触发，dock 会被移过去；弹窗消失后 dock 一起消失
@@ -315,13 +329,6 @@ struct SLMultitaskDockView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-        )
-        .gesture(
-            // 全局坐标：快捷栏自身在移动，局部坐标会把位移反馈进 translation，
-            // 表现出来就是「拖不动 / 一卡一卡」。
-            DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .onChanged { value in dock.drag(translation: value.translation) }
-                .onEnded { _ in dock.endDrag() }
         )
         .onChange(of: dock.isCollapsed) { _, _ in dock.layout() }
     }

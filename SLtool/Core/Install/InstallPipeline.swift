@@ -142,41 +142,59 @@ final class InstallPipeline: ObservableObject {
                                  manualProfile: app.manualProfile)
     }
 
-    /// 把自己重新签一遍再装回去（续签自身）
+    /// 自身续签的源包（下载/打包并校验后的结果）。
+    /// 与 Apple 会话无关：1100 自动重登只重试签名阶段，不再重新下载，
+    /// 界面也就不会从「连接设备」倒退成「正在下载」。
+    struct SelfUpdateSource {
+        let ipaURL: URL
+        let workspace: URL
+        func cleanUp() { try? FileManager.default.removeItem(at: workspace) }
+    }
+
+    /// 把自己重新签一遍再装回去（续签自身）：
     /// - 设了「自身更新地址」就下载那个 IPA，否则打包当前 bundle
-    /// - 全程使用临时目录，不进 IPA 缓存，结束后自动清理
-    func installSelf(account: AccountState,
+    /// - 全程使用临时目录，不进 IPA 缓存，由调用方在结束后清理
+    func prepareSelfUpdate(settings: Settings) async throws -> SelfUpdateSource {
+        try beginEntry()
+        defer { endEntry() }
+        let workspace = AppPaths.work.appendingPathComponent("self-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+
+        let sourceIPA: URL
+        let updateURL = settings.selfUpdateURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            if !updateURL.isEmpty {
+                // 只允许 https：这个地址会下载一个随后被本机证书重签并覆盖安装的包，
+                // 明文 http 等于把"装什么"交给链路上的任何人。Info.plist 里
+                // NSAllowsArbitraryLoads 是开着的，光靠系统 ATS 拦不住。
+                guard let url = URL(string: updateURL), url.scheme?.lowercased() == "https" else {
+                    throw SLToolError.message("「自身更新地址」必须是 https 链接，当前填的是：\(updateURL)")
+                }
+                advance(.unpack, "正在下载最新 SLtool…")
+                sourceIPA = try await download(from: url, to: workspace)
+                advance(.unpack, "校验下载包…")
+                try await validateSelfIPA(at: sourceIPA, workspace: workspace)
+                LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
+            } else {
+                advance(.unpack, "打包当前 SLtool…")
+                sourceIPA = try await packCurrentBundle(in: workspace)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: workspace)
+            throw error
+        }
+        return SelfUpdateSource(ipaURL: sourceIPA, workspace: workspace)
+    }
+
+    func installSelf(source: SelfUpdateSource,
+                     account: AccountState,
                      pairing: PairingFile,
                      settings: Settings,
                      previous: InstalledApp?,
                      forceRenewProfiles: Bool = false) async throws -> InstalledApp {
         try beginEntry()
         defer { endEntry() }
-        let workspace = AppPaths.work.appendingPathComponent("self-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: workspace) }
-
-        let sourceIPA: URL
-        let updateURL = settings.selfUpdateURL.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !updateURL.isEmpty {
-            // 只允许 https：这个地址会下载一个随后被本机证书重签并覆盖安装的包，
-            // 明文 http 等于把"装什么"交给链路上的任何人。Info.plist 里
-            // NSAllowsArbitraryLoads 是开着的，光靠系统 ATS 拦不住。
-            guard let url = URL(string: updateURL), url.scheme?.lowercased() == "https" else {
-                throw SLToolError.message("「自身更新地址」必须是 https 链接，当前填的是：\(updateURL)")
-            }
-            advance(.unpack, "正在下载最新 SLtool…")
-            sourceIPA = try await download(from: url, to: workspace)
-            advance(.unpack, "校验下载包…")
-            try await validateSelfIPA(at: sourceIPA, workspace: workspace)
-            LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
-        } else {
-            advance(.unpack, "打包当前 SLtool…")
-            sourceIPA = try await packCurrentBundle(in: workspace)
-        }
-
-        return try await perform(ipaURL: sourceIPA,
+        return try await perform(ipaURL: source.ipaURL,
                                  cacheName: "",
                                  account: account,
                                  pairing: pairing,

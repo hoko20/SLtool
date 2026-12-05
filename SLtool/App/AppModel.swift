@@ -187,6 +187,14 @@ final class AppModel: ObservableObject {
         activeTask = task
     }
 
+    /// 只改任务卡副标题。自动重登期间用它给出明确反馈，
+    /// 否则用户只会看到步骤文案来回跳，像是卡住了。
+    private func setTaskSubtitle(_ text: String) {
+        guard var task = activeTask else { return }
+        task.subtitle = text
+        activeTask = task
+    }
+
     private func completeTask() {
         guard var task = activeTask else { return }
         task.running = false
@@ -697,6 +705,8 @@ final class AppModel: ObservableObject {
         let usable = (try? ContainerSigner.signingIdentity(account: account)) != nil
         if !usable || ContainerSigner.shouldBlockLaunch(account: account) {
             do {
+                // 对齐要安装一次 SLtool，同样依赖设备隧道；先给出明确失败原因
+                try await ensureRenewalPreconditions()
                 try await alignHostSigningIdentity()
                 SelfRenew.markAttempt()
                 SelfRenew.hasAligned = true
@@ -949,6 +959,36 @@ final class AppModel: ObservableObject {
         } catch {
             banner = "设备连接失败：\(error.localizedDescription)"
             return nil
+        }
+    }
+
+    /// 续签前的快速预检：设备隧道 + 可静默重登的凭据。
+    ///
+    /// 下载/打包一个包要十几秒，签名前还要连设备。先做这一步能把
+    /// 「LocalDevVPN 没开」「令牌过期又没有保存密码」在真正耗时的操作前说清楚，
+    /// 快捷指令后台 27 秒的窗口也不至于被无谓的下载吃掉。
+    /// 快捷指令入口的预检。放在批量续签之前调用，避免 VPN 没开时
+    /// 每个应用都各自重连一遍，把后台 27 秒窗口全部耗尽。
+    func prepareAutomationRenewal() async throws {
+        try await ensureRenewalPreconditions()
+    }
+
+    private func ensureRenewalPreconditions() async throws {
+        guard signedIn, let pairing else { throw SLToolError.notSignedIn }
+        if !device.isReady {
+            do {
+                _ = try await device.connect(pairing: pairing, settings: settings)
+            } catch {
+                throw SLToolError.message("设备未连接：\(error.localizedDescription)。请先打开 LocalDevVPN，等隧道连上后再试。")
+            }
+        }
+        if let account,
+           account.session.isExpired,
+           !CredentialVault.hasSavedCredential(for: account.account.appleID) {
+            throw SLToolError.message("""
+            Apple 登录已过期，且本机没有保存密码，后台无法自动重新登录。
+            打开 SLtool 重新登录一次并勾选「记住密码」，之后自动化才能直接续签。
+            """)
         }
     }
 
@@ -1207,15 +1247,22 @@ final class AppModel: ObservableObject {
 
         // 先把任务卡亮出来再做网络续期。填了下载地址时 verify + 下载 + 校验
         // 可能耗时十几秒，旧代码在 renew 之后才建卡，界面上完全没动静。
-        activeTask = InstallTask(kind: .selfRefresh, title: "SLtool（自身）", subtitle: "检查登录会话…")
+        activeTask = InstallTask(kind: .selfRefresh, title: "SLtool（自身）", subtitle: "检查设备与登录状态…")
         let current = installed.first(where: { $0.isCurrentApp })
 
         do {
             var runSettings = settings
             // 冲突重试时直接把团队后缀开关打开，保证这次一定带上团队 ID
             if forceUseTeamID { runSettings.selfSignUsesTeamID = true }
+            // 先确认隧道/凭据，避免下载十几秒后才发现 LocalDevVPN 没开。
+            try await ensureRenewalPreconditions()
+            // 下载/打包只准备一次：会话过期后的自动重登重试不会再重新下载，
+            // 任务卡也不会从「连接设备」倒退到「正在下载」。
+            let source = try await pipeline.prepareSelfUpdate(settings: runSettings)
+            defer { source.cleanUp() }
             let record = try await runWithRenewedSession { account in
-                try await self.pipeline.installSelf(account: account,
+                try await self.pipeline.installSelf(source: source,
+                                                    account: account,
                                                     pairing: pairing,
                                                     settings: runSettings,
                                                     previous: current,
@@ -1316,7 +1363,10 @@ final class AppModel: ObservableObject {
         } catch {
             guard AuthService.isSessionExpired(error) else { throw error }
             LogStore.shared.warn("操作过程中命中 1100，静默重登后自动重试一次")
+            // 把「正在自动重登」显式写出来，用户不会觉得步骤退回去了
+            setTaskSubtitle("登录态已过期，正在自动重新登录…")
             let fresh = try await renewedAccount(force: true)
+            setTaskSubtitle("登录已续期，正在继续…")
             do {
                 let result = try await body(fresh)
                 if announce { banner = "登录态已自动续期，操作已重试成功" }
@@ -1425,6 +1475,18 @@ final class AppModel: ObservableObject {
             return updated
         } catch {
             LogStore.shared.warn("自动续期失败：\(error.localizedDescription)")
+            let raw = error.localizedDescription
+            if raw.contains("双重验证") || raw.contains("验证码")
+                || raw.localizedCaseInsensitiveContains("2fa")
+                || raw.localizedCaseInsensitiveContains("two-factor") {
+                // 后台不能代替用户输入验证码，提前把话说清楚，避免自动化里反复重试。
+                throw SLToolError.message("""
+                Apple 这次要求两步验证，后台无法自动输入验证码。
+                打开 SLtool 完成一次登录（输入验证码并勾选「记住密码」），
+                之后续签会继续使用这次会话，一般不会再要求验证。
+                账号、证书和已安装应用都不会丢。
+                """)
+            }
             throw SLToolError.message("""
             登录会话已过期，自动续期未成功：\(error.localizedDescription)。
             账号和安装记录都还在；到登录页重新登录一次即可（这次会记住凭据，之后可自动续期）。

@@ -54,6 +54,10 @@ final class MultiTaskRegistry {
     /// 登记一个新窗口。超出上限时抛错，由调用方提示用户先关掉一个。
     func register(bundleID: String, name: String, pid: Int32) throws {
         prune()
+        // 同一应用只允许一个窗口：两个进程共享同一个 Data 容器，既浪费内存也容易写坏数据。
+        guard !entries.contains(where: { $0.bundleID == bundleID }) else {
+            throw SLToolError.message("「\(name)」已经有一个独立窗口在运行。同一个应用只允许开一个多窗口（每个窗口约 200MB）。")
+        }
         guard entries.count < Self.maxConcurrent else {
             throw SLToolError.message("最多同时开 \(Self.maxConcurrent) 个窗口（每个窗口都会常驻一份运行时）。请先结束一个：设置 - 容器 - 多窗口。")
         }

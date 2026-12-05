@@ -9,6 +9,11 @@ private enum IntentBridge {
 
     static func installedCount() -> Int { AppModel.shared.installed.count }
 
+    /// 批量续签前的统一预检：设备隧道 / 可静默重登的凭据。
+    static func prepareRenewal() async throws {
+        try await AppModel.shared.prepareAutomationRenewal()
+    }
+
     static func refreshAll(includeSelf: Bool) async {
         // 原来这里是 fire-and-forget 的 Task，Intents 一返回 App 就被系统挂起，
         // 续签跑一半断掉。改为 await，配合静音保活撑到安装结束。
@@ -104,6 +109,7 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
         let count = await IntentBridge.installedCount()
         do {
             try await runRenewInBackground {
+                try await IntentBridge.prepareRenewal()
                 await IntentBridge.refreshAll(includeSelf: includeSelf)
             }
         } catch {
@@ -189,6 +195,7 @@ struct RefreshAppByNameIntent: AppIntent {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
         do {
+            try await IntentBridge.prepareRenewal()
             if let name = try await IntentBridge.refreshApp(named: appName) {
                 return .result(dialog: IntentDialog("\(name) 续签成功"))
             } else {
