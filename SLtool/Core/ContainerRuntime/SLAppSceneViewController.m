@@ -400,7 +400,13 @@
 /// 不注销的话，窗口关掉后宿主 scene 会一直持有这个 VC 并继续回调，
 /// 下一个同名场景（同一个 dataUUID）会被旧回调覆盖。
 - (void)viewDidMoveToWindow:(UIWindow *)newWindow shouldAppearOrDisappear:(BOOL)appearOrDisappear {
-    [super viewDidMoveToWindow:newWindow shouldAppearOrDisappear:appearOrDisappear];
+    // 该方法是 UIViewController 的私有生命周期回调，公开头文件里没有声明，
+    // 直接写 [super viewDidMoveToWindow:...] 会被 clang 判为
+    // "no visible @interface declares the selector"。这里用 objc_msgSendSuper
+    // 保持与上游相同的 super 调用语义。
+    struct objc_super superInfo = { self, [UIViewController class] };
+    ((void (*)(struct objc_super *, SEL, UIWindow *, BOOL))objc_msgSendSuper)(
+        &superInfo, _cmd, newWindow, appearOrDisappear);
     if (newWindow) return;
     SEL unregisterSel = NSSelectorFromString(@"_unregisterSettingsDiffActionArrayForKey:");
     UIScene *hostScene = self.registeredHostScene;
