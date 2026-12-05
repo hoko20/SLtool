@@ -109,7 +109,9 @@ final class ProvisioningService {
         } catch {
             throw SLToolError.message("读取设备列表失败：\(error.localizedDescription)")
         }
-        if devices.contains(where: { $0.identifier == udid }) {
+        // UDID 只比较大小写会漏判：门户常以小写保存，本机给的是大写。
+        // Gnoix 也用 caseInsensitiveCompare，避免把已注册设备再注册一遍。
+        if devices.contains(where: { $0.identifier.caseInsensitiveCompare(udid) == .orderedSame }) {
             return udid
         }
 
@@ -129,7 +131,7 @@ final class ProvisioningService {
         } catch {
             throw SLToolError.message("设备已提交注册，但回读列表失败：\(error.localizedDescription)。请稍后重试")
         }
-        guard devices.contains(where: { $0.identifier == udid }) else {
+        guard devices.contains(where: { $0.identifier.caseInsensitiveCompare(udid) == .orderedSame }) else {
             throw SLToolError.message("设备注册后仍未出现在列表里：这个账号的设备名额可能已满（免费账号每年 10 台），换账号或删掉旧设备后重试")
         }
         return udid
@@ -238,10 +240,13 @@ final class ProvisioningService {
             }
         }
 
-        // 和 ensureProfile 一样走「团队级」申请：让 Apple 按团队现有的证书/设备
-        // 自动生成，不手传 device ID。手传会撞上 35 号错误
-        // （There are no current IOS devices on this team matching the provided device IDs），
-        // 因为设备列表里的标识未必和本地 UDID 一致；团队级由服务端自己匹配。
+        // 与 Gnoix 一致：先把当前真机注册到开发者中心，团队级申请才会把它带进白名单。
+        // ensureDevice 内部会按 UDID 查设备，缺了就注册后再查一次。
+        let resolvedDeviceID = try await ensureDevice(udid: udid, team: team, session: session)
+
+        // 团队级申请：让 Apple 按团队现有的证书/设备自动生成，不手传 device ID。
+        // 手传会撞上 35 号错误（There are no current IOS devices on this team
+        // matching the provided device IDs），因为设备列表标识未必和本地 UDID 一致。
         LogStore.shared.info("重新签发描述文件 \(bundleID)…")
         do {
             let profile = try await portal.downloadProvisioningProfile(for: appID,
@@ -252,7 +257,10 @@ final class ProvisioningService {
             let hasCert = profile.certificates.contains {
                 $0.serialNumberHex.lowercased() == certificateSerial.lowercased()
             }
-            let hasDevice = profile.deviceIDs.contains(udid)
+            // UDID 大小写可能不同，Gnoix 也是 caseInsensitiveCompare。
+            let hasDevice = profile.deviceIDs.contains {
+                $0.caseInsensitiveCompare(resolvedDeviceID) == .orderedSame
+            }
             if hasCert && hasDevice && profile.expirationDate > Date() {
                 await cleanupOldProfiles()
                 return profile
@@ -262,13 +270,11 @@ final class ProvisioningService {
             LogStore.shared.warn("团队级申请失败，回退显式创建：\(error.localizedDescription)")
         }
 
-        // 回退路径：显式指定证书/设备。设备标识不一致时这里可能报 35，
-        // 只作为团队级申请失败后的兜底。
+        // 回退路径：显式指定证书/设备，只作为团队级申请失败后的兜底。
         let resolvedCertID = try await resolveCertificateID(serial: certificateSerial,
                                                             provided: certificateID,
                                                             team: team,
                                                             session: session)
-        let resolvedDeviceID = try await ensureDevice(udid: udid, team: team, session: session)
         LogStore.shared.info("手动创建描述文件…")
         let profile = try await portal.createProvisioningProfile(name: "SLtool \(bundleID)",
                                                                  appID: appID,
