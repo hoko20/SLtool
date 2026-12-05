@@ -1316,7 +1316,7 @@ final class AppModel: ObservableObject {
                 bulkDone += 1
             }
 
-            save()
+            persist()
             if failures.isEmpty {
                 banner = "已续签 \(done) 个应用的描述文件（未重装）"
             } else {
