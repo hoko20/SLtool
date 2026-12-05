@@ -94,7 +94,7 @@ struct ContainerAppSettingsView: View {
                         showModules = true
                     } label: {
                         HStack(spacing: 12) {
-                            SLIcon.image("building.columns.fill")
+                            SLIcon.image("puzzlepiece.extension.fill")
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(SLTheme.accent)
                                 .frame(width: 30, height: 30)

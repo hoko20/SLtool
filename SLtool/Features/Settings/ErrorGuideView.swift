@@ -162,7 +162,7 @@ struct ErrorGuideView: View {
                   cause: "越狱插件依赖 /usr/lib/libsubstrate.dylib、/var/jb/...、.jbroot 等绝对路径，未越狱设备上不存在；或者 dylib 架构/签名不匹配。",
                   steps: "到插件页看红色标记和黄色依赖提示：红色是 dlopen 失败，黄色是静态依赖缺失。能加载成功但应用崩溃时，用「关闭插件后再试」做 A/B 定位。",
                   note: "插件能 dlopen 不代表安全：hook 副作用导致的崩溃不会出现在 .load-errors.json 里，只能靠无插件模式排除。",
-                  icon: "building.columns", color: SLTheme.warning),
+                  icon: "puzzlepiece.extension", color: SLTheme.warning),
             Entry(title: "Missing app group / 多窗口组件缺失",
                   category: "多窗口",
                   keywords: ["Missing app group", "PlugIns/LiveProcess.appex", "application-groups"],

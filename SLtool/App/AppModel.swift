@@ -2003,13 +2003,24 @@ final class AppModel: ObservableObject {
             }
         }
 
-        /// 是否需要二次确认（凭据类）
-        var needsConfirm: Bool {
+        /// 高风险项：会删掉登录凭据、证书、Ani 节点配置、配对或容器应用列表。
+        /// 界面上用红色感叹号标出，默认不勾选，「全选安全项」也不会带上它们。
+        var isDangerous: Bool {
             switch self {
-            case .anisette, .certificate, .pairing, .container: return true
-            default: return false
+            case .anisette, .anisetteServers, .certificate, .pairing, .container:
+                return true
+            default:
+                return false
             }
         }
+
+        /// 可以放心批量清理的项目
+        static var safeItems: [CacheItem] {
+            allCases.filter { !$0.isDangerous }
+        }
+
+        /// 是否需要二次确认（危险项）
+        var needsConfirm: Bool { isDangerous }
     }
 
     /// 单项大小（字节）

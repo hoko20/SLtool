@@ -247,7 +247,7 @@ struct SettingsView: View {
             NavigationLink {
                 SLModulesView()
             } label: {
-                SLRow(icon: "building.columns.fill",
+                SLRow(icon: "puzzlepiece.extension.fill",
                       title: "插件",
                       subtitle: "导入 dylib / framework，注入所有容器应用")
             }

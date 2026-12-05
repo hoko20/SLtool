@@ -148,7 +148,7 @@ struct SLModulesView: View {
 
                 Section {
                     if items.isEmpty {
-                        SLEmptyState(icon: "building.columns",
+                        SLEmptyState(icon: "puzzlepiece.extension",
                                      title: "还没有插件",
                                      message: isAppScope
                                         ? "点右上角 + 导入插件，导入后在这里勾选对本应用生效"
@@ -164,7 +164,7 @@ struct SLModulesView: View {
                                 Image(systemName: loadErrors[item.displayName] != nil
                                       ? "xmark.octagon.fill"
                                       : (item.isFramework ? "shippingbox.fill"
-                                                          : (item.isTweak ? "building.columns.fill" : "folder.fill")))
+                                                          : (item.isTweak ? "puzzlepiece.extension.fill" : "folder.fill")))
                                     .font(.system(size: 15))
                                     .foregroundStyle(loadErrors[item.displayName] != nil
                                                      ? SLTheme.danger : SLTheme.accent)

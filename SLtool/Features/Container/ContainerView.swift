@@ -162,7 +162,7 @@ struct ContainerView: View {
                 // 模块管理提到独立图标，点一下直达，不用再进二级菜单找。
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showModules = true } label: {
-                        Image(systemName: "building.columns")
+                        Image(systemName: "puzzlepiece.extension")
                             .font(.system(size: 16, weight: .semibold))
                     }
                 }
@@ -382,7 +382,7 @@ struct ContainerView: View {
             Button {
                 modulesForApp = app
             } label: {
-                Label("注入插件", systemImage: "building.columns")
+                Label("注入插件", systemImage: "puzzlepiece.extension")
             }
 
             Button {

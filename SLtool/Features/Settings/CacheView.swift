@@ -18,8 +18,25 @@ struct CacheView: View {
         selected.reduce(0) { $0 + model.cacheSize(of: $1) }
     }
 
-    private var allSelected: Bool {
-        selected.count == AppModel.CacheItem.allCases.count
+    private var allSafeSelected: Bool {
+        let safe = AppModel.CacheItem.safeItems
+        return !safe.isEmpty && safe.allSatisfy(selected.contains)
+    }
+
+    /// 选中项里是否包含高风险项（决定按钮颜色与确认文案）
+    private var hasDangerousSelection: Bool {
+        selected.contains { $0.isDangerous }
+    }
+
+    private var confirmMessage: String {
+        let titles = confirmItems.map(\.title).joined(separator: "、")
+        let risky = confirmItems.filter(\.isDangerous).map(\.title)
+        var text = "即将清理：\(titles)。"
+        if !risky.isEmpty {
+            text += "\n\n注意：\(risky.joined(separator: "、")) 属于高风险项，删除后无法恢复，"
+                + "需要重新登录、重新配对或重新导入。"
+        }
+        return text
     }
 
     var body: some View {
@@ -33,13 +50,19 @@ struct CacheView: View {
                         .background(SLTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("全部缓存").font(.system(size: 14, weight: .semibold))
-                        Text("共 \(AppModel.CacheItem.allCases.count) 项 · \(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))")
+                        Text("共 \(AppModel.CacheItem.allCases.count) 项 · \(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))"
+                             + " · \(AppModel.CacheItem.allCases.filter(\.isDangerous).count) 项高风险默认不选")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(allSelected ? "取消全选" : "全选") {
-                        selected = allSelected ? [] : Set(AppModel.CacheItem.allCases)
+                    // 只勾选安全项；高风险项必须由用户逐项选择
+                    Button(allSafeSelected ? "取消全选" : "全选安全项") {
+                        if allSafeSelected {
+                            selected.removeAll()
+                        } else {
+                            selected.formUnion(AppModel.CacheItem.safeItems)
+                        }
                     }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(SLTheme.accent)
@@ -59,10 +82,12 @@ struct CacheView: View {
                     .padding(.vertical, 8)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(selected.isEmpty ? Color.secondary.opacity(0.3) : SLTheme.accent)
+                .tint(selected.isEmpty
+                      ? Color.secondary.opacity(0.3)
+                      : (hasDangerousSelection ? .red : SLTheme.accent))
                 .disabled(selected.isEmpty)
             } footer: {
-                Text("勾选后可批量清理。凭据类项目清理后需要重新登录或配对，普通缓存可随时清理。")
+                Text("红色感叹号的项目会删除登录凭据、证书、Ani 节点配置、配对文件或容器应用列表，删除后无法恢复，默认不勾选。其余普通缓存可随时清理；「全选安全项」不会选中高风险项。")
                     .font(.system(size: 11))
             }
 
@@ -84,22 +109,22 @@ struct CacheView: View {
 
                         SLIcon.image(item.icon)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(item.needsConfirm ? SLTheme.warning : SLTheme.accent)
+                            .foregroundStyle(item.isDangerous ? SLTheme.danger : SLTheme.accent)
                             .frame(width: 28, height: 28)
-                            .background((item.needsConfirm ? SLTheme.warning : SLTheme.accent).opacity(0.12),
+                            .background((item.isDangerous ? SLTheme.danger : SLTheme.accent).opacity(0.12),
                                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(item.title)
                                     .font(.system(size: 13, weight: .medium))
-                                if item.needsConfirm {
-                                    Text("凭据")
+                                if item.isDangerous {
+                                    Label("高风险", systemImage: "exclamationmark.triangle.fill")
                                         .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(SLTheme.warning)
+                                        .foregroundStyle(SLTheme.danger)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 2)
-                                        .background(SLTheme.warning.opacity(0.12), in: Capsule())
+                                        .background(SLTheme.danger.opacity(0.12), in: Capsule())
                                 }
                             }
                             Text(item.detail)
@@ -144,7 +169,7 @@ struct CacheView: View {
         .overlay {
             if showConfirm {
                 SLConfirmDialog(title: "确认清理？",
-                                message: "即将清理：\(confirmItems.map(\.title).joined(separator: "、"))。\n\n凭据类项目清理后需要重新登录或重新配对，请确认已保存所需信息。",
+                                message: confirmMessage,
                                 confirmTitle: "清理",
                                 confirmRole: .destructive) {
                     let items = confirmItems
