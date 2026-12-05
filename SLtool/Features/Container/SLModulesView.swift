@@ -46,6 +46,20 @@ struct SLModulesView: View {
     @State private var loadErrors: [String: String] = [:]
     /// 每个模块缺失的依赖（相对路径 → 缺失项），后台扫描后回填
     @State private var missingDeps: [String: [ModuleInspector.Dependency]] = [:]
+    /// 已扫描过依赖的路径集合：开关/排序不触发重复的 Mach-O 解析
+    @State private var dependencyScanned: Set<String> = []
+    /// 扫描代次，避免旧任务回填覆盖新列表
+    @State private var dependencyGeneration = 0
+    /// 每个文件夹里的模块数（含全局禁用项）。之前每行都去 reduce items，
+    /// 列表滚动和每次开关都重复算；这里在 reload 时算一次。
+    @State private var folderCounts: [String: Int] = [:]
+    /// 整组被全局关闭的文件夹：App 作用域下这些开关要禁用并说明原因
+    @State private var globallyOffFolders: Set<String> = []
+    /// 文件夹级汇总：加载失败数 / 缺依赖数，reload 时一次算好
+    @State private var folderFailures: [String: Int] = [:]
+    @State private var folderMissing: [String: Int] = [:]
+    /// 待删除的单个模块：删除会从全局库移除文件，先确认
+    @State private var pendingDeleteItem: ModuleItem?
 
     /// guest 写出的失败报告结构（TweakLoader.m 的 .load-errors.json）
     private struct LoadReport: Decodable {
@@ -161,12 +175,12 @@ struct SLModulesView: View {
                     } else {
                         ForEach(items) { item in
                             HStack(spacing: 10) {
-                                Image(systemName: loadErrors[item.displayName] != nil
+                                Image(systemName: loadFailure(for: item) != nil
                                       ? "xmark.octagon.fill"
                                       : (item.isFramework ? "shippingbox.fill"
                                                           : (item.isTweak ? "puzzlepiece.extension.fill" : "folder.fill")))
                                     .font(.system(size: 15))
-                                    .foregroundStyle(loadErrors[item.displayName] != nil
+                                    .foregroundStyle(loadFailure(for: item) != nil
                                                      ? SLTheme.danger : SLTheme.accent)
                                     .frame(width: 22)
 
@@ -181,8 +195,8 @@ struct SLModulesView: View {
                                             .lineLimit(1)
                                     }
                                     // 加载失败优先于依赖提示：失败是既成事实，依赖缺失是预测
-                                    if let failure = loadErrors[item.displayName] {
-                                        Label(shortError(failure), systemImage: "xmark.octagon.fill")
+                                    if let failure = loadFailure(for: item) {
+                                        Label(failureSummary(failure), systemImage: "xmark.octagon.fill")
                                             .font(.system(size: 10.5))
                                             .foregroundStyle(SLTheme.danger)
                                             .lineLimit(2)
@@ -203,22 +217,39 @@ struct SLModulesView: View {
                             }
                             .opacity(toggleOn(for: item) ? 1 : 0.45)
                             .contextMenu {
-                                Button {
-                                    renameItem = item
-                                    renameText = item.displayName
-                                } label: {
-                                    Label("重命名", systemImage: "pencil")
+                                // App 作用域下改名会改到全局文件、影响所有 App，只允许改勾选
+                                if !isAppScope {
+                                    Button {
+                                        renameItem = item
+                                        renameText = item.displayName
+                                    } label: {
+                                        Label("重命名", systemImage: "pencil")
+                                    }
                                 }
                             }
                             // 同样不能用 role: .destructive 的 swipe：会让 SwiftUI
                             // 先自行删行再执行闭包，与数据源不同步。
                             .swipeActions(edge: .trailing) {
-                                Button {
-                                    remove(item)
-                                } label: {
-                                    Label("移除", systemImage: "trash")
+                                if isAppScope {
+                                    // App 作用域里这一行只是「勾选清单」，删除的却是全局文件：
+                                    // 之前右滑「移除」会把所有 App 共用的插件删掉，其他 App 下次启动直接少插件。
+                                    // 这里只取消勾选，不动文件。
+                                    if toggleOn(for: item) {
+                                        Button {
+                                            toggleBinding(for: item).wrappedValue = false
+                                        } label: {
+                                            Label("取消勾选", systemImage: "minus.circle")
+                                        }
+                                        .tint(.orange)
+                                    }
+                                } else {
+                                    Button {
+                                        pendingDeleteItem = item
+                                    } label: {
+                                        Label("移除", systemImage: "trash")
+                                    }
+                                    .tint(.red)
                                 }
-                                .tint(.red)
                             }
                             .listRowBackground(Color.clear)
                         }
@@ -226,9 +257,9 @@ struct SLModulesView: View {
                 } footer: {
                     Text(isAppScope
                          ? "勾选后只对「\(app?.name ?? "")」生效，插件文件仍在全局库里，不会复制。"
-                         + "标红表示上次加载失败，标黄表示缺运行时依赖。"
+                         + "标红表示上次加载失败（文件夹行会汇总数量），标黄表示缺运行时依赖。"
                          : "这里勾选的插件对所有容器应用生效，也可以在单个应用的设置里单独启用。"
-                         + "标红＝上次加载失败；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。")
+                         + "标红＝上次加载失败（文件夹行会汇总数量）；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
@@ -258,6 +289,19 @@ struct SLModulesView: View {
                         }
                 }
             }
+            .overlay {
+                if let item = pendingDeleteItem {
+                    SLConfirmDialog(title: "移除「\(item.displayName)」？",
+                                    message: "会从全局插件库删除这个文件，所有 App 对它的勾选会一起失效，无法撤销。",
+                                    confirmTitle: "移除",
+                                    confirmRole: .destructive) {
+                        remove(item)
+                        pendingDeleteItem = nil
+                    } onCancel: {
+                        pendingDeleteItem = nil
+                    }
+                }
+            }
             .toolbar {
                 if !isAppScope {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -282,7 +326,7 @@ struct SLModulesView: View {
                         } label: {
                             Label("导入文件", systemImage: "doc.badge.plus")
                         }
-                        if folder == nil {
+                        if !isAppScope && folder == nil {
                             Button {
                                 showCreateFolder = true
                             } label: {
@@ -352,55 +396,44 @@ struct SLModulesView: View {
                    onDismiss: {
                 // 子页导入/移动插件后，父页的「N 个插件」和开关状态必须跟着刷新。
                 // 之前子页只刷新自己的 items，关回来数量还是 0，看起来像没导入。
-                reload()
+                reload(forceDependencyScan: true)
             }) {
                 if let sheetFolder {
                     SLModulesView(folder: sheetFolder)
                 }
             }
-            .task { reload() }
+            .task { reload(forceDependencyScan: true) }
         }
     }
 
-    /// 某个文件夹里的模块数。
-    /// 直接从已经加载好的 items 数，不再走一遍目录枚举 ——
-    /// 这个方法在 body 里逐行调用，每次递归扫目录会让列表滚动明显掉帧。
+    /// 文件夹里的模块数（含全局禁用项）。用 reload 时算好的表，body 里 O(1)。
     private func moduleCount(in folder: String) -> Int {
-        items.reduce(0) { $0 + ($1.relativePath.hasPrefix(folder + "/") ? 1 : 0) }
+        folderCounts[folder] ?? 0
     }
 
-    /// 文件夹行。LiveContainer 没有「文件夹开关」这一层，只有插件自己的勾选，
-    /// 所以空文件夹不显示开关（之前会显示一个记住上次状态的开关，0 个插件却亮的，
-    /// 看起来就是 bug）；有插件时开关的亮灭完全由真实插件状态决定。
+    /// 文件夹行：文件夹开关按「整组」批量勾选/禁用，和单个插件的勾选互不影响。
     @ViewBuilder
     private func folderRow(_ name: String, appScope: Bool) -> some View {
+        let count = moduleCount(in: name)
+        let failures = folderFailureCount(name)
+        let missing = folderMissingCount(name)
+        // 整组被全局关闭时，逐 App 的开关没有链接可建，点亮后会立刻弹回，直接禁用并说明原因
+        let globallyOff = appScope && globallyOffFolders.contains(name)
+
         HStack(spacing: 10) {
             if appScope {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(SLTheme.accent)
-                    .frame(width: 22)
-                Text(name)
-                    .font(.system(size: 13, weight: .medium))
-                Text("\(moduleCount(in: name)) 个插件")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                folderIcon
+                folderTitle(name, count: count, failures: failures, missing: missing, globallyOff: globallyOff)
                 Spacer(minLength: 8)
+                Toggle("", isOn: folderToggleBinding(name))
+                    .labelsHidden()
+                    .tint(SLTheme.accent)
+                    .disabled(globallyOff)
             } else {
                 Button { sheetFolder = name } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(SLTheme.accent)
-                            .frame(width: 22)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(name)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Text(moduleCount(in: name) == 0 ? "空文件夹" : "\(moduleCount(in: name)) 个插件")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                        }
+                        folderIcon
+                        folderTitle(name, count: count, failures: failures, missing: missing, globallyOff: false)
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
@@ -408,21 +441,64 @@ struct SLModulesView: View {
                     }
                 }
                 .buttonStyle(.plain)
-            }
-
-            if moduleCount(in: name) == 0 {
-                // 空文件夹保留开关意愿（导入插件时会兑现），但不在界面上亮一个骗人的开关。
-                EmptyView()
-            } else if appScope {
-                Toggle("", isOn: folderToggleBinding(name))
-                    .labelsHidden()
-                    .tint(SLTheme.accent)
-            } else {
                 Toggle("", isOn: folderGlobalToggleBinding(name))
                     .labelsHidden()
                     .tint(SLTheme.accent)
             }
         }
+    }
+
+    private var folderIcon: some View {
+        Image(systemName: "folder.fill")
+            .font(.system(size: 15))
+            .foregroundStyle(SLTheme.accent)
+            .frame(width: 22)
+    }
+
+    @ViewBuilder
+    private func folderTitle(_ name: String,
+                             count: Int,
+                             failures: Int,
+                             missing: Int,
+                             globallyOff: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                // 空文件夹也保留开关：先设好意愿，导入插件时自动兑现
+                Text(count == 0 ? "空文件夹 · 导入后生效" : "\(count) 个插件")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                if globallyOff {
+                    Text("已全局关闭")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SLTheme.warning)
+                } else if failures > 0 {
+                    Label("\(failures) 个失败", systemImage: "xmark.octagon.fill")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SLTheme.danger)
+                } else if missing > 0 {
+                    Label("\(missing) 个缺依赖", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SLTheme.warning)
+                }
+            }
+        }
+    }
+
+    private func folderFailureCount(_ name: String) -> Int {
+        folderFailures[name] ?? 0
+    }
+
+    private func folderMissingCount(_ name: String) -> Int {
+        folderMissing[name] ?? 0
+    }
+
+    private func isItemVisible(_ item: ModuleItem) -> Bool {
+        guard item.isEnabled else { return false }
+        return !isAppScope || toggleOn(for: item)
     }
 
     private var moduleTypes: [UTType] {
@@ -484,7 +560,7 @@ struct SLModulesView: View {
         } else {
             error = "重命名失败：同名文件夹已存在，或名称含有非法字符"
         }
-        reload()
+        reload(forceDependencyScan: true)
     }
 
     /// 删除文件夹（连里面的插件一起），悬空链接由 AppTweakStore 清理
@@ -495,12 +571,12 @@ struct SLModulesView: View {
         } else {
             error = "删除文件夹失败：\(name)"
         }
-        reload()
+        reload(forceDependencyScan: true)
     }
 
     // MARK: - 动作
 
-    private func reload() {
+    private func reload(forceDependencyScan: Bool = false) {
         let fm = FileManager.default
         if !fm.fileExists(atPath: Self.root.path) {
             try? fm.createDirectory(at: Self.root, withIntermediateDirectories: true)
@@ -515,6 +591,12 @@ struct SLModulesView: View {
             }
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             ?? []
+        // 只有根列表会显示文件夹行；文件夹子页不需要再扫一遍所有文件夹
+        if folder == nil {
+            let stats = AppTweakStore.folderStats()
+            folderCounts = stats.counts
+            globallyOffFolders = stats.globallyOff
+        }
 
         let enabledForApp = app.map { AppTweakStore.enabledModuleNames(for: $0) } ?? []
         // 递归收集：根目录 + 自定义文件夹里的模块（跳过 ByApp 内部目录）。
@@ -527,32 +609,64 @@ struct SLModulesView: View {
         items = found
             .sorted { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }
         reloadLoadErrors()
-        checkDependencies()
+        checkDependencies(force: forceDependencyScan)
     }
 
-    /// 读 guest 上一轮写下的失败记录（TweakLoader.m 的 .load-errors.json）
+    /// 读 guest 上一轮写下的失败记录（TweakLoader.m 的 .load-errors.json）。
+    /// TweakLoader 现在写的是相对 Tweaks 根的路径；App 作用域扫到的是 ByApp 里的
+    /// 链接名（`文件夹__插件.dylib`），这里统一还原成相对路径，才能和 items 对上。
     private func reloadLoadErrors() {
         let url = Self.root.appendingPathComponent(Self.loadErrorFile)
         guard let data = try? Data(contentsOf: url),
               let report = try? JSONDecoder().decode(LoadReport.self, from: data) else {
             loadErrors = [:]
+            folderFailures = [:]
             return
         }
+        let known = Set(items.map(\.relativePath))
         var map: [String: String] = [:]
         for entry in report.errors {
-            map[entry.module] = entry.error
+            var key = entry.module
+            if key.hasSuffix(".disabled") { key = String(key.dropLast(9)) }
+            if !key.contains("/") && key.contains("__") {
+                key = key.replacingOccurrences(of: "__", with: "/")
+            }
+            if known.contains(key) {
+                map[key] = entry.error
+            } else if let hit = items.first(where: {
+                $0.fileURL.lastPathComponent == (key as NSString).lastPathComponent
+            }) {
+                // 兼容旧 journal/旧链接名：按文件名兜底，避免整个文件夹都显示不了错误
+                map[hit.relativePath] = entry.error
+            }
         }
         loadErrors = map
+        let visible = Set(items.filter(isItemVisible).map(\.relativePath))
+        var counts: [String: Int] = [:]
+        for key in map.keys where visible.contains(key) {
+            guard let slash = key.firstIndex(of: "/") else { continue }
+            counts[String(key[..<slash]), default: 0] += 1
+        }
+        folderFailures = counts
     }
 
     /// 后台解析每个模块的 LC_LOAD_DYLIB，标出缺失的依赖。
     /// 只读头部几 KB（见 ModuleInspector），模块再多也不会把内存顶起来。
-    private func checkDependencies() {
+    private func checkDependencies(force: Bool = false) {
         let snapshot = items
         guard !snapshot.isEmpty else {
             missingDeps = [:]
+            folderMissing = [:]
+            dependencyScanned = []
             return
         }
+        let expected = Set(snapshot.map(\.relativePath))
+        // 开关、排序、切换作用域都不会改文件，没必要每次重扫 Mach-O；
+        // 只有导入/删除/改名（或显式 force）才需要重新检查。
+        if !force && expected == dependencyScanned { return }
+        dependencyScanned = expected
+        dependencyGeneration += 1
+        let generation = dependencyGeneration
         Task.detached(priority: .utility) {
             var result: [String: [ModuleInspector.Dependency]] = [:]
             for item in snapshot {
@@ -561,8 +675,42 @@ struct SLModulesView: View {
                 if !missing.isEmpty { result[item.relativePath] = missing }
             }
             let final = result
-            await MainActor.run { self.missingDeps = final }
+            await MainActor.run {
+                guard self.dependencyGeneration == generation else { return }
+                self.missingDeps = final
+                let visible = Set(self.items.filter(self.isItemVisible).map(\.relativePath))
+                var counts: [String: Int] = [:]
+                for key in final.keys where visible.contains(key) {
+                    guard let slash = key.firstIndex(of: "/") else { continue }
+                    counts[String(key[..<slash]), default: 0] += 1
+                }
+                self.folderMissing = counts
+            }
         }
+    }
+
+    private func loadFailure(for item: ModuleItem) -> String? {
+        guard isItemVisible(item) else { return nil }
+        return loadErrors[item.relativePath] ?? loadErrors[item.displayName]
+    }
+
+    /// 把 dlopen 原文压成一行，并补一句能操作的建议
+    private func failureSummary(_ text: String) -> String {
+        let short = shortError(text)
+        let lower = text.lowercased()
+        let hint: String?
+        if lower.contains("code signature") || lower.contains("invalid signature")
+            || lower.contains("cs_invalid") {
+            hint = "签名无效，重新导入或点右上角签名"
+        } else if lower.contains("image not found") || lower.contains("library not loaded") {
+            hint = "缺依赖，见黄色提示"
+        } else if lower.contains("sandbox") || lower.contains("not permitted")
+            || lower.contains("permission") {
+            hint = "被沙盒拦截，检查插件来源"
+        } else {
+            hint = nil
+        }
+        return hint.map { "\(short)（\($0)）" } ?? short
     }
 
     private func shortError(_ text: String) -> String {
@@ -647,7 +795,7 @@ struct SLModulesView: View {
         } catch {
             self.error = error.localizedDescription
         }
-        reload()
+        reload(forceDependencyScan: true)
     }
 
     /// 重命名模块：AppTweakStore 会同步把所有 App 指向它的符号链接迁到新路径。
@@ -672,7 +820,7 @@ struct SLModulesView: View {
         } else {
             error = "重命名失败：同名插件已存在或文件不可写"
         }
-        reload()
+        reload(forceDependencyScan: true)
     }
 
     /// 创建文件夹（替代原来会闪退的 UIDocumentPicker 选目录）
@@ -699,31 +847,6 @@ struct SLModulesView: View {
         reload()
     }
 
-    /// 查这个文件名在库里哪个位置（返回「根目录」或文件夹名，找不到返回 nil）。
-    /// .disabled 后缀会先剥掉再比，保证禁用状态也算重复。
-    private func existingLocation(ofModuleNamed fileName: String) -> String? {
-        findLocation(of: fileName, in: Self.root, label: "根目录")
-    }
-
-    private func findLocation(of fileName: String, in dir: URL, label: String) -> String? {
-        let fm = FileManager.default
-        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-        for name in names {
-            if name == Self.internalFolder { continue }
-            let url = dir.appendingPathComponent(name)
-            var isDirectory: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
-            if isDirectory.boolValue && !name.hasSuffix(".framework") {
-                if let hit = findLocation(of: fileName, in: url, label: name) { return hit }
-                continue
-            }
-            let base = name.hasSuffix(ModuleItem.disabledSuffix)
-                ? String(name.dropLast(ModuleItem.disabledSuffix.count)) : name
-            if base == fileName { return label }
-        }
-        return nil
-    }
-
     private func install(_ urls: [URL]) async {
         let fm = FileManager.default
         // 导入到选定文件夹（或根目录）
@@ -733,51 +856,122 @@ struct SLModulesView: View {
         try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         defer { importFolder = "" }
         var failures: [String] = []
+        var imported: [String] = []
         var moved: [String] = []
         let targetLabel = importFolder.isEmpty ? "根目录" : importFolder
 
         for url in urls {
-            let fileName = url.lastPathComponent
-            // 同名插件已经在别的位置：用户是在文件夹页点 + 选的它，意图是"归类"，
-            // 不是"再复制一份"（重复 dlopen 会让插件加载两次）。原来直接拒绝，
-            // 结果文件夹永远是空的、整组开关也点不动。现在把原文件搬过来并迁移符号链接。
-            if let existing = existingLocation(ofModuleNamed: fileName), existing != targetLabel {
-                if AppTweakStore.moveModule(named: fileName, toFolder: importFolder) {
-                    moved.append(fileName)
-                } else {
-                    failures.append("「\(fileName)」从\(existing)移到\(targetLabel)失败")
-                }
-                continue
-            }
-
+            // 先拿访问权限：后面要读文件内容判断「是不是同一个文件」
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            let destination = targetDir.appendingPathComponent(fileName)
+
+            let fileName = url.lastPathComponent
+            let targetRelative = importFolder.isEmpty ? fileName : "\(importFolder)/\(fileName)"
+            let matches = AppTweakStore.findModules(named: fileName)
+
             do {
-                if fm.fileExists(atPath: destination.path) {
-                    try fm.removeItem(at: destination)
+                if let existing = matches.first(where: { $0.relativePath == targetRelative }) {
+                    // 目标位置已有同名文件：只替换这一份
+                    let destination = targetDir.appendingPathComponent(fileName)
+                    if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+                    // 旧文件可能带 .disabled，路径和 destination 不同，一并清掉
+                    if existing.url.path != destination.path,
+                       fm.fileExists(atPath: existing.url.path) {
+                        try fm.removeItem(at: existing.url)
+                    }
+                    try fm.copyItem(at: url, to: destination)
+                    imported.append(fileName)
+                } else if let identical = matches.first(where: {
+                    fm.contentsEqual(atPath: url.path, andPath: $0.url.path)
+                }) {
+                    if isAppScope {
+                        // App 作用域只勾选、不搬文件：这个文件可能同时被别的 App 使用
+                        if let app,
+                           AppTweakStore.set(identical.relativePath, enabled: true, for: app) {
+                            withAnimation { toast = "「\(fileName)」已在库里，已为当前 App 勾选" }
+                        }
+                    } else if importFolder.isEmpty {
+                        // 单独导入的同内容文件：保持原位置不动，避免把文件夹里的插件挪出来
+                        withAnimation { toast = "「\(fileName)」已在库里（\(identical.relativePath)），未重复导入" }
+                    } else if AppTweakStore.moveModule(relativePath: identical.relativePath, toFolder: importFolder) {
+                        // 用户在文件夹页重新选了库里的同一个文件：按「归类」搬过去
+                        moved.append(identical.relativePath)
+                    } else {
+                        failures.append("「\(fileName)」从 \(identical.relativePath) 移到\(targetLabel)失败")
+                    }
+                } else if !matches.isEmpty {
+                    // 同名但内容不同：别处的插件保持不动，这份另存一个名字
+                    let unique = uniqueFileName(fileName, in: targetDir)
+                    try fm.copyItem(at: url, to: targetDir.appendingPathComponent(unique))
+                    imported.append(unique)
+                } else {
+                    try fm.copyItem(at: url, to: targetDir.appendingPathComponent(fileName))
+                    imported.append(fileName)
                 }
-                try fm.copyItem(at: url, to: destination)
             } catch {
-                failures.append("\(fileName)：\(error.localizedDescription)")
+                failures.append("\(fileName)：\(error.localizedDescription)。可尝试在「文件」App 里重新导出后再导入")
             }
         }
 
-        // 兑现文件夹开关：之前在空文件夹上关过，新导入的插件必须继承那个状态
-        AppTweakStore.applyFolderPreferences(in: importFolder)
-        reload()
-        if !moved.isEmpty {
-            withAnimation { toast = "已将 \(moved.joined(separator: "、")) 移到\(targetLabel)" }
+        // App 作用域从「应用插件」页导入，默认就是给这个 App 用的：直接勾选，
+        // 免得多一次点按；文件仍然在全局库，不会复制给每个 App。
+        if isAppScope, let app {
+            for name in imported {
+                _ = AppTweakStore.set(name, enabled: true, for: app)
+            }
         }
-        if failures.isEmpty {
-            await signAll()
-        } else {
+        // 兑现文件夹开关：之前在空文件夹上关过，新导入的插件必须继承那个状态。
+        // 根目录导入不碰文件夹偏好，避免"单独导入的插件"被别的文件夹状态影响。
+        if !importFolder.isEmpty {
+            AppTweakStore.applyFolderPreferences(in: importFolder)
+        }
+        reload(forceDependencyScan: true)
+
+        var messages: [String] = []
+        if !moved.isEmpty {
+            messages.append("已将 \(moved.joined(separator: "、")) 移到\(targetLabel)")
+        }
+        if !imported.isEmpty {
+            messages.append("已导入 \(imported.count) 个插件")
+        }
+        if !messages.isEmpty {
+            withAnimation { toast = messages.joined(separator: "；") }
+        }
+
+        // 部分失败时，成功的那些仍然要签名，不能因为一个坏文件整批不签
+        if !imported.isEmpty {
+            await signAll(only: Set(imported))
+        }
+        if !failures.isEmpty {
             error = failures.joined(separator: "\n")
         }
     }
 
-    private func signAll() async {
-        let paths = items.flatMap(\.machoPaths)
+    /// 目标文件夹已有同名文件时，生成 `name-2.dylib` 这样的可用名字。
+    private func uniqueFileName(_ fileName: String, in dir: URL) -> String {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.appendingPathComponent(fileName).path) else { return fileName }
+        let ns = fileName as NSString
+        let base = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        var index = 2
+        while true {
+            let candidate = ext.isEmpty ? "\(base)-\(index)" : "\(base)-\(index).\(ext)"
+            if !fm.fileExists(atPath: dir.appendingPathComponent(candidate).path) { return candidate }
+            index += 1
+        }
+    }
+
+    private func signAll(only fileNames: Set<String>? = nil) async {
+        let targets: [ModuleItem]
+        if let fileNames {
+            targets = items.filter {
+                fileNames.contains($0.displayName) || fileNames.contains($0.fileURL.lastPathComponent)
+            }
+        } else {
+            targets = items
+        }
+        let paths = targets.flatMap(\.machoPaths)
         guard !paths.isEmpty else {
             withAnimation { toast = "没有需要签名的模块" }
             return
@@ -789,7 +983,12 @@ struct SLModulesView: View {
             error = nil
             withAnimation { toast = "已用容器证书签名 \(paths.count) 个模块" }
         } catch {
-            self.error = error.localizedDescription
+            let message = "签名失败：\(error.localizedDescription)"
+            if let existing = self.error, !existing.isEmpty {
+                self.error = existing + "\n" + message
+            } else {
+                self.error = message
+            }
         }
     }
 }

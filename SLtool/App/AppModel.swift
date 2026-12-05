@@ -472,6 +472,12 @@ final class AppModel: ObservableObject {
         guard let team = AuthService.preferredTeam(from: teams) else {
             throw SLToolError.noTeam
         }
+        // 可能是「添加另一个 Apple ID」：覆盖当前账号前先把它存回保险库，
+        // 否则旧账号最新的会话/证书会丢，切回来还得重新登录。
+        if let current = self.account,
+           current.account.appleID.caseInsensitiveCompare(account.appleID) != .orderedSame {
+            saveCurrentToVault()
+        }
         self.account = AccountState(account: account, session: session, team: team, teams: teams)
         persist()
         sessionCheck = .valid
@@ -481,6 +487,11 @@ final class AppModel: ObservableObject {
         saveCurrentToVault(password: password)
         lastSessionRefresh = Date()
         LogStore.shared.info("当前团队：\(team.name)")
+        // 配对文件是设备级的，退出登录不再删除；但如果是全新安装/被手动清掉，
+        // 登录成功后要明确提示去导入，否则用户会卡在安装/刷新失败。
+        if pairing == nil {
+            banner = "登录成功。还没有配对文件，安装或刷新前请先到「设置 → 配对文件」导入。"
+        }
 
         // 登录只完成认证，不会自动建证书。容器运行依赖 JITLess 证书密码，
         // 后台补齐一次，避免用户看到「容器要证书」却不知道还要手动刷新。
@@ -940,16 +951,17 @@ final class AppModel: ObservableObject {
         renewInFlight = nil
         CertificateService.shared.clearCache()
         AnisetteService.shared.clearCache()
-        PairingService.shared.clear()
+        // 配对文件是「这台设备 + 这台 Mac」的，不属于某个 Apple ID：
+        // 退出/换账号后必须保留，否则每次重新登录都要重新导一遍，
+        // 安装/刷新会直接卡在"请先导入配对文件"。
         // Documents 里那份明文授权文件必须一起删：
         // 否则重启时 load() 发现 account == nil，会从这个文件把登录态恢复回来，
         // 表现就是"退出登录 → 重启 → 又登录了"。卖机/送修前尤其要命。
         AccountArchiveStore.removeFromDocuments()
         device.reset()
         sessionCheck = .unknown
-        pairing = nil
-        banner = "已退出当前账号，授权文件与配对凭据已清除；保险库中的其它账号仍可切换"
-        LogStore.shared.info("已退出登录并清除当前会话、证书与配对凭据（账号保险库保留）")
+        banner = "已退出当前账号，会话与证书已清除；配对文件会保留，保险库中的其它账号仍可切换"
+        LogStore.shared.info("已退出登录并清除当前会话与证书（账号保险库、配对文件保留）")
     }
 
     // MARK: - 设备

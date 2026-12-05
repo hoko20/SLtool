@@ -7,6 +7,8 @@ struct AccountVaultView: View {
     @State private var busyID: String?
     @State private var confirmDelete: AccountVaultEntry?
     @State private var error: String?
+    /// 添加另一个 Apple ID：登录成功后自动入保险库，当前账号先存好再切
+    @State private var showSignIn = false
 
     var body: some View {
         ScrollView {
@@ -45,6 +47,10 @@ struct AccountVaultView: View {
         } message: {
             Text(error ?? "")
         }
+        .sheet(isPresented: $showSignIn) {
+            SignInView()
+                .environmentObject(model)
+        }
     }
 
     private var intro: some View {
@@ -58,15 +64,26 @@ struct AccountVaultView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Button {
-                    model.saveCurrentToVault()
-                } label: {
-                    Label("保存当前账号到保险库", systemImage: "square.and.arrow.down.on.square")
-                        .font(.system(size: 12.5, weight: .medium))
+                HStack(spacing: 8) {
+                    Button {
+                        showSignIn = true
+                    } label: {
+                        Label("添加 Apple ID", systemImage: "person.badge.plus")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        model.saveCurrentToVault()
+                    } label: {
+                        Label("保存当前", systemImage: "square.and.arrow.down.on.square")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!model.signedIn)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!model.signedIn)
             }
         }
     }
@@ -148,7 +165,7 @@ struct AccountVaultView: View {
     }
 
     private var note: some View {
-        Text("凭据保存在 iOS 钥匙串（首次解锁后可访问），不参与 iCloud 同步。每份凭据都包含 p12 私钥，等同于账号临时钥匙，不要导出给他人。退出登录只清当前账号，保险库里的其它账号仍可切换。")
+        Text("凭据保存在 iOS 钥匙串（首次解锁后可访问），不参与 iCloud 同步。每份凭据都包含 p12 私钥，等同于账号临时钥匙，不要导出给他人。添加账号时会把当前账号先存好再切换；退出登录只清当前账号，保险库和其它账号、配对文件都会保留。")
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 2)

@@ -10,7 +10,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 accountSection
-                deviceSection
+                connectionSection
                 installSection
                 containerSection
                 toolsSection
@@ -94,6 +94,17 @@ struct SettingsView: View {
                           subtitle: "已保存 \(model.vaultEntries.count) 个 Apple ID，切换免重登")
                 }
 
+                // 添加账号：登录成功后自动存进保险库，当前账号不会丢
+                Button {
+                    showSignIn = true
+                } label: {
+                    SLRow(icon: "person.crop.circle.badge.plus",
+                          title: "添加其它 Apple ID",
+                          subtitle: "登录后自动存入保险库，当前账号仍保留",
+                          showsChevron: false)
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     confirmSignOut = true
                 } label: {
@@ -152,8 +163,9 @@ struct SettingsView: View {
         }
     }
 
-    private var deviceSection: some View {
-        Section("设备与配对") {
+    /// 设备、配对、Anisette 与隧道都属于「连设备 / 连 Apple」这条链路，放在同一组。
+    private var connectionSection: some View {
+        Section("设备与连接") {
             Button {
                 Task { await model.connectDevice() }
             } label: {
@@ -169,23 +181,11 @@ struct SettingsView: View {
                 PairingView()
             } label: {
                 SLRow(icon: "doc.text.fill",
+                      tint: model.pairing == nil ? SLTheme.warning : SLTheme.success,
                       title: "配对文件",
-                      subtitle: model.pairing == nil ? "未导入" : "已导入 · \(model.pairing?.summary ?? "")")
-            }
-        }
-    }
-
-    private var installSection: some View {
-        Section("安装") {
-            // 证书只有一个身份：创建/导出、对齐容器、自动续签都在同一页完成。
-            // 之前分成「签名证书」和「容器签名证书」两页，信息重复且用户分不清去哪改。
-            NavigationLink {
-                CertificateView()
-            } label: {
-                SLRow(icon: "checkmark.seal.fill",
-                      tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
-                      title: "证书与容器",
-                      subtitle: "创建、导出与身份对齐")
+                      subtitle: model.pairing == nil
+                          ? "未导入 · 安装/刷新前必须导入"
+                          : "已导入 · \(model.pairing?.summary ?? "")")
             }
 
             NavigationLink {
@@ -201,7 +201,22 @@ struct SettingsView: View {
             } label: {
                 SLRow(icon: "gearshape.2.fill",
                       title: "连接与高级",
-                      subtitle: "隧道模式、服务器列表、Xcode 版本")
+                      subtitle: "隧道、DDI 镜像与连接诊断")
+            }
+        }
+    }
+
+    private var installSection: some View {
+        Section("安装") {
+            // 证书只有一个身份：创建/导出、对齐容器、自动续签都在同一页完成。
+            // 之前分成「签名证书」和「容器签名证书」两页，信息重复且用户分不清去哪改。
+            NavigationLink {
+                CertificateView()
+            } label: {
+                SLRow(icon: "checkmark.seal.fill",
+                      tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
+                      title: "证书与容器",
+                      subtitle: "创建、导出与身份对齐")
             }
         }
     }

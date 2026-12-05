@@ -41,7 +41,7 @@ static NSString *loadTweakAtURL(NSURL *url) {
     }
 }
 
-static void loadTweaksRecursively(NSURL *folderURL, NSMutableArray *errors) {
+static void loadTweaksRecursively(NSURL *folderURL, NSString *prefix, NSMutableArray *errors) {
     NSArray<NSURL *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtURL:folderURL includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:0 error:nil];
     for (NSURL *fileURL in items) {
         NSString *name = fileURL.lastPathComponent;
@@ -49,15 +49,18 @@ static void loadTweaksRecursively(NSURL *folderURL, NSMutableArray *errors) {
             NSLog(@"Skipping disabled tweak %@", name);
             continue;
         }
+        NSString *module = prefix.length > 0 ? [prefix stringByAppendingPathComponent:name] : name;
         NSNumber *isDirectory = nil;
         [fileURL getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
         // a .framework is a directory but loads as a single tweak
         if (isDirectory.boolValue && ![name hasSuffix:@".framework"]) {
-            loadTweaksRecursively(fileURL, errors);
+            loadTweaksRecursively(fileURL, module, errors);
         } else {
             NSString *error = loadTweakAtURL(fileURL);
             if (error) {
-                [errors addObject:@{@"module": name, @"error": error}];
+                // 带上相对 Tweaks 根目录的路径，宿主才能把失败精确归到文件夹里的插件；
+                // 只写文件名时，两个同名插件（根目录 / 文件夹）会互相串错误。
+                [errors addObject:@{@"module": module, @"error": error}];
             }
         }
     }
@@ -166,7 +169,7 @@ void SLLoadGuestTweaks(void) {
     if (tweakFolderName.length > 0) {
         NSLog(@"Loading tweaks from the selected folder");
         NSString *tweakFolder = [globalTweakFolder stringByAppendingPathComponent:tweakFolderName];
-        loadTweaksRecursively([NSURL fileURLWithPath:tweakFolder], errors);
+        loadTweaksRecursively([NSURL fileURLWithPath:tweakFolder], @"", errors);
     }
 
     // 失败清单回写给宿主：模块页据此把出错的模块标红。

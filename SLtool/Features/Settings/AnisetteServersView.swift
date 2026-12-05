@@ -18,6 +18,48 @@ struct AnisetteServersView: View {
     @State private var showClientInfoEditor = false
     @State private var clientInfoDraft = ""
     @State private var userAgentDraft = ""
+    /// 破坏性操作统一走居中确认，避免误触清空客户端信息或删节点
+    @State private var pendingAction: PendingAction?
+
+    private enum PendingAction: Identifiable {
+        case clearOverrides
+        case clearCache
+        case deleteServer(AnisetteServer)
+
+        var id: String {
+            switch self {
+            case .clearOverrides: return "clearOverrides"
+            case .clearCache: return "clearCache"
+            case .deleteServer(let server): return "delete:\(server.address)"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .clearOverrides: return "清除客户端信息覆盖？"
+            case .clearCache: return "清除 Anisette 缓存？"
+            case .deleteServer(let server): return "删除「\(server.name)」？"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .clearOverrides:
+                return "会清空本机保存的 clientInfo / User-Agent，并清除当前节点的 ADI；下次登录需要重新同步，否则 Apple 可能返回 503。"
+            case .clearCache:
+                return "会清除本机保存的各节点 ADI 与「最近可用」记录，固定节点和客户端信息不受影响；下次登录需要重新获取。"
+            case .deleteServer:
+                return "只从本机列表移除这个自定义节点，不影响服务器本身；如果它正被固定，会切回自动选择。"
+            }
+        }
+
+        var confirmTitle: String {
+            switch self {
+            case .deleteServer: return "删除"
+            default: return "清除"
+            }
+        }
+    }
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
@@ -101,7 +143,7 @@ struct AnisetteServersView: View {
 
                 if hasOverrides {
                     Button(role: .destructive) {
-                        clearOverrides()
+                        pendingAction = .clearOverrides
                     } label: {
                         Label("清除客户端信息覆盖", systemImage: "trash")
                             .font(.system(size: 13))
@@ -111,6 +153,37 @@ struct AnisetteServersView: View {
                 Text("客户端信息")
             } footer: {
                 Text("选中节点会自动同步。点上方一栏可直接修改 clientInfo / User-Agent；保存或清除后需要重新登录。Apple 会拒绝过时或被拉黑的客户端信息，表现为 503 或无法解析的响应。\(syncNote.map { "\n" + $0 } ?? "")")
+            }
+
+            // 登录环境原本散落在「连接与高级」里，和节点管理是同一件事，合并到这里
+            Section {
+                HStack {
+                    Text("Xcode 版本标识")
+                        .font(.system(size: 13))
+                    Spacer()
+                    TextField("26.0 (26A242)", text: Binding(
+                        get: { model.settings.xcodeVersion },
+                        set: {
+                            model.settings.xcodeVersion = $0
+                            model.saveSettings()
+                        }
+                    ))
+                    .font(.system(size: 12, design: .monospaced))
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+
+                Button(role: .destructive) {
+                    pendingAction = .clearCache
+                } label: {
+                    Label("清除 Anisette 缓存", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 13))
+                }
+            } header: {
+                Text("登录环境")
+            } footer: {
+                Text("Xcode 版本标识会随节点自动更新，也可手动改。清除缓存只丢弃各节点 ADI 与最近可用记录，不影响固定节点和客户端信息；下次登录会重新获取。")
             }
 
             Section {
@@ -123,7 +196,6 @@ struct AnisetteServersView: View {
                 ForEach(servers) { server in
                     row(server)
                 }
-                .onDelete(perform: delete)
             } header: {
                 HStack {
                     Text("服务器")
@@ -211,6 +283,19 @@ struct AnisetteServersView: View {
         }
         .sheet(isPresented: $showAdd) { addSheet }
         .sheet(isPresented: $showClientInfoEditor) { clientInfoEditor }
+        .overlay {
+            if let action = pendingAction {
+                SLConfirmDialog(title: action.title,
+                                message: action.message,
+                                confirmTitle: action.confirmTitle,
+                                confirmRole: .destructive) {
+                    perform(action)
+                    pendingAction = nil
+                } onCancel: {
+                    pendingAction = nil
+                }
+            }
+        }
         .task {
             listURL = model.settings.anisetteListURL
             servers = AnisetteServerCatalog.shared.servers
@@ -279,9 +364,7 @@ struct AnisetteServersView: View {
         .swipeActions(edge: .trailing) {
             if server.isCustom {
                 Button(role: .destructive) {
-                    AnisetteServerCatalog.shared.remove(server)
-                    servers = AnisetteServerCatalog.shared.servers
-                    if pinned == server.address { select("") }
+                    pendingAction = .deleteServer(server)
                 } label: {
                     Label("删除", systemImage: "trash")
                 }
@@ -441,11 +524,28 @@ struct AnisetteServersView: View {
         }
     }
 
-    private func clearOverrides() {
-        model.settings.anisetteOverrides = ""
-        model.saveSettings()
-        syncNote = "已清除客户端信息覆盖"
-        error = nil
+    /// 确认后的破坏性操作
+    private func perform(_ action: PendingAction) {
+        switch action {
+        case .clearOverrides:
+            model.settings.anisetteOverrides = ""
+            model.saveSettings()
+            // 覆盖清掉后旧 ADI 已和新指纹不一致，必须一起丢弃
+            if let address = syncSourceAddress {
+                AnisetteService.shared.clearBlob(for: address)
+            }
+            syncNote = "已清除客户端信息覆盖，请重新登录"
+            error = nil
+        case .clearCache:
+            AnisetteService.shared.clearCache()
+            syncNote = nil
+            model.banner = "Anisette 缓存已清除，请重新登录"
+            error = nil
+        case .deleteServer(let server):
+            AnisetteServerCatalog.shared.remove(server)
+            servers = AnisetteServerCatalog.shared.servers
+            if pinned == server.address { select("") }
+        }
     }
 
     /// 选中节点 = 固定它 + 自动从它同步客户端信息。
@@ -487,15 +587,5 @@ struct AnisetteServersView: View {
         let outcome = await AnisetteService.shared.test(server, settings: model.settings)
         results[server.address] = outcome
         testing = nil
-    }
-
-    private func delete(_ offsets: IndexSet) {
-        for index in offsets {
-            let server = servers[index]
-            guard server.isCustom else { continue }
-            AnisetteServerCatalog.shared.remove(server)
-            if pinned == server.address { select("") }
-        }
-        servers = AnisetteServerCatalog.shared.servers
     }
 }

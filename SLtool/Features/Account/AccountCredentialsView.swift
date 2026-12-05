@@ -10,6 +10,43 @@ struct AccountCredentialsView: View {
     @State private var error: String?
     @State private var shareURL: URL?
     @State private var copied = false
+    /// 删除凭据类操作先确认
+    @State private var pendingAction: PendingAction?
+
+    private enum PendingAction: Identifiable {
+        case clearPassword(String)
+        case deleteArchive
+
+        var id: String {
+            switch self {
+            case .clearPassword: return "clearPassword"
+            case .deleteArchive: return "deleteArchive"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .clearPassword: return "清除本机保存的密码？"
+            case .deleteArchive: return "删除授权文件？"
+            }
+        }
+
+        var confirmTitle: String {
+            switch self {
+            case .clearPassword: return "清除"
+            case .deleteArchive: return "删除"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .clearPassword:
+                return "清除后无法自动续期，登录过期时需要手动重新登录。不会退出当前登录，也不影响保险库里的账号。"
+            case .deleteArchive:
+                return "会移除本机这份明文登录态备份，重启后不再自动恢复登录。不会退出当前会话，之后可以重新导出。"
+            }
+        }
+    }
 
     private var archive: AccountArchive? { model.archive }
 
@@ -31,6 +68,32 @@ struct AccountCredentialsView: View {
                       allowedContentTypes: [.json, .data],
                       allowsMultipleSelection: false) { result in
             Task { await importFile(result) }
+        }
+        .overlay {
+            if let action = pendingAction {
+                SLConfirmDialog(title: action.title,
+                                message: action.message,
+                                confirmTitle: action.confirmTitle,
+                                confirmRole: .destructive) {
+                    perform(action)
+                    pendingAction = nil
+                } onCancel: {
+                    pendingAction = nil
+                }
+            }
+        }
+    }
+
+    private func perform(_ action: PendingAction) {
+        switch action {
+        case .clearPassword(let appleID):
+            CredentialVault.delete(appleID: appleID)
+            AccountVault.setPassword("", for: appleID)
+            model.saveCurrentToVault(password: "")
+            model.banner = "已清除当前账号保存的密码；之后登录过期需要手动重新登录"
+        case .deleteArchive:
+            model.deleteArchiveFile()
+            shareURL = nil
         }
     }
 
@@ -114,10 +177,7 @@ struct AccountCredentialsView: View {
                 if let appleID = model.account?.account.appleID,
                    CredentialVault.hasSavedCredential(for: appleID) {
                     Button {
-                        CredentialVault.delete(appleID: appleID)
-                        AccountVault.setPassword("", for: appleID)
-                        model.saveCurrentToVault(password: "")
-                        model.banner = "已清除当前账号保存的密码；之后登录过期需要手动重新登录"
+                        pendingAction = .clearPassword(appleID)
                     } label: {
                         SLRow(icon: "key.slash",
                               tint: SLTheme.warning,
@@ -155,8 +215,7 @@ struct AccountCredentialsView: View {
                     Divider().padding(.leading, 42)
 
                     Button {
-                        model.deleteArchiveFile()
-                        shareURL = nil
+                        pendingAction = .deleteArchive
                     } label: {
                         SLRow(icon: "trash",
                               tint: SLTheme.danger,

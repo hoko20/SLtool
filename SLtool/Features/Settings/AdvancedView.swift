@@ -36,7 +36,6 @@ struct AdvancedView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                anisetteCard
                 tunnelCard
                 ddiCard
                 installCard
@@ -52,58 +51,6 @@ struct AdvancedView: View {
         .onAppear {
             customPrefix = model.settings.ddiMirrorPrefix
             mirrorMode = Self.mode(for: model.settings.ddiMirrorPrefix)
-        }
-    }
-
-    // MARK: - Anisette
-
-    private var anisetteCard: some View {
-        SLCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Anisette")
-                        .font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    Text(model.settings.pinnedAnisetteServer.isEmpty ? "自动" : "已固定")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(SLTheme.accent)
-                }
-
-                NavigationLink {
-                    AnisetteServersView()
-                } label: {
-                    SLRow(icon: "server.rack",
-                          title: "服务器节点",
-                          subtitle: "列表地址、节点选择与检测",
-                          value: "管理")
-                }
-
-                field(label: "Xcode 版本标识",
-                      text: binding(\.xcodeVersion),
-                      placeholder: "26.0 (26A242)")
-
-                if let last = AnisetteService.shared.lastServer {
-                    HStack(spacing: 6) {
-                        Text("最近可用")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Text(last)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(SLTheme.accent)
-                            .lineLimit(1)
-                    }
-                }
-
-                Button {
-                    AnisetteService.shared.clearCache()
-                    model.banner = "Anisette 缓存已清除"
-                } label: {
-                    Label("清除 Anisette 缓存", systemImage: "arrow.counterclockwise")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(SLTheme.danger)
-                }
-                .buttonStyle(.plain)
-            }
         }
     }
 

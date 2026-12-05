@@ -479,23 +479,33 @@ enum AppTweakStore {
     }
 
     /// 把已在库里的插件搬到目标文件夹（不是复制第二份）。
-    /// 用户从文件夹页点「导入」选了一个根目录已有的插件时，真实意图是归类，
-    /// 之前直接拒绝并提示"已经在根目录里，没有重复导入"，文件永远进不了文件夹。
-    /// 搬迁会同步迁移所有 App 指向它的符号链接，勾选状态不会丢。
+    /// 只应在「用户重新选中同一个文件、想归类」时调用；同名但内容不同的导入
+    /// 由调用方另存一份，不能把别的文件夹里的插件挪走。
+    /// relativePath 不含 .disabled（真实文件可能带该后缀）。
     @discardableResult
-    static func moveModule(named fileName: String, toFolder folder: String) -> Bool {
+    static func moveModule(relativePath: String, toFolder folder: String) -> Bool {
         let fm = FileManager.default
-        let baseName = fileName.hasSuffix(disabledSuffix)
-            ? String(fileName.dropLast(disabledSuffix.count)) : fileName
-        let oldBase = globalRoot.appendingPathComponent(baseName)
-        let oldDisabled = globalRoot.appendingPathComponent(baseName + disabledSuffix)
-        guard let src = fm.fileExists(atPath: oldBase.path) ? oldBase
-                        : (fm.fileExists(atPath: oldDisabled.path) ? oldDisabled : nil) else { return false }
+        let base = globalRoot.appendingPathComponent(relativePath)
+        let disabled = globalRoot.appendingPathComponent(relativePath + disabledSuffix)
+        let src: URL?
+        if fm.fileExists(atPath: base.path) {
+            src = base
+        } else if fm.fileExists(atPath: disabled.path) {
+            src = disabled
+        } else {
+            src = nil
+        }
+        guard let src else { return false }
 
+        let isDisabled = src.lastPathComponent.hasSuffix(disabledSuffix)
+        let cleanName = isDisabled
+            ? String(src.lastPathComponent.dropLast(disabledSuffix.count))
+            : src.lastPathComponent
         let targetDir = folder.isEmpty
             ? globalRoot
             : globalRoot.appendingPathComponent(folder, isDirectory: true)
         try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        let newRelative = folder.isEmpty ? cleanName : "\(folder)/\(cleanName)"
         let dst = targetDir.appendingPathComponent(src.lastPathComponent)
         if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
         do {
@@ -505,11 +515,6 @@ enum AppTweakStore {
         }
 
         // 链接名带文件夹前缀，跨文件夹搬迁必须换名字；目标路径换成新位置。
-        let prefix = folder.isEmpty ? "" : folder + "/"
-        let cleanName = src.lastPathComponent.hasSuffix(disabledSuffix)
-            ? String(src.lastPathComponent.dropLast(disabledSuffix.count))
-            : src.lastPathComponent
-        let newRelative = prefix + cleanName
         guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
         var touched = Set<String>()
         for appDir in appDirs {
@@ -603,10 +608,74 @@ enum AppTweakStore {
         return true
     }
 
+    /// 一次扫描算出所有顶层文件夹的模块数与「是否整组被全局关闭」。
+    /// 模块页每次 reload 都要用这两个值；以前在 body 里逐行递归扫目录，
+    /// 插件一多滚动和开关都会明显变卡。
+    static func folderStats() -> (counts: [String: Int], globallyOff: Set<String>) {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: globalRoot.path)) ?? []
+        var counts: [String: Int] = [:]
+        var off = Set<String>()
+        for name in names where name != "ByApp" {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: globalRoot.appendingPathComponent(name).path,
+                                isDirectory: &isDir), isDir.boolValue else { continue }
+            let mods = allModules(in: name)
+            counts[name] = mods.count
+            // 有模块且全部带 .disabled ⇒ 整组被全局关闭
+            if !mods.isEmpty,
+               !mods.contains(where: {
+                   fm.fileExists(atPath: globalRoot.appendingPathComponent($0).path)
+               }) {
+                off.insert(name)
+            }
+        }
+        return (counts, off)
+    }
+
+    /// 在整个模块库里找同名文件（递归，跳过 ByApp）。
+    /// 返回的相对路径不含 .disabled，url 指向磁盘上真实的文件/目录。
+    struct FoundModule {
+        let relativePath: String
+        let url: URL
+    }
+
+    static func findModules(named fileName: String) -> [FoundModule] {
+        var hits: [FoundModule] = []
+        findModules(named: fileName, in: globalRoot, prefix: "", into: &hits)
+        return hits
+    }
+
+    private static func findModules(named fileName: String,
+                                    in dir: URL,
+                                    prefix: String,
+                                    into hits: inout [FoundModule]) {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names {
+            if name == "ByApp" { continue }
+            let url = dir.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            let base = name.hasSuffix(disabledSuffix)
+                ? String(name.dropLast(disabledSuffix.count)) : name
+            if isDir.boolValue && !base.hasSuffix(".framework") {
+                let childPrefix = prefix.isEmpty ? base : "\(prefix)/\(base)"
+                findModules(named: fileName, in: url, prefix: childPrefix, into: &hits)
+                continue
+            }
+            if base == fileName {
+                let relative = prefix.isEmpty ? base : "\(prefix)/\(base)"
+                hits.append(FoundModule(relativePath: relative, url: url))
+            }
+        }
+    }
+
     /// 删除全局模块时，把各 App 指向它的悬空链接也清掉
     static func pruneBrokenLinks() {
         let fm = FileManager.default
         guard let apps = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return }
+        var touched = Set<String>()
         for appDir in apps {
             guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
             for link in links {
@@ -614,9 +683,13 @@ enum AppTweakStore {
                 guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
                       fm.fileExists(atPath: dest) else {
                     try? fm.removeItem(at: link)
+                    touched.insert(appDir.lastPathComponent)
                     continue
                 }
             }
         }
+        // 链接清掉后 LCTweakFolder 里可能还留着已清空的文件夹名，
+        // 重写一次让 guest 不再扫不存在的目录。
+        for appFolder in touched { writeTweakFolder(forAppFolder: appFolder) }
     }
 }

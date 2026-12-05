@@ -138,6 +138,28 @@ enum AccountVault {
         return entry
     }
 
+    /// 写一条保险库记录：先尝试原地更新，不存在才新增。
+    /// 原来是「先删再写」，SecItemAdd 一旦失败（Keychain 锁/配额/参数问题）
+    /// 这个账号就彻底没了；原地更新至少保留旧值。
+    private static func write(_ data: Data, for appleID: String) -> Bool {
+        let base = query(for: appleID)
+        let attrs: [String: Any] = [kSecValueData as String: data]
+        let updated = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else {
+            LogStore.shared.warn("账号保险库更新失败：OSStatus \(updated)")
+            return false
+        }
+        var item = base
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status != errSecSuccess {
+            LogStore.shared.warn("账号保险库写入失败：OSStatus \(status)")
+        }
+        return status == errSecSuccess
+    }
+
     @discardableResult
     static func upsert(state: AccountState,
                        password: String?,
@@ -152,19 +174,11 @@ enum AccountVault {
                                       certificate: certificate ?? previous?.certificate,
                                       updatedAt: Date())
         guard let data = try? encoder.encode(entry) else { return false }
-
-        let base = query(for: id)
-        SecItemDelete(base as CFDictionary)
-        var item = base
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = SecItemAdd(item as CFDictionary, nil)
-        if status == errSecSuccess {
+        let ok = write(data, for: id)
+        if ok {
             LogStore.shared.info("账号保险库已保存：\(id)")
-        } else {
-            LogStore.shared.warn("账号保险库保存失败：OSStatus \(status)")
         }
-        return status == errSecSuccess
+        return ok
     }
 
     /// 只改密码（例如用户在登录页重新输入了密码），不动会话和证书。
@@ -174,12 +188,7 @@ enum AccountVault {
         entry.password = password
         entry.updatedAt = Date()
         guard let data = try? encoder.encode(entry) else { return false }
-        let base = query(for: appleID)
-        SecItemDelete(base as CFDictionary)
-        var item = base
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        return write(data, for: appleID)
     }
 
     @discardableResult

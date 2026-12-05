@@ -9,6 +9,8 @@ struct PairingView: View {
     @State private var error: String?
     @State private var message: String?
     @State private var saving = false
+    /// 清除配对文件前二次确认
+    @State private var confirmClear = false
 
     private var trimmed: String {
         pasted.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -34,6 +36,22 @@ struct PairingView: View {
             }
             .ignoresSafeArea()
         }
+        .overlay {
+            if confirmClear {
+                SLConfirmDialog(title: "清除已保存的配对文件？",
+                                message: "清除后无法恢复，安装、刷新和续签都会提示缺少配对文件，需要重新从电脑导入。退出登录不会删除它。",
+                                confirmTitle: "清除",
+                                confirmRole: .destructive) {
+                    PairingService.shared.clear()
+                    model.reloadPairing()
+                    message = "已清除配对文件，安装或刷新前需要重新导入"
+                    error = nil
+                    confirmClear = false
+                } onCancel: {
+                    confirmClear = false
+                }
+            }
+        }
     }
 
     // MARK: - 状态
@@ -56,6 +74,11 @@ struct PairingView: View {
                     Text(pairing.summary)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.secondary)
+                } else {
+                    Text("还没有配对文件：安装、刷新和续签都会失败。退出登录不会删除它，只有这里的「清除」或清理缓存才会。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SLTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Text("由电脑端的 AltStore / SideServer / jitterbugpair 生成。支持传统配对与 iOS 17+ 的远程配对（含 public_key / private_key）。")
@@ -73,10 +96,7 @@ struct PairingView: View {
 
             if model.pairing != nil {
                 Button(role: .destructive) {
-                    PairingService.shared.clear()
-                    model.reloadPairing()
-                    message = nil
-                    error = nil
+                    confirmClear = true
                 } label: {
                     Text("清除已保存的配对文件")
                         .font(.system(size: 13))
