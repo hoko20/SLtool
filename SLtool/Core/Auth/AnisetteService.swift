@@ -206,7 +206,7 @@ final class AnisetteService {
         return dict["client_info"] ?? dict["clientInfo"]
     }
 
-    private static func overrideDictionary(_ settings: Settings) -> [String: String] {
+    static func overrideDictionary(_ settings: Settings) -> [String: String] {
         guard let data = settings.anisetteOverrides.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
             return [:]

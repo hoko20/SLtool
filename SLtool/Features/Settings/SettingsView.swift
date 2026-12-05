@@ -230,14 +230,7 @@ struct SettingsView: View {
     /// 放在"其他"里用户根本找不到。
     private var containerSection: some View {
         Section {
-            NavigationLink {
-                SLModulesView()
-            } label: {
-                SLRow(icon: "building.columns.fill",
-                      title: "插件",
-                      subtitle: "导入 dylib / framework，注入所有容器应用")
-            }
-
+            // 多窗口是这一组的总开关，放最前面。
             Toggle(isOn: binding(\.multiTaskEnabled)) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("多窗口")
@@ -251,34 +244,48 @@ struct SettingsView: View {
             }
             .tint(SLTheme.accent)
 
-            // 单应用的启动方式可以在应用设置页单独覆盖。
-            Picker(selection: binding(\.launchMode)) {
-                ForEach(ContainerLaunchMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
+            NavigationLink {
+                SLModulesView()
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("默认启动方式")
-                        .font(.system(size: 14, weight: .medium))
-                    Text("经典：全屏运行，只在宿主进程里跑；独立窗口：每个应用一个子进程，可切后台保留。还没完成首次容器化的应用会自动改用经典方式。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
+                SLRow(icon: "building.columns.fill",
+                      title: "插件",
+                      subtitle: "导入 dylib / framework，注入所有容器应用")
             }
 
-            Stepper(value: binding(\.multiTaskLimit), in: 1...4) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("窗口上限：\(model.settings.multiTaskLimit)")
-                        .font(.system(size: 14, weight: .medium))
-                    Text("达到上限时优先回收最小化的后台窗口。每个窗口常驻一份完整运行时，按设备内存选择。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            // 单应用的启动方式可以在应用设置页单独覆盖。
+            VStack(alignment: .leading, spacing: 8) {
+                Text("默认启动方式")
+                    .font(.system(size: 14, weight: .medium))
+                Picker("默认启动方式", selection: binding(\.launchMode)) {
+                    ForEach(ContainerLaunchMode.allCases) { mode in
+                        Text(mode == .classic ? "经典" : "独立窗口").tag(mode)
+                    }
                 }
-                .padding(.vertical, 2)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("经典：全屏运行，只在宿主进程里跑；独立窗口：每个应用一个子进程，可切后台保留。还没完成首次容器化的应用会自动改用经典方式。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 4)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("窗口上限")
+                    .font(.system(size: 14, weight: .medium))
+                Picker("窗口上限", selection: binding(\.multiTaskLimit)) {
+                    ForEach(1...4, id: \.self) { count in
+                        Text("\(count)").tag(count)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("达到上限时优先回收最小化的后台窗口。每个窗口常驻一份完整运行时，按设备内存选择。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
 
             // 正在跑的多窗口：能看见、能单独结束。没有这一块，
             // 用户开了窗口之后既不知道占了多少，也没有地方关。

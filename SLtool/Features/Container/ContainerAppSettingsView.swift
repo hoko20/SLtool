@@ -11,8 +11,8 @@ struct ContainerAppSettingsView: View {
 
     @State private var toast: String?
     @State private var showDataBrowser = false
-    @State private var confirmClearData = false
-    @State private var confirmUninstall = false
+    /// 清空数据 / 卸载共用一个确认面板
+    @State private var confirmAction: DestructiveAction?
     @State private var showModules = false
     @State private var enabledModulesCount = 0
     @State private var noTweaks = false
@@ -20,6 +20,12 @@ struct ContainerAppSettingsView: View {
     /// 这个应用的启动方式；nil = 跟随全局设置
     @State private var launchMode: ContainerLaunchMode?
     @State private var error: String?
+
+    private enum DestructiveAction: String, Identifiable {
+        case clearData
+        case uninstall
+        var id: String { rawValue }
+    }
 
     private var identity: (matched: Bool, source: String)? {
         ContainerSigner.hostIdentityMatch(account: model.account)
@@ -220,12 +226,12 @@ struct ContainerAppSettingsView: View {
 
                 Section {
                     Button(role: .destructive) {
-                        confirmClearData = true
+                        confirmAction = .clearData
                     } label: {
                         Label("清空应用数据", systemImage: "trash.slash")
                     }
                     Button(role: .destructive) {
-                        confirmUninstall = true
+                        confirmAction = .uninstall
                     } label: {
                         Label("从容器卸载", systemImage: "trash")
                     }
@@ -253,34 +259,51 @@ struct ContainerAppSettingsView: View {
                 useLCBundleId = AppTweakStore.usesLCBundleId(for: app)
                 launchMode = manager.apps.first(where: { $0.id == app.id })?.launchMode
             }
-            .confirmationDialog("清空 \(app.name) 的数据？",
-                                isPresented: $confirmClearData,
-                                titleVisibility: .visible) {
-                Button("清空", role: .destructive) {
-                    // 删除在后台跑，这里必须异步等结果，否则界面会冻住十几秒
-                    Task {
-                        do {
-                            try await manager.clearApplicationData(app)
-                            withAnimation { toast = "数据已清空" }
-                        } catch {
-                            self.error = error.localizedDescription
+            // 原生 confirmationDialog 在 iOS 26 会锚定到表单/视图边缘，
+            // 看起来离点按位置很远。这里统一换成应用自己的居中玻璃确认面板。
+            .fullScreenCover(item: $confirmAction) { action in
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { confirmAction = nil }
+                    switch action {
+                    case .clearData:
+                        SLConfirmDialog(title: "清空 \(app.name) 的数据？",
+                                        message: "登录状态、聊天记录、缓存都会被删掉，应用包本身保留。",
+                                        confirmTitle: "清空",
+                                        confirmRole: .destructive) {
+                            confirmAction = nil
+                            // 删除在后台跑，这里必须异步等结果，否则界面会冻住十几秒
+                            Task {
+                                do {
+                                    try await manager.clearApplicationData(app)
+                                    withAnimation { toast = "数据已清空" }
+                                } catch {
+                                    self.error = error.localizedDescription
+                                }
+                            }
+                        } onCancel: {
+                            confirmAction = nil
+                        }
+                    case .uninstall:
+                        SLConfirmDialog(title: "从容器卸载 \(app.name)？",
+                                        message: "只删除本机容器里的副本，不影响已安装到桌面的应用。",
+                                        confirmTitle: "卸载",
+                                        confirmRole: .destructive) {
+                            confirmAction = nil
+                            manager.remove(app)
+                            // 先让确认面板收起，再关本页；两个 presentation 同时关时
+                            // dismiss() 会命中最上层的 panel，页面会留在原地。
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 250_000_000)
+                                dismiss()
+                            }
+                        } onCancel: {
+                            confirmAction = nil
                         }
                     }
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("登录状态、聊天记录、缓存都会被删掉，应用包本身保留。")
-            }
-            .confirmationDialog("从容器卸载 \(app.name)？",
-                                isPresented: $confirmUninstall,
-                                titleVisibility: .visible) {
-                Button("卸载", role: .destructive) {
-                    manager.remove(app)
-                    dismiss()
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("只删除本机容器里的副本，不影响已安装到桌面的应用。")
+                .presentationBackground(.clear)
             }
             .overlay(alignment: .top) {
                 if let toast {

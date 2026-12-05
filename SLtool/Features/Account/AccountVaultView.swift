@@ -21,19 +21,23 @@ struct AccountVaultView: View {
         .navigationTitle("多账号保险库")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.refreshVault() }
-        .confirmationDialog("删除 \(confirmDelete?.appleID ?? "")？",
-                            isPresented: Binding(get: { confirmDelete != nil },
-                                                 set: { if !$0 { confirmDelete = nil } }),
-                            titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let entry = confirmDelete {
+        // 不用原生 confirmationDialog：iOS 26 会把它锚到视图边缘，离点按位置太远。
+        .fullScreenCover(item: $confirmDelete) { entry in
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { confirmDelete = nil }
+                SLConfirmDialog(title: "删除 \(entry.appleID)？",
+                                message: "只删除本机保险库里的这一份凭据，不会影响 Apple ID 本身，也不会卸载应用。",
+                                confirmTitle: "删除",
+                                confirmRole: .destructive) {
+                    confirmDelete = nil
                     Task { await model.deleteVaultEntry(entry) }
+                } onCancel: {
+                    confirmDelete = nil
                 }
-                confirmDelete = nil
             }
-            Button("取消", role: .cancel) { confirmDelete = nil }
-        } message: {
-            Text("只删除本机保险库里的这一份凭据，不会影响 Apple ID 本身，也不会卸载应用。")
+            .presentationBackground(.clear)
         }
         .alert("操作失败", isPresented: Binding(get: { error != nil },
                                                 set: { if !$0 { error = nil } })) {

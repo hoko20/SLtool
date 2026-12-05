@@ -14,15 +14,17 @@ struct AnisetteServersView: View {
     @State private var listURL = ""
     @State private var syncing = false
     @State private var syncNote: String?
-    @State private var showOverridesEditor = false
-    @State private var overrideDraft = ""
+    /// 客户端信息编辑：直接编辑 clientInfo / User-Agent 文本，不再让用户碰 JSON
+    @State private var showClientInfoEditor = false
+    @State private var clientInfoDraft = ""
+    @State private var userAgentDraft = ""
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
     var body: some View {
         List {
             Section {
-                Text("建议：先固定一个节点，再回登录页点登录。若失败就换下一个，避免反复自动切换。")
+                Text("建议：先固定一个节点，再回登录页点登录。选中节点会自动同步客户端信息；若失败就换下一个，避免反复自动切换。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
@@ -58,45 +60,44 @@ struct AnisetteServersView: View {
             }
 
             Section {
-                HStack(spacing: 11) {
-                    Image(systemName: hasOverrides ? "checkmark.shield.fill" : "exclamationmark.shield")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(hasOverrides ? SLTheme.success : SLTheme.warning)
-                        .frame(width: 30, height: 30)
-                        .background((hasOverrides ? SLTheme.success : SLTheme.warning).opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(hasOverrides ? "已同步客户端信息" : "未同步客户端信息")
-                            .font(.system(size: 13, weight: .medium))
-                        Text(AnisetteService.clientInfoPreview(from: model.settings)
-                             ?? "Apple 返回 503 时先点这里同步")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                }
-
+                // 整行可点：直接编辑 clientInfo / User-Agent。
+                // 不再单列「手动编辑」按钮，也不把 JSON 暴露给用户。
                 Button {
-                    Task { await syncClientInfo() }
+                    startEditingClientInfo()
                 } label: {
-                    HStack {
-                        Label(syncing ? "同步中…" : "从当前节点同步", systemImage: "arrow.triangle.2.circlepath")
+                    HStack(spacing: 11) {
+                        Image(systemName: hasOverrides ? "checkmark.shield.fill" : "exclamationmark.shield")
                             .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        if syncing { ProgressView().scaleEffect(0.8) }
-                    }
-                }
-                .disabled(syncing)
+                            .foregroundStyle(hasOverrides ? SLTheme.success : SLTheme.warning)
+                            .frame(width: 30, height: 30)
+                            .background((hasOverrides ? SLTheme.success : SLTheme.warning).opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                Button {
-                    overrideDraft = model.settings.anisetteOverrides
-                    showOverridesEditor = true
-                } label: {
-                    Label("手动编辑客户端信息", systemImage: "square.and.pencil")
-                        .font(.system(size: 13))
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(hasOverrides ? "已同步客户端信息" : "未同步客户端信息")
+                                    .font(.system(size: 13, weight: .medium))
+                                if syncing {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.8)
+                                }
+                            }
+                            Text(AnisetteService.clientInfoPreview(from: model.settings)
+                                 ?? (syncing ? "正在从节点同步…" : "点这里可直接编辑 clientInfo / User-Agent"))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
 
                 if hasOverrides {
                     Button(role: .destructive) {
@@ -109,7 +110,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("客户端信息")
             } footer: {
-                Text("Apple 会拒绝过时或被拉黑的 clientInfo / User-Agent，表现为 503 或无法解析的响应。同步会读取当前节点的 /v3/client_info 写入本机，并清空该节点的 ADI，之后需要重新登录。\(syncNote.map { "\n" + $0 } ?? "")")
+                Text("选中节点会自动同步。点上方一栏可直接修改 clientInfo / User-Agent；保存或清除后需要重新登录。Apple 会拒绝过时或被拉黑的客户端信息，表现为 503 或无法解析的响应。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             Section {
@@ -132,7 +133,7 @@ struct AnisetteServersView: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("点一行即固定使用该节点。「检测」只向该节点申请一次 Anisette 数据，不会登录 Apple ID，也不消耗验证码次数；连续点击会被限速。固定节点后登录只用这一台，失败不会自动切换。")
+                Text("点一行即固定该节点，并自动同步它的客户端信息。「检测」只向该节点申请一次 Anisette 数据，不会登录 Apple ID，也不消耗验证码次数；连续点击会被限速。固定后登录只用这一台，失败不会自动切换；想自动切换请回到上方选择「自动选择」。")
             }
 
             Section {
@@ -171,7 +172,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("列表来源")
             } footer: {
-                Text("Anisette 服务器的 JSON 列表地址。改完点「保存并刷新」即可重新拉取节点。")
+                Text("Anisette 服务器的 JSON 列表地址。改完点「保存并刷新」重新拉取节点；已经固定的节点不受影响。")
             }
 
             if let error {
@@ -209,7 +210,7 @@ struct AnisetteServersView: View {
             }
         }
         .sheet(isPresented: $showAdd) { addSheet }
-        .sheet(isPresented: $showOverridesEditor) { overridesEditor }
+        .sheet(isPresented: $showClientInfoEditor) { clientInfoEditor }
         .task {
             listURL = model.settings.anisetteListURL
             servers = AnisetteServerCatalog.shared.servers
@@ -288,59 +289,79 @@ struct AnisetteServersView: View {
         }
     }
 
-    /// 自定义客户端信息：直接编辑同步下来的 JSON（client_info / user_agent /
-    /// custom_* 都可以改）。自动同步拿不到、或需要固定某个版本时用这个。
-    private var overridesEditor: some View {
+    /// 客户端信息编辑：只暴露 clientInfo / User-Agent 两个文本，
+    /// 不再让用户直接编辑 JSON。
+    private var clientInfoEditor: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextEditor(text: $overrideDraft)
+                    TextEditor(text: $clientInfoDraft)
                         .font(.system(size: 11, design: .monospaced))
-                        .frame(minHeight: 220)
+                        .frame(minHeight: 260)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: {
-                    Text("JSON")
+                    Text("客户端信息（clientInfo）")
                 } footer: {
-                    Text("键名支持 client_info、user_agent、custom_device_id、custom_local_user_id、custom_locale、custom_time_zone、custom_serial_number、custom_routing_info、custom_xcode_version。留空即清除覆盖。")
+                    Text("直接编辑文本即可，不需要写 JSON。留空则使用系统默认值。")
+                }
+
+                Section {
+                    TextEditor(text: $userAgentDraft)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(minHeight: 90)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("User-Agent")
+                } footer: {
+                    Text("通常与 clientInfo 一起由节点同步。保存后会清空该节点的 ADI，需要重新登录。")
                 }
             }
             .navigationTitle("客户端信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showOverridesEditor = false }
+                    Button("取消") { showClientInfoEditor = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { saveOverridesDraft() }
+                    Button("保存") { saveClientInfoDraft() }
                 }
             }
         }
     }
 
-    private func saveOverridesDraft() {
-        let text = overrideDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty {
-            clearOverrides()
-            showOverridesEditor = false
-            return
+    private func startEditingClientInfo() {
+        let dict = AnisetteService.overrideDictionary(model.settings)
+        clientInfoDraft = dict["client_info"] ?? dict["clientInfo"] ?? ""
+        userAgentDraft = dict["user_agent"] ?? dict["userAgent"] ?? ""
+        showClientInfoEditor = true
+    }
+
+    private func saveClientInfoDraft() {
+        var dict = AnisetteService.overrideDictionary(model.settings)
+        // 兼容旧键名，保存时统一写 snake_case
+        for key in ["client_info", "clientInfo", "user_agent", "userAgent"] {
+            dict.removeValue(forKey: key)
         }
-        guard let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let dict = object as? [String: String] else {
-            error = "格式不对：需要是 JSON 对象，且值都是字符串"
-            return
+        let clientInfo = clientInfoDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userAgent = userAgentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clientInfo.isEmpty { dict["client_info"] = clientInfo }
+        if !userAgent.isEmpty { dict["user_agent"] = userAgent }
+
+        if dict.isEmpty {
+            model.settings.anisetteOverrides = ""
+        } else if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+                  let text = String(data: data, encoding: .utf8) {
+            model.settings.anisetteOverrides = text
         }
-        let sorted = (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? text
-        model.settings.anisetteOverrides = sorted
         model.saveSettings()
         if let address = syncSourceAddress {
             AnisetteService.shared.clearBlob(for: address)
         }
-        syncNote = "已保存自定义客户端信息，请重新登录"
+        syncNote = dict.isEmpty ? "已清除客户端信息覆盖，请重新登录" : "已保存客户端信息，请重新登录"
         error = nil
-        showOverridesEditor = false
+        showClientInfoEditor = false
     }
 
     private var addSheet: some View {

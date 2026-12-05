@@ -263,20 +263,9 @@ struct ContainerView: View {
             .sheet(item: $homeScreenApp) { app in
                 AddToHomeScreenSheet(app: app)
             }
-            .confirmationDialog("签名身份与宿主不一致",
-                                isPresented: $showAlignPrompt,
-                                titleVisibility: .visible) {
-                Button("用自建证书重签并重装 SLtool") {
-                    Task { await alignIdentity() }
-                }
-                Button("改为导入宿主同身份的 .p12") {
-                    showCertificate = true
-                }
-                Button("稍后处理", role: .cancel) {}
-            } message: {
-                Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
-                     + "「重签自身」会用容器这张证书把 SLtool 覆盖安装一次，装完两边天然一致，之后不用再手动对齐。")
-            }
+            // 多选项面板也改用 sheet：原生 confirmationDialog 在 iOS 26 会锚到
+            // 导航边缘，离触发位置较远，而且这里有两个不能合并的动作。
+            .sheet(isPresented: $showAlignPrompt) { alignSheet }
             .task {
                 // 从 guest 回到宿主时读取启动错误。用 task 而非只在 row 的 onAppear：
                 // guest 失败重拉后 RootView 会把本页切到前台，必须保证错误一定被消费展示。
@@ -476,6 +465,43 @@ struct ContainerView: View {
             lastFailureApp = app
         }
         presentError(message)
+    }
+
+    /// 身份不一致的引导面板（重签自身 / 导入 p12 / 稍后）。
+    private var alignSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        showAlignPrompt = false
+                        Task { await alignIdentity() }
+                    } label: {
+                        Label("用自建证书重签并重装 SLtool", systemImage: "signature")
+                    }
+                    Button {
+                        showAlignPrompt = false
+                        // 等引导面板收完再打开证书页：同一帧切两个 sheet 会丢一个
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            showCertificate = true
+                        }
+                    } label: {
+                        Label("改为导入宿主同身份的 .p12", systemImage: "square.and.arrow.down")
+                    }
+                } footer: {
+                    Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
+                         + "「重签自身」会用容器这张证书把 SLtool 覆盖安装一次，装完两边天然一致，之后不用再手动对齐。")
+                }
+            }
+            .navigationTitle("签名身份与宿主不一致")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("稍后处理") { showAlignPrompt = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     /// 底部这张卡默认收起成一行。「已导入几个 / 占多大」是有用的，但签名与续签说明
@@ -1102,7 +1128,11 @@ struct ContainerView: View {
             }
             ContainerSigner.invalidateHostIdentityMatch()
             if launchBlocked {
-                showAlignPrompt = true
+                // 导入面板还在退场，立刻再弹 sheet 会被系统丢掉
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    showAlignPrompt = true
+                }
             }
 
             // 大包首次启动黑屏的根因：dylibify（改 Mach-O）+ zsign 全包重签

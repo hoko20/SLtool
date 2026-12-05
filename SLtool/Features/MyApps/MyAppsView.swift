@@ -154,36 +154,73 @@ struct MyAppsView: View {
             .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
             .animation(.easeOut(duration: 0.2), value: showExtensionChoice)
             .animation(.easeOut(duration: 0.2), value: showConflictConfirm)
-            .confirmationDialog("选择描述文件",
-                                isPresented: $showProfilePicker,
-                                titleVisibility: .visible) {
-                // 本机已有的描述文件（同一团队下由历史安装留下的那些）比重新申请更稳：
-                // 免费账号反复申请会占满 profile 名额，也会让已装应用的签名对不上。
-                ForEach(Array(model.availableProfiles().enumerated()), id: \.offset) { _, item in
-                    Button("\(item.name) · \(Self.dayText(item.expiry))") {
-                        if let target = profileTarget {
-                            model.setManualProfile(item.data, for: target)
-                        }
-                        profileTarget = nil
-                    }
-                }
-                Button("恢复自动申请", role: .destructive) {
-                    if let target = profileTarget {
-                        model.setManualProfile(nil, for: target)
-                    }
-                    profileTarget = nil
-                }
-                Button("取消", role: .cancel) { profileTarget = nil }
-            } message: {
-                Text(profiles.isEmpty
-                     ? "本机还没有可用的描述文件。先给任意应用刷新一次，拿到 profile 后就能在这里选。"
-                     : "选定后会用于该应用的下一次续签/重装，不再按包名向 Apple 申请新的。")
-            }
+            .sheet(isPresented: $showProfilePicker) { profilePickerSheet }
         }
     }
 
     private var profiles: [(name: String, bundleID: String, expiry: Date, data: Data)] {
         model.availableProfiles()
+    }
+
+    /// 描述文件选择改成独立 sheet：原生 confirmationDialog 在 iOS 26 会锚到
+    /// 屏幕/视图边缘，离触发按钮很远；描述文件可能有很多个，列表也更好滚动。
+    private var profilePickerSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if profiles.isEmpty {
+                        Text("本机还没有可用的描述文件。先给任意应用刷新一次，拿到 profile 后就能在这里选。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(profiles.enumerated()), id: \.offset) { _, item in
+                            Button {
+                                if let target = profileTarget {
+                                    model.setManualProfile(item.data, for: target)
+                                }
+                                profileTarget = nil
+                                showProfilePicker = false
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(.system(size: 14, weight: .medium))
+                                    Text("\(item.bundleID) · \(Self.dayText(item.expiry))")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } footer: {
+                    Text("选定后会用于该应用的下一次续签/重装，不再按包名向 Apple 申请新的。")
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        if let target = profileTarget {
+                            model.setManualProfile(nil, for: target)
+                        }
+                        profileTarget = nil
+                        showProfilePicker = false
+                    } label: {
+                        Label("恢复自动申请", systemImage: "arrow.counterclockwise")
+                    }
+                }
+            }
+            .navigationTitle("选择描述文件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") {
+                        profileTarget = nil
+                        showProfilePicker = false
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private static func dayText(_ date: Date) -> String {
@@ -571,7 +608,11 @@ struct MyAppsView: View {
                         },
                         onChangeProfile: {
                             profileTarget = app
-                            showProfilePicker = true
+                            // 等菜单收起再弹 sheet，否则这次 presentation 会被吃掉
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 200_000_000)
+                                showProfilePicker = true
+                            }
                         },
                         onResetProfile: {
                             model.setManualProfile(nil, for: app)
