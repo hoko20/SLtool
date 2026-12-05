@@ -1984,7 +1984,7 @@ final class AppModel: ObservableObject {
             case .logs: return "本地排障日志，清理不影响功能"
             case .anisette: return "Apple 登录设备指纹；清理后需重新登录 Apple ID"
             case .anisetteServers: return "节点缓存；清理后自动重新拉取，自定义节点会丢失"
-            case .certificate: return "本机 p12 证书；清理后需重新申请，容器运行会暂时不可用"
+            case .certificate: return "本机 p12 证书（含私钥）。清理后私钥无法找回，下次申请会吊销旧证书并新建一张；容器运行会暂时不可用"
             case .pairing: return "设备配对文件；清理后需重新导入配对才能连接设备"
             }
         }

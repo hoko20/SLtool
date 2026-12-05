@@ -31,6 +31,8 @@ struct CertificateView: View {
     @State private var password = ""
     @State private var showPasswordSheet = false
     @State private var confirmRemove = false
+    /// 强制换新证书前确认：默认流程是复用本机有效证书，换新会吊销门户旧证书
+    @State private var confirmForceNew = false
     @State private var pendingMismatch: ImportedCertificate?
     /// 导入的证书跟本机已有证书是同一张：不用导入，直接用它重签宿主即可对齐
     @State private var pendingSameAsLocal: ImportedCertificate?
@@ -159,18 +161,21 @@ struct CertificateView: View {
     /// 原「签名证书」页的全部能力合并到这里：创建/重建 + 证书包导出。
     /// 分开两页时用户分不清该去哪一页，且两页都显示同一张证书的信息。
     private var localCertificateCard: some View {
-        SLCard {
+        let record = CertificateService.shared.stored()
+        let usable = record.map { !$0.isExpired } ?? false
+        return SLCard {
             VStack(alignment: .leading, spacing: 12) {
                 SLSectionTitle(text: "本机开发证书")
 
-                if let record = CertificateService.shared.stored() {
+                if let record = record {
                     VStack(alignment: .leading, spacing: 6) {
                         infoRow("团队", record.teamID)
                         infoRow("序列号", record.serial)
                         infoRow("有效期至", Self.dateText(record.expiry))
                     }
                 } else {
-                    Text("还没有自建证书。登录 Apple ID 后可以创建一张，安装应用时也会自动申请。")
+                    Text("还没有自建证书。登录 Apple ID 后可以创建一张，安装应用时也会自动申请。\n"
+                         + "如果刚清理过证书：私钥已随缓存删除，Apple 门户上的旧证书无法复用；重新创建时会先吊销它再签发新的一张，不会多占证书名额。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -180,8 +185,9 @@ struct CertificateView: View {
                     Button {
                         Task { await createCertificate() }
                     } label: {
-                        Text(exportingBundle ? "处理中…" :
-                             (CertificateService.shared.stored() == nil ? "创建证书" : "重新创建证书"))
+                        Text(exportingBundle ? "处理中…"
+                             : (record == nil ? "创建证书"
+                                : (usable ? "校验并复用证书" : "证书已过期，重新创建")))
                             .font(.system(size: 12.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -203,6 +209,19 @@ struct CertificateView: View {
                     }
                     .buttonStyle(.glass)
                     .disabled(exportingBundle)
+                }
+
+                // 证书有效时默认复用；只有明确需要换一张时才走这里，并二次确认。
+                if record != nil {
+                    Button {
+                        confirmForceNew = true
+                    } label: {
+                        Label("强制换新证书", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(SLTheme.danger)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(exportingBundle || !model.signedIn)
                 }
 
                 if let exportedBundle {
@@ -255,16 +274,18 @@ struct CertificateView: View {
         }
     }
 
-    private func createCertificate() async {
+    private func createCertificate(forceNew: Bool = false) async {
         guard let account = model.account else { return }
         error = nil
         exportingBundle = true
         defer { exportingBundle = false }
         do {
+            // 默认 forceNew: false：本机证书仍有效时直接复用，不吊销、不占用新名额。
+            // 只有用户明确点「强制换新」才走 forceNew。
             _ = try await CertificateService.shared.ensure(team: account.team,
                                                            session: account.session,
-                                                           forceNew: true)
-            withAnimation { toast = "证书已创建" }
+                                                           forceNew: forceNew)
+            withAnimation { toast = forceNew ? "已换新证书" : "证书已就绪" }
             refreshActiveIdentity()
         } catch {
             self.error = error.localizedDescription
@@ -615,7 +636,17 @@ struct CertificateView: View {
 
     @ViewBuilder
     private var confirmOverlay: some View {
-        if confirmRemove {
+        if confirmForceNew {
+            SLConfirmDialog(title: "强制换一张新证书？",
+                            message: "会先吊销门户上 SLtool 创建的那张，再申请一张新的。免费账号证书名额有限，证书有效时默认会直接复用，通常不需要换新。",
+                            confirmTitle: "换新",
+                            confirmRole: .destructive) {
+                confirmForceNew = false
+                Task { await createCertificate(forceNew: true) }
+            } onCancel: {
+                confirmForceNew = false
+            }
+        } else if confirmRemove {
             SLConfirmDialog(title: "移除导入的证书？",
                             message: "容器应用会退回使用 SLtool 自建证书签名，身份不再和宿主一致，运行时可能再次被内核终止。",
                             confirmTitle: "移除",
