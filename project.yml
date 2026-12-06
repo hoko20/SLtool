@@ -90,8 +90,6 @@ targets:
       # 容器 App 与插件统一用 Security.framework 的 SecCodeSigner 签名，
       # 与 LiveContainer nightly 的 LCUtils 链路一致，不再依赖 zsign。
       - sdk: Security.framework
-      # 跨 App 容器访问通过 XPC 把 App Group 标识传给 containermanager。
-      - sdk: libxpc.tbd
       - target: LiveProcessExtension
         embed: true
 

@@ -16,7 +16,25 @@
 #import <sys/file.h>
 #import <sys/stat.h>
 #import <unistd.h>
-#import <xpc/xpc.h>
+
+// libxpc 在 iOS SDK 里没有独立的 tbd（属于 libSystem），
+// 这里全部用 dlsym 调用，避免链接期依赖。
+typedef void *(*SLXPCStringCreate)(const char *);
+
+static void *SLNewXPCString(NSString *value) {
+    static SLXPCStringCreate create = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/usr/lib/system/libxpc.dylib", RTLD_NOW | RTLD_LOCAL);
+        if (!handle) handle = dlopen("/usr/lib/libxpc.dylib", RTLD_NOW | RTLD_LOCAL);
+        create = handle
+            ? (SLXPCStringCreate)dlsym(handle, "xpc_string_create")
+            : (SLXPCStringCreate)dlsym(RTLD_DEFAULT, "xpc_string_create");
+    });
+    // 这些字符串对象在查询完成后由系统侧持有；参照原实现不主动释放，
+    // 每次授权只泄漏几十字节，换来更稳的兼容性。
+    return create ? create(value.UTF8String) : NULL;
+}
 
 #pragma mark - SecTask
 
@@ -217,7 +235,7 @@ static BOOL SLBeginSwap(NSString *library, NSString *target, NSString **errorOut
 
 typedef void *(*SLCQCreate)(void);
 typedef void (*SLCQSetU64)(void *, uint64_t);
-typedef void (*SLCQSetIds)(void *, xpc_object_t);
+typedef void (*SLCQSetIds)(void *, void *);
 typedef void *(*SLCQResult)(void *);
 typedef void (*SLCQFree)(void *);
 typedef char *(*SLCQCopyToken)(void *);
@@ -281,7 +299,8 @@ static int64_t SLQueryToken(NSString *group, BOOL altFlags) {
     char *token = NULL;
     @try {
         api->setClass(query, 7);  // App Group 容器
-        xpc_object_t identifier = xpc_string_create(group.UTF8String);
+        void *identifier = SLNewXPCString(group);
+        if (!identifier) return -10;
         api->setGroups(query, identifier);
         api->setPart(query, 3);   // Library/Caches
         // iOS 26 需要另一组 flags；调用方会先试更可能命中的那组。
@@ -396,7 +415,11 @@ static void SLRememberHandle(NSString *path, int64_t handle) {
         if (!query) continue;
         @try {
             api->setClass(query, cls);
-            xpc_object_t identifier = xpc_string_create(bundleID.UTF8String);
+            void *identifier = SLNewXPCString(bundleID);
+            if (!identifier) {
+                api->freeQuery(query);
+                continue;
+            }
             api->setIdentifiers(query, identifier);
             void *result = api->single(query);
             const char *path = result ? api->getPath(result) : NULL;
