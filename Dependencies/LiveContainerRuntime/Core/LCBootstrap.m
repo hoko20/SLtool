@@ -786,8 +786,13 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // 唯一补强：此处 standardUserDefaults 已被 NUDGuestHooksInit 重定向到 guest，
     // 直接读 LCSharedUtils 会漏掉 appex 自己那份，用换 HOME 前的快照兜底。
     NSString *slCertPassword = LCSharedUtils.certificatePassword ?: slEarlyCertificatePassword;
-    BOOL hookDlopen = !isSideStore && !isSharedBundle && slCertPassword &&
-                      (isLiveProcess || !checkJITEnabled());
+    // 多窗口 / 共享 App 的 guest 在 app group 里，插件却在宿主 Documents。
+    // 原版用 !isSharedBundle 直接关掉 mmap 兜底，结果是窗口能开、插件全部
+    // 报 "file system sandbox blocked mmap()"。mmap 兜底本身不依赖证书密码，
+    // 所以 LiveProcess 下一律开启，让插件能复制到 guest bundle / app group 后再映射。
+    BOOL hookDlopen = !isSideStore &&
+                      (isLiveProcess ||
+                       (slCertPassword && !isSharedBundle && !checkJITEnabled()));
     slGuestJournalMarkStage("hooks");
     // JITLess 三个开关一次性落盘，下次看 sl-guest.log 的 "I jitless-flags" 行即可定性。
     NSString *slFlags = [NSString stringWithFormat:
