@@ -20,7 +20,7 @@ struct PKCS12Password {
     }
 }
 
-extension PKCS12Parser {
+extension LCPKCS12Parser {
     static func decrypt(_ ciphertext: Data, algorithm: ASN1Node, password: PKCS12Password) throws -> Data {
         let (oid, parameters) = try algorithm.algorithmIdentifier()
         guard let parameters else { throw PKCS12Error.invalidStructure }

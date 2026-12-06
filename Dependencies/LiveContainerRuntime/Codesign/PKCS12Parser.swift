@@ -9,7 +9,7 @@ import Security
 import SwiftASN1
 
 @objc(LCPKCS12Parser)
-final class PKCS12Parser: NSObject {
+final class LCPKCS12Parser: NSObject {
     @objc(identityWithData:password:error:)
     static func identity(with data: Data, password: String) throws -> SecIdentity {
         // Some exporters encode the empty legacy password without the two-byte terminator.
