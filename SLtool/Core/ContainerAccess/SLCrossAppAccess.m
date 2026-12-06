@@ -50,6 +50,8 @@ static NSString *SLErrnoText(void) {
 
 #pragma mark - App Group
 
+@implementation SLCrossAppAccess
+
 + (nullable NSString *)appGroupIdentifier {
     static NSString *cached = nil;
     static dispatch_once_t once;
