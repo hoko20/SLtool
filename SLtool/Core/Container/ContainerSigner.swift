@@ -32,10 +32,10 @@ private enum ZSignBridge {
 }
 
 /// 给容器模块（Tweak dylib / framework 内二进制）签名。
-/// 与 LiveContainer 新核心的 `LCUtils signFilesWithURLs` 同一条链路：
-/// 用 Security.framework 的 SecCodeSigner 签，裸 Mach-O 必须和宿主同证书，
-/// dyld 才允许 dlopen 进当前进程。旧版 zsign 签出的插件在 iOS 26 上会被
-/// 内核以 "file system sandbox blocked mmap()" 拒绝。
+/// 裸 Mach-O 必须和宿主同证书，dyld 才允许 dlopen 进当前进程。
+/// 先按 LiveContainer 新核心（`LCUtils signFilesWithURLs`）用 SecCodeSigner 签；
+/// 内核仍拒绝时再按 Gnoix 的 zsign 链路（InitSimple + 宿主 bundle id、不带描述文件）
+/// 用同一张证书重签，两种签名形式都以内核 F_CHECK_LV 的结论为准。
 enum ModuleSigner {
     static func sign(paths: [String], account: AccountState?) async throws {
         guard !paths.isEmpty else { return }
@@ -95,17 +95,28 @@ enum ModuleSigner {
             var lastError = "没有可用的签名证书"
             var accepted = false
             for identity in identities {
+                // 1) LiveContainer：SecCodeSigner（plugins 走 signFilesWithURLs 同一链路）
                 do {
                     try await performSign(paths: [url.path], identity: identity)
+                    if SLCodeSignature.kernelTrustsExecutable(url.path) {
+                        accepted = true
+                        break
+                    }
+                    lastError = "Security 签名内核不接受（\(identity.source) team=\(identity.teamID)）"
                 } catch {
                     lastError = error.localizedDescription
-                    continue
                 }
-                if SLCodeSignature.kernelTrustsExecutable(url.path) {
-                    accepted = true
-                    break
+                // 2) Gnoix：zsign（同一张证书、宿主 bundle id、不带描述文件）
+                do {
+                    try await zsignSign(path: url.path, identity: identity)
+                    if SLCodeSignature.kernelTrustsExecutable(url.path) {
+                        accepted = true
+                        break
+                    }
+                    lastError = "zsign 签名内核不接受（\(identity.source) team=\(identity.teamID)）"
+                } catch {
+                    lastError += "；zsign：\(error.localizedDescription)"
                 }
-                lastError = "签名后内核仍不接受（\(identity.source) team=\(identity.teamID)）"
             }
             guard accepted else {
                 failures.append("\(url.lastPathComponent)：\(lastError)")
@@ -126,11 +137,7 @@ enum ModuleSigner {
         for path in paths {
             _ = LCPatchMachOFixupARM64eSlice(path)
         }
-        // 导入证书时直接用原始 p12（含完整证书链），与 LiveContainer 一致；
-        // 自建证书只能重新导出（SideSign 的 KeyStore 只保存叶子证书）。
-        let p12 = try identity.rawP12 ?? identity.keyStore.exportP12(password: identity.password)
-        let password = (identity.keyStore.password?.isEmpty == false)
-            ? identity.keyStore.password! : identity.password
+        let (p12, password) = try signingMaterial(identity)
         let urls = paths.map { URL(fileURLWithPath: $0) }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // SecCodeSigner 会先签一份临时副本再 rename 覆盖原文件，
@@ -143,6 +150,35 @@ enum ModuleSigner {
                 } else {
                     continuation.resume(throwing: SLToolError.message(
                         error?.localizedDescription ?? "模块签名失败"))
+                }
+            }
+        }
+    }
+
+    /// 导入证书时直接用原始 p12（含完整证书链），与 LiveContainer/Gnoix 一致；
+    /// 自建证书只能重新导出（SideSign 的 KeyStore 只保存叶子证书）。
+    private static func signingMaterial(_ identity: ContainerSigner.SigningIdentity) throws -> (Data, String) {
+        let p12 = try identity.rawP12 ?? identity.keyStore.exportP12(password: identity.password)
+        let password = (identity.keyStore.password?.isEmpty == false)
+            ? identity.keyStore.password! : identity.password
+        return (p12, password)
+    }
+
+    /// Gnoix 同款：zsign 的 InitSimple(p12, 无描述文件) + 宿主 bundle id。
+    /// 不能带描述文件，否则会把 App 的 entitlements 注进 dylib，AMFI 直接拒绝。
+    private static func zsignSign(path: String,
+                                  identity: ContainerSigner.SigningIdentity) async throws {
+        _ = LCPatchMachOFixupARM64eSlice(path)
+        let (p12, password) = try signingMaterial(identity)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            SLLiveContainerSigner.signMachOs(atPaths: [path],
+                                             bundleID: Bundle.main.bundleIdentifier ?? "",
+                                             p12: p12,
+                                             password: password) { success, error in
+                if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: SLToolError.message(error ?? "zsign 签名失败"))
                 }
             }
         }

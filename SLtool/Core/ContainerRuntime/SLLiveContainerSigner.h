@@ -14,4 +14,13 @@
              password:(NSString *)password
            completion:(void (^)(BOOL success, NSString * _Nullable error))completion;
 
+/// 用 zsign 给一批单独的 Mach-O（插件 dylib / framework 内二进制）签名。
+/// Gnoix 的做法：ZSignAsset::InitSimple(p12, 无描述文件) + 宿主 bundle id，
+/// 不注入 App 的 entitlements，避免 AMFI 以 code signature invalid 拒绝。
++ (void)signMachOsAtPaths:(NSArray<NSString *> *)paths
+                 bundleID:(NSString *)bundleID
+                      p12:(NSData *)p12
+                 password:(NSString *)password
+               completion:(void (^)(BOOL success, NSString * _Nullable error))completion;
+
 @end
