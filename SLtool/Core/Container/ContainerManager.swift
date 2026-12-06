@@ -991,7 +991,12 @@ final class ContainerManager: ObservableObject {
     /// 否则 dlopen 会在 mmap 阶段被系统沙盒拒绝。
     func prepareTweaksForLaunch(_ app: ContainerApp) async {
         let modules = AppTweakStore.launchModuleBinaries(for: app)
-        guard !modules.isEmpty else { return }
+        guard !modules.isEmpty else {
+            // 没有插件也要落一行，否则快照里读到的是上一次启动的旧结果，
+            // 容易把「换个没插件的 App 启动」误判成签名链路没生效。
+            lastTweakSignSummary = "tweaks.sign key=\(app.bundleIdentifier) skipped=no-modules"
+            return
+        }
         // ModuleSigner 内部用同一把锁串行化签名，避免两次启动把文件写成半新半旧。
         let result = await ModuleSigner.ensureSigned(modules: modules,
                                                      account: AppModel.shared.account)
