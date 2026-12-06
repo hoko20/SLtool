@@ -192,6 +192,16 @@
     [self updateOriginalFrame];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // 窗口尺寸、导航栏高度都要等布局结束才是最终值。初始 scene settings
+    // 可能写的是布局过渡值；这里按真实内容区再补一次，白边不会残留。
+    // 走 50ms 防抖版本：尺寸没变化时它会自己跳过，不会制造多余的 settings diff。
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (self.didExit || !self.appSceneVC.contentView) return;
+    [self.appSceneVC updateFrameWithSettingsBlock:nil];
+}
+
 - (void)updateVerticalConstraints {
     [self.view layoutIfNeeded];
     CGFloat navBarHeight = 44;
@@ -202,6 +212,9 @@
         [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor
                                                        constant:navBarHeight],
         [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        // 上游同样显式锁死导航栏高度。不锁的话 iOS 26 会按 intrinsic 高度排版，
+        // 和这里写死的 44 对不上，内容区高度就被算短，guest 底部露出一条白边。
+        [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight],
     ];
     [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
     [self.view layoutIfNeeded];
@@ -248,11 +261,18 @@
                 [self updateWindowedFrameWithSettings:settings];
             }
 
-            CGFloat navBarHeight = self.navigationBar.frame.size.height / MAX(self.scaleRatio, 0.01);
-            if (navBarHeight <= 0) navBarHeight = 44;
+            // 内容区就是 appSceneVC.view：顶部钉在导航栏下方、底部贴窗口底，
+            // 直接用它自己的 bounds，不要再算「窗口高度 - 导航栏高度」——
+            // iOS 26 布局早期 navigationBar.frame 可能还不是 44，一旦算短，
+            // guest 会在窗口底部永久留一条白边（切前后台还会先抖一下）。
+            CGRect contentBounds = self.appSceneVC.view.bounds;
             CGRect newFrame = CGRectMake(0, 0,
-                self.view.bounds.size.width,
-                self.view.bounds.size.height - navBarHeight);
+                contentBounds.size.width,
+                contentBounds.size.height);
+            if (contentBounds.size.width <= 0 || contentBounds.size.height <= 0) {
+                newFrame = CGRectMake(0, 0, self.view.bounds.size.width,
+                                      self.view.bounds.size.height - 44);
+            }
             if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)settings.interfaceOrientation)) {
                 settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
             } else {
