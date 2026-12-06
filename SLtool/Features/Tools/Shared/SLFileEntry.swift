@@ -1,0 +1,120 @@
+import Foundation
+import CryptoKit
+import UIKit
+
+/// 工具页共用的文件模型。宿主原有浏览页和 WQFiles 都复用这一套，
+/// 只是传进来的根目录不同，避免为同一段逻辑维护两份代码。
+struct SLFileEntry: Identifiable, Hashable {
+    let url: URL
+    let isDirectory: Bool
+    let size: Int64
+    let modified: Date?
+
+    var id: String { url.path }
+    var name: String { url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent }
+
+    var sizeText: String {
+        isDirectory ? "文件夹" : ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    var icon: String {
+        if isDirectory { return "folder.fill" }
+        switch url.pathExtension.lowercased() {
+        case "plist": return "list.bullet.rectangle"
+        case "log", "txt", "md": return "doc.text"
+        case "json", "xml", "yml", "yaml": return "curlybraces"
+        case "swift", "m", "mm", "h", "c", "cpp", "js", "ts", "py", "sh": return "chevron.left.forwardslash.chevron.right"
+        case "dylib", "framework": return "shippingbox.fill"
+        case "ipa", "zip", "7z", "tar", "gz": return "archivebox.fill"
+        case "png", "jpg", "jpeg", "heic", "gif", "webp": return "photo"
+        case "mp4", "mov", "m4v", "mp3", "m4a", "wav": return "play.rectangle.fill"
+        case "sqlite", "db": return "cylinder.split.1x2"
+        case "ttf", "otf": return "textformat"
+        default: return "doc"
+        }
+    }
+
+    /// 读一层目录，不递归。隐藏文件由调用方决定是否包含。
+    static func load(in directory: URL, showHidden: Bool) throws -> [SLFileEntry] {
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !showHidden { options.insert(.skipsHiddenFiles) }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let urls = try FileManager.default.contentsOfDirectory(at: directory,
+                                                               includingPropertiesForKeys: keys,
+                                                               options: options)
+        return urls.map { url in
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            return SLFileEntry(url: url,
+                               isDirectory: values?.isDirectory ?? false,
+                               size: Int64(values?.fileSize ?? 0),
+                               modified: values?.contentModificationDate)
+        }
+    }
+
+    /// 递归搜索，最多 500 条，避免在大目录里把手机搜卡。
+    static func search(keyword: String, in root: URL) -> [SLFileEntry] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: root,
+                                             includingPropertiesForKeys: [.isDirectoryKey,
+                                                                          .fileSizeKey,
+                                                                          .contentModificationDateKey],
+                                             options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
+            return []
+        }
+        var result: [SLFileEntry] = []
+        for case let url as URL in enumerator {
+            if result.count >= 500 { break }
+            guard url.lastPathComponent.localizedCaseInsensitiveContains(keyword) else { continue }
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey,
+                                                           .fileSizeKey,
+                                                           .contentModificationDateKey])
+            result.append(SLFileEntry(url: url,
+                                      isDirectory: values?.isDirectory ?? false,
+                                      size: Int64(values?.fileSize ?? 0),
+                                      modified: values?.contentModificationDate))
+        }
+        return result
+    }
+
+    /// 分块计算 SHA-256，避免把几 GB 的文件整个读进内存。
+    static func sha256(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 复制/导入同名文件时自动加 (1)、(2)，不覆盖已有文件。
+    static func uniqueURL(for name: String, in directory: URL) -> URL {
+        let fm = FileManager.default
+        var candidate = directory.appendingPathComponent(name)
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var index = 1
+        while true {
+            let nextName = ext.isEmpty ? "\(base) (\(index))" : "\(base) (\(index)).\(ext)"
+            candidate = directory.appendingPathComponent(nextName)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            index += 1
+        }
+    }
+}
+
+enum SLFileSort: String, CaseIterable, Identifiable {
+    case name, date, size
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .name: return "名称"
+        case .date: return "修改时间"
+        case .size: return "大小"
+        }
+    }
+}

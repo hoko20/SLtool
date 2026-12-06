@@ -420,7 +420,11 @@ struct SettingsView: View {
             }
 
             NavigationLink {
-                SandboxBrowserView()
+                // 宿主也复用工具页的通用浏览器：只读模式，能力（预览、搜索、信息）
+                // 与 WQFiles 是同一套代码，不再单独维护一份沙盒浏览逻辑。
+                SLFileBrowserView(root: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+                                  title: "沙盒",
+                                  allowsEditing: false)
             } label: {
                 SLRow(icon: "folder.badge.gearshape",
                       title: "沙盒文件",
