@@ -128,6 +128,22 @@ struct WQFilesHomeView: View {
             .buttonStyle(.plain)
 
             NavigationLink {
+                WQFilesAppBackupView()
+            } label: {
+                actionTile(title: "App 备份", subtitle: "容器数据备份与恢复",
+                           icon: "archivebox.fill", tint: Color(red: 0.36, green: 0.62, blue: 0.36))
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                WQFilesCrossAppView()
+            } label: {
+                actionTile(title: "跨 App 容器", subtitle: "浏览其他 App 的数据",
+                           icon: "square.on.square", tint: Color(red: 0.52, green: 0.40, blue: 0.90))
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
                 SLFileBrowserView(root: WQFilesTool.root,
                                   title: "回收站",
                                   allowsEditing: true,

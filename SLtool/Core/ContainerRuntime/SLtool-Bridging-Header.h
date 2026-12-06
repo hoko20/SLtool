@@ -6,3 +6,5 @@
 // Security.framework 签名器（SecCodeSigner）：容器 App 与插件统一走它，与 LiveContainer 最新核心一致。
 #import "CodeSigner.h"
 #import "LiveProcessLauncher.h"
+// 跨 App 容器访问（worse_query 精简移植），Swift 工具页通过它申请其他 App 容器的读写权限。
+#import "../ContainerAccess/SLCrossAppAccess.h"
