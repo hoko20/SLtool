@@ -25,6 +25,8 @@ struct SLModulesView: View {
     @ObservedObject private var manager = ContainerManager.shared
 
     @State private var items: [ModuleItem] = []
+    /// 当前目录里的非模块文件（资源、配置等），只展示与删除
+    @State private var otherFiles: [URL] = []
     /// 自定义文件夹名（Tweaks 根目录下的子目录，排除 ByApp）
     @State private var folders: [String] = []
     @State private var showPicker = false
@@ -116,8 +118,13 @@ struct SLModulesView: View {
                 + "要给本应用单独用某个插件，请到「插件」页新建文件夹并导入，再回来勾选。"
                 + "标红表示上次加载失败（文件夹行会汇总数量），标黄表示缺运行时依赖。"
         }
-        return "这里的插件对所有容器应用生效；要给单个应用单独启用，请把插件放进文件夹。"
-            + "标红＝上次加载失败（文件夹行会汇总数量）；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。"
+        if folder == nil {
+            return "根目录的插件是全局的，对所有容器应用生效，不能按应用单独关闭；"
+                + "要按应用分组，请先建文件夹再把插件放进去。"
+                + "标红＝上次加载失败（文件夹行会汇总数量）；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。"
+        }
+        return "文件夹里的插件不会自动对所有应用生效：到「应用插件」里勾选这个文件夹后才会加载。"
+            + "标红＝上次加载失败；标黄＝缺依赖，多为越狱插件。"
     }
 
     struct ModuleItem: Identifiable, Hashable, Sendable {
@@ -158,9 +165,15 @@ struct SLModulesView: View {
 
     /// App 作用域下真正能逐项勾选的模块：只有文件夹里的模块。
     /// 根目录模块由 TweakLoader 对**所有**应用全局加载，按 App 建链接只会重复注入。
+    /// 全局作用域的根页只列根目录模块，「文件夹」各占一个分区，避免同一批模块重复出现。
     private var selectableItems: [ModuleItem] {
-        guard isAppScope else { return items }
-        return items.filter { $0.relativePath.contains("/") }
+        if isAppScope {
+            return items.filter { $0.relativePath.contains("/") }
+        }
+        if folder == nil {
+            return items.filter { !$0.relativePath.contains("/") }
+        }
+        return items
     }
 
     /// App 作用域下的全局插件（根目录），只读展示，不能单独关闭。
@@ -211,12 +224,12 @@ struct SLModulesView: View {
                         // App 作用域且已有文件夹时，上面已经有文件夹行，不必再显示空状态
                         if !isAppScope || folders.isEmpty {
                             SLEmptyState(icon: "puzzlepiece.extension",
-                                         title: "还没有插件",
+                                         title: !isAppScope && folder == nil ? "还没有全局插件" : "还没有插件",
                                          message: isAppScope
                                             ? "根目录的插件对所有应用生效；新建文件夹并导入插件后，才能在这里单独勾选"
                                             : (folder != nil
                                                ? "这个文件夹里还没有插件，点右上角 + 导入"
-                                               : "点右上角 + 导入 .dylib 或 .framework，导入后自动用容器证书签名"))
+                                               : "点右上角 + 导入插件或其它文件；根目录的插件对所有应用生效，要按应用分组请先建文件夹"))
                                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                                 .listRowSeparator(.hidden)
                                 .listRowBackground(Color.clear)
@@ -303,10 +316,45 @@ struct SLModulesView: View {
                             .listRowBackground(Color.clear)
                         }
                     }
+                } header: {
+                    if !isAppScope && folder == nil {
+                        Text("全局")
+                    }
                 } footer: {
                     Text(footerHint)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                }
+
+                // 导入的插件资源、配置等非模块文件：只展示和删除，不参与加载/签名
+                if !otherFiles.isEmpty {
+                    Section {
+                        ForEach(otherFiles, id: \.self) { url in
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22)
+                                Text(url.lastPathComponent)
+                                    .font(.system(size: 13))
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button {
+                                    removeOtherFile(url)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                .tint(.red)
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    } header: {
+                        Text("其他文件")
+                    } footer: {
+                        Text("不是插件，不参与加载和签名；可放在这里供插件读取。")
+                    }
                 }
 
                 if isAppScope && !globalItems.isEmpty {
@@ -583,10 +631,8 @@ struct SLModulesView: View {
         return toggleOn(for: item)
     }
 
-    private var moduleTypes: [UTType] {
-        [UTType(filenameExtension: "dylib"), UTType(filenameExtension: "framework")]
-            .compactMap { $0 }
-    }
+    /// 允许任意文件：插件之外还可能导入资源/配置（非 Mach-O 不会参与签名）
+    private var moduleTypes: [UTType] { [.item] }
 
     private func toggleOn(for item: ModuleItem) -> Bool {
         isAppScope ? item.enabledForApp : item.isEnabled
@@ -694,8 +740,26 @@ struct SLModulesView: View {
                 enabledForApp: enabledForApp, into: &found)
         items = found
             .sorted { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }
+        otherFiles = listOtherFiles(in: scanRoot)
         reloadLoadErrors()
         checkDependencies(force: forceDependencyScan)
+    }
+
+    /// 当前目录里的非模块文件（插件资源、配置等），只展示与删除
+    private func listOtherFiles(in dir: URL) -> [URL] {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(at: dir,
+                                                 includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return names.filter { url in
+            let name = url.lastPathComponent
+            guard !name.hasPrefix(".") else { return false }
+            // 插件本体（含全局禁用项）由模块列表管理
+            guard !name.hasSuffix(".dylib"),
+                  !name.hasSuffix(ModuleItem.disabledSuffix) else { return false }
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+            return values?.isDirectory != true
+        }
+        .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
     }
 
     /// 读 guest 上一轮写下的失败记录（TweakLoader.m 的 .load-errors.json）。
@@ -887,6 +951,17 @@ struct SLModulesView: View {
         reload(forceDependencyScan: true)
     }
 
+    /// 删除非模块文件（资源、配置等），不涉及插件勾选
+    private func removeOtherFile(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+        reload()
+    }
+
     /// 重命名模块：AppTweakStore 会同步把所有 App 指向它的符号链接迁到新路径。
     /// displayName 在全局禁用时已去掉 .disabled 后缀，所以传 relativePath（同样不含后缀）。
     private func rename(_ item: ModuleItem, to rawName: String) {
@@ -997,8 +1072,20 @@ struct SLModulesView: View {
                     try fm.copyItem(at: url, to: targetDir.appendingPathComponent(unique))
                     imported.append(unique)
                 } else {
-                    try fm.copyItem(at: url, to: targetDir.appendingPathComponent(fileName))
-                    imported.append(fileName)
+                    // 任意文件：目标位置已有同名文件时，内容相同就跳过，不同则另存
+                    let destination = targetDir.appendingPathComponent(fileName)
+                    if fm.fileExists(atPath: destination.path) {
+                        if fm.contentsEqual(atPath: url.path, andPath: destination.path) {
+                            withAnimation { toast = "「\(fileName)」已在库里，未重复导入" }
+                        } else {
+                            let unique = uniqueFileName(fileName, in: targetDir)
+                            try fm.copyItem(at: url, to: targetDir.appendingPathComponent(unique))
+                            imported.append(unique)
+                        }
+                    } else {
+                        try fm.copyItem(at: url, to: destination)
+                        imported.append(fileName)
+                    }
                 }
             } catch {
                 failures.append("\(fileName)：\(error.localizedDescription)。可尝试在「文件」App 里重新导出后再导入")
@@ -1009,7 +1096,7 @@ struct SLModulesView: View {
         // 导入到根目录的模块是全局的，对所有应用生效，这里只做提示。
         var importedGlobally = false
         if isAppScope, let app {
-            for name in imported {
+            for name in imported where name.hasSuffix(".dylib") || name.hasSuffix(".framework") {
                 let relative = importFolder.isEmpty ? name : "\(importFolder)/\(name)"
                 if relative.contains("/") {
                     _ = AppTweakStore.set(relative, enabled: true, for: app)
@@ -1030,7 +1117,7 @@ struct SLModulesView: View {
             messages.append("已将 \(moved.joined(separator: "、")) 移到\(targetLabel)")
         }
         if !imported.isEmpty {
-            messages.append("已导入 \(imported.count) 个插件")
+            messages.append("已导入 \(imported.count) 个文件")
         }
         if importedGlobally {
             messages.append("根目录插件对所有应用生效")
