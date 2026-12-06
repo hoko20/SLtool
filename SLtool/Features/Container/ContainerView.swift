@@ -1125,6 +1125,13 @@ struct ContainerView: View {
         return .started
     }
 
+    /// 这个 App 本次启动会加载插件吗。多窗口进程的沙盒映射不了宿主 Documents
+    /// 里的插件，有插件时只能走经典启动。
+    private func hasLaunchTweaks(_ app: ContainerApp) -> Bool {
+        !AppTweakStore.isNoTweaks(for: app)
+            && !AppTweakStore.launchModuleBinaries(for: app).isEmpty
+    }
+
     /// 长按菜单的「在新窗口打开」：锁定的应用同样要先验证。
     private func openInNewWindowFromMenu(_ app: ContainerApp) {
         Task {
@@ -1133,6 +1140,10 @@ struct ContainerView: View {
                     withAnimation { toast = "已取消验证，未打开 \(app.title)" }
                     return
                 }
+            }
+            guard !hasLaunchTweaks(app) else {
+                presentError("\(app.title) 启用了插件，多窗口进程无法注入插件，请用主按钮启动。")
+                return
             }
             await manager.prepareTweaksForLaunch(app)
             openInNewWindow(app)
@@ -1270,13 +1281,20 @@ struct ContainerView: View {
         // 按应用/全局设置选启动方式。只有明确「可以回退」时才走经典启动；
         // 已有窗口正在拉起或已达上限时直接返回，避免经典启动把窗口一起结束。
         if (app.launchMode ?? model.settings.launchMode) == .window {
-            // 独立窗口不经过 manager.launch，插件签名检查要在这里补上。
-            await manager.prepareTweaksForLaunch(app)
-            switch openInNewWindow(app, primary: true) {
-            case .started, .blocked:
-                return
-            case .fallback:
-                break
+            if hasLaunchTweaks(app) {
+                // 多窗口是独立的 appex 进程，沙盒映射不了宿主 Documents 里的插件，
+                // dlopen 会在 mmap 阶段被内核拒绝（file system sandbox blocked mmap）。
+                // 有插件时固定走经典启动。
+                LogStore.shared.info("\(app.title) 启用了插件，改用经典方式启动（多窗口进程无法注入插件）")
+            } else {
+                // 独立窗口不经过 manager.launch，插件签名检查要在这里补上。
+                await manager.prepareTweaksForLaunch(app)
+                switch openInNewWindow(app, primary: true) {
+                case .started, .blocked:
+                    return
+                case .fallback:
+                    break
+                }
             }
         }
         do {
