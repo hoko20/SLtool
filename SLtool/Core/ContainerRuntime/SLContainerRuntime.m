@@ -765,7 +765,8 @@ static void SLGuestStartupHook(void) {
     appInfo[@"LCOrignalBundleIdentifier"] = bundleID;
     appInfo[@"is32bit"] = @NO;
     appInfo[@"helperProcessesSupport"] = @NO;
-    // 不注入 TweakLoader：容器不是 LC 原生目录结构，硬注入会让 guest 加载失败
+    // 不注入 TweakLoader：容器不是 LC 原生目录结构，硬注入会让 guest 加载失败。
+    // SLtool 的插件由 SLLoadGuestTweaks 直接加载，不依赖这两个上游注入标记。
     appInfo[@"dontInjectTweakLoader"] = @YES;
     appInfo[@"dontLoadTweakLoader"] = @YES;
     // iOS 27+ 的 linkedit 校验需要这个标志位，由 LCPatchExecSlice 探测得出

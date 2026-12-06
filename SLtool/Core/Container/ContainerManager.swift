@@ -73,6 +73,10 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var displayName: String? = nil
     /// 启动前是否尝试给宿主启用 JIT（只影响经典启动）。nil = 不启用。
     var launchWithJIT: Bool? = nil
+    /// 应用锁：启动前要求设备密码 / 生物识别，验证失败不进入应用。
+    var locked: Bool? = nil
+    /// 在列表中隐藏。只有开启应用锁后才允许，避免应用被藏起来又无需验证。
+    var hidden: Bool? = nil
 
     // id 不能只用 bundleIdentifier：旧版本/恢复备份可能留下同一 bundleID 的两条记录，
     // ForEach 遇到重复 id 会原地复用行 —— 表现就是「删掉一条它还显示」。
@@ -294,6 +298,26 @@ final class ContainerManager: ObservableObject {
     func setLaunchWithJIT(_ enabled: Bool, for app: ContainerApp) {
         guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
         apps[index].launchWithJIT = enabled ? true : nil
+        save()
+    }
+
+    /// 应用锁：开启后每次启动前都要通过设备密码 / 生物识别。
+    func setLocked(_ enabled: Bool, for app: ContainerApp) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        apps[index].locked = enabled ? true : nil
+        // 隐藏提供的保护依赖应用锁。关锁时一并取消隐藏，否则应用会从列表消失、
+        // 又不需要验证，用户就再也找不回来了。
+        if !enabled {
+            apps[index].hidden = nil
+        }
+        save()
+    }
+
+    /// 在列表中隐藏。只有开了应用锁才允许，保护强度与验证保持一致。
+    func setHidden(_ enabled: Bool, for app: ContainerApp) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        guard apps[index].locked == true else { return }
+        apps[index].hidden = enabled ? true : nil
         save()
     }
 

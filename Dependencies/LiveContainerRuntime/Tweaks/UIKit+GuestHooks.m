@@ -83,9 +83,8 @@ void UIKitGuestHooksInit() {
         }
         if(!NSUserDefaults.isLiveProcess && LCOrientationLock != UIInterfaceOrientationUnknown) {
 //            swizzle(UIApplication.class, @selector(_handleDelegateCallbacksWithOptions:isSuspended:restoreState:), @selector(hook__handleDelegateCallbacksWithOptions:isSuspended:restoreState:));
-            // FBSSceneParameters 属于 FrontBoard 私有框架。SLtool 没有提供方向锁定
-            // 设置，LCOrientationLock 永远是 Unknown，这条 swizzle 不会生效，
-            // 因此连类引用一起移除，避免宿主 target 出现未定义的私有类符号。
+            // SLtool 的「方向锁定」会写入 LCOrientationLock，经典（全屏）启动时
+            // 由这些 swizzle 把 guest 的界面方向固定住。
             swizzle(UIViewController.class, @selector(__supportedInterfaceOrientations), @selector(hook___supportedInterfaceOrientations));
             swizzle(UIViewController.class, @selector(shouldAutorotateToInterfaceOrientation:), @selector(hook_shouldAutorotateToInterfaceOrientation:));
             swizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));

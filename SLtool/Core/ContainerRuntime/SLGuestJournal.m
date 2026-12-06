@@ -370,7 +370,7 @@ static NSString *slBuildFailureReport(NSString *journal,
                 [frame containsString:@"tccd_send"]) {
                 [report appendString:@"\n已识别：TCC 隐私违规终止。guest 调用了相机/麦克风/相册等受保护 API，"
                                       "但宿主 Info.plist 缺少对应的 NS*UsageDescription。"
-                                      "本版已按 LiveContainer 原版补齐全部 33 个权限描述键；"
+                                      "本版已补齐全部 33 个权限描述键；"
                                       "若仍出现，说明缺的是新版键，把调用栈发来即可。"];
                 break;
             }

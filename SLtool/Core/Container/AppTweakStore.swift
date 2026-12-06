@@ -258,6 +258,46 @@ enum AppTweakStore {
         return ok
     }
 
+    /// 方向锁定：0 = 跟随应用，1 = 横屏，2 = 竖屏。
+    /// 键名与运行时一致，经典（全屏）启动时由 guest 侧读取并锁定。
+    static func orientationLock(for app: ContainerApp) -> Int {
+        (readAppInfo(for: app)["LCOrientationLock"] as? NSNumber)?.intValue ?? 0
+    }
+
+    @discardableResult
+    static func setOrientationLock(_ value: Int, for app: ContainerApp) -> Bool {
+        let ok = updateAppInfo(for: app) { info in
+            if value == 1 || value == 2 {
+                info["LCOrientationLock"] = NSNumber(value: value)
+            } else {
+                info.removeValue(forKey: "LCOrientationLock")
+            }
+        }
+        if ok {
+            let text = value == 1 ? "横屏" : value == 2 ? "竖屏" : "跟随应用"
+            LogStore.shared.info("\(app.name) 方向锁定：\(text)")
+        }
+        return ok
+    }
+
+    /// 隐藏容器痕迹：guest 内不再暴露容器环境特征。
+    static func hidesContainerTrace(for app: ContainerApp) -> Bool {
+        readAppInfo(for: app)["hideLiveContainer"] as? Bool == true
+    }
+
+    @discardableResult
+    static func setHideContainerTrace(_ enabled: Bool, for app: ContainerApp) -> Bool {
+        let ok = updateAppInfo(for: app) { info in
+            if enabled {
+                info["hideLiveContainer"] = true
+            } else {
+                info.removeValue(forKey: "hideLiveContainer")
+            }
+        }
+        if ok { LogStore.shared.info("\(app.name) 隐藏容器痕迹：\(enabled ? "开" : "关")") }
+        return ok
+    }
+
     /// 这个副本的钥匙串组编号（1...127）。0 表示还没生成，退化为共享组。
     /// 存在数据容器的 LCContainerInfo.plist 里，LCBootstrap 启动时读同一份文件，
     /// SecItem hook 用它把登录态隔离到不同 access group。

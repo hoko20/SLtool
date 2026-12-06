@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import LocalAuthentication
 
 struct ContainerView: View {
     @ObservedObject private var manager = ContainerManager.shared
@@ -32,6 +33,8 @@ struct ContainerView: View {
     @State private var lastFailureApp: ContainerApp?
     /// 列表搜索词
     @State private var query = ""
+    /// 本次会话是否显示隐藏应用。不持久化：每次打开都需要重新验证。
+    @State private var revealHidden = false
     /// 长按菜单打开的三个页面
     @State private var settingsApp: ContainerApp?
     @State private var dataBrowserApp: ContainerApp?
@@ -93,12 +96,20 @@ struct ContainerView: View {
     /// 搜索后的列表（排序交给 manager，界面只负责过滤）
     private var shownApps: [ContainerApp] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let list = manager.visibleApps
+        // 隐藏应用默认不出现在列表里，需要手动切换并通过验证后才显示。
+        let list = revealHidden
+            ? manager.visibleApps
+            : manager.visibleApps.filter { $0.hidden != true }
         guard !keyword.isEmpty else { return list }
         return list.filter {
             $0.title.localizedCaseInsensitiveContains(keyword)
                 || $0.bundleIdentifier.localizedCaseInsensitiveContains(keyword)
         }
+    }
+
+    /// 有被隐藏的应用（且当前没展开）时，空列表要提示"去菜单里显示"，而不是"没有匹配"。
+    private var hasHiddenApps: Bool {
+        manager.apps.contains { $0.hidden == true }
     }
 
     var body: some View {
@@ -178,6 +189,16 @@ struct ContainerView: View {
                             } label: {
                                 Label(layout == .grid ? "网格布局  ✓" : "网格布局",
                                       systemImage: "square.grid.2x2")
+                            }
+                        }
+                        if hasHiddenApps {
+                            Section {
+                                Button {
+                                    Task { await toggleHiddenReveal() }
+                                } label: {
+                                    Label(revealHidden ? "收起隐藏应用" : "显示隐藏应用",
+                                          systemImage: revealHidden ? "eye.slash" : "eye")
+                                }
                             }
                         }
                     } label: {
@@ -376,9 +397,13 @@ struct ContainerView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             } else if shownApps.isEmpty {
-                SLEmptyState(icon: "magnifyingglass",
-                             title: "没有匹配的应用",
-                             message: "换个关键字试试，可以搜名称或标识")
+                let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                let onlyHidden = keyword.isEmpty && !revealHidden && hasHiddenApps
+                SLEmptyState(icon: onlyHidden ? "eye.slash" : "magnifyingglass",
+                             title: onlyHidden ? "应用已隐藏" : "没有匹配的应用",
+                             message: onlyHidden
+                                 ? "点右上角菜单里的「显示隐藏应用」，验证后可查看"
+                                 : "换个关键字试试，可以搜名称或标识")
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -495,7 +520,7 @@ struct ContainerView: View {
         // 入口受设置页「容器 - 多窗口」开关控制；默认启动方式选了独立窗口时也算开启。
         if model.settings.multiTaskEnabled || model.settings.launchMode == .window {
             Button {
-                openInNewWindow(app)
+                openInNewWindowFromMenu(app)
             } label: {
                 Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
             }
@@ -1100,6 +1125,50 @@ struct ContainerView: View {
         return .started
     }
 
+    /// 长按菜单的「在新窗口打开」：锁定的应用同样要先验证。
+    private func openInNewWindowFromMenu(_ app: ContainerApp) {
+        Task {
+            if app.locked == true {
+                guard await authenticate(reason: "验证以打开 \(app.title)") else {
+                    withAnimation { toast = "已取消验证，未打开 \(app.title)" }
+                    return
+                }
+            }
+            openInNewWindow(app)
+        }
+    }
+
+    /// 「显示 / 收起隐藏应用」。展开前需要验证，避免别人拿手机就能看到隐藏内容。
+    private func toggleHiddenReveal() async {
+        if revealHidden {
+            withAnimation { revealHidden = false }
+            return
+        }
+        guard await authenticate(reason: "验证以显示隐藏的应用") else {
+            withAnimation { toast = "已取消验证" }
+            return
+        }
+        withAnimation { revealHidden = true }
+    }
+
+    /// 设备密码 / 生物识别验证。
+    /// 设备没有设置密码或硬件不支持时直接放行：此时验证本身无法完成，
+    /// 强行拦下只会把用户永久锁在自己的应用外。
+    private func authenticate(reason: String) async -> Bool {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            return true
+        }
+        return await withCheckedContinuation { continuation in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
+                DispatchQueue.main.async {
+                    continuation.resume(returning: success)
+                }
+            }
+        }
+    }
+
     private func beginRename(_ app: ContainerApp) {
         // 左滑按钮触发时列表还在收尾，立即弹输入框会被手势吞掉；延后一帧即可。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
@@ -1185,6 +1254,13 @@ struct ContainerView: View {
     }
 
     private func performLaunch(_ app: ContainerApp) async {
+        // 应用锁：验证不过就不进入应用，也不留任何半启动状态。
+        if app.locked == true {
+            guard await authenticate(reason: "验证以打开 \(app.title)") else {
+                withAnimation { toast = "已取消验证，未打开 \(app.title)" }
+                return
+            }
+        }
         launching = app.id
         lastFailureApp = app
         // 新一轮启动：丢掉上一次的诊断文件，免得分享出来的是旧现场

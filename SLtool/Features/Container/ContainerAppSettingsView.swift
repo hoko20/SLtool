@@ -26,6 +26,13 @@ struct ContainerAppSettingsView: View {
     @State private var fixLocalNotification = false
     @State private var spoofSDK: UInt32 = 0
     @State private var language: String?
+    /// 方向锁定：0 = 跟随应用，1 = 横屏，2 = 竖屏
+    @State private var orientationLock = 0
+    /// 隐私
+    @State private var locked = false
+    @State private var hidden = false
+    /// 高级
+    @State private var hideTrace = false
     @State private var error: String?
 
     /// 可选的 SDK 伪装版本（dyld 编码：major << 16 | minor << 8）
@@ -182,7 +189,7 @@ struct ContainerAppSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("无插件启动")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("启动时完全不加载插件，也不删掉已勾选的插件。应用仍崩溃即可排除插件问题；不崩则说明某个插件有副作用。")
+                            Text("启动时完全跳过插件加载器，也不删掉已勾选的插件。应用仍崩溃即可排除插件问题；不崩则说明某个插件有副作用。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -215,10 +222,35 @@ struct ContainerAppSettingsView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                     }
+
+                    Picker(selection: Binding(get: { orientationLock },
+                                              set: { value in
+                        if AppTweakStore.setOrientationLock(value, for: app) {
+                            orientationLock = value
+                            toast = value == 0
+                                ? "已关闭方向锁定"
+                                : "下次全屏启动锁定为\(value == 1 ? "横屏" : "竖屏")"
+                        } else {
+                            error = "无法写入这个应用的 LCAppInfo.plist"
+                        }
+                    })) {
+                        Text("跟随应用").tag(0)
+                        Text("竖屏").tag(2)
+                        Text("横屏").tag(1)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("方向锁定")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("把应用固定在指定方向，适合横屏游戏或只支持竖屏的应用。仅在 iPhone 的经典（全屏）启动生效，独立窗口跟随宿主方向。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 } header: {
                     Text("运行")
                 } footer: {
-                    Text("iOS 26 + A15/M2 上部分应用还需要单独的 JIT 脚本，SLtool 暂不支持；这类应用即使打开开关也会按 JITLess 运行。")
+                    Text("部分应用在 iOS 26 的 A15/M2 设备上要求外部工具注入 JIT；SLtool 内置的 JIT 只在经典启动且条件满足时生效，其余情况按 JITLess 运行。")
                 }
 
                 Section {
@@ -281,7 +313,7 @@ struct ContainerAppSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("修复文件选择器")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("应用里点「选择文件」没反应、或选完读不到时打开。对应 LiveContainer 的 fixFilePickerNew。")
+                            Text("应用里点「选择文件」没反应、或选完读不到时打开。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -301,7 +333,7 @@ struct ContainerAppSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("修复本地通知")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("应用里的本地通知不弹、或权限申请异常时打开。对应 LiveContainer 的 fixLocalNotification。")
+                            Text("应用里的本地通知不弹、或权限申请异常时打开。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -351,7 +383,7 @@ struct ContainerAppSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("应用语言")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("只对当前应用生效，下次启动时应用；对应 LiveContainer 的 LCSelectedLanguage。")
+                            Text("只对当前应用生效，下次启动时应用；不影响系统语言。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -360,10 +392,80 @@ struct ContainerAppSettingsView: View {
                 } header: {
                     Text("兼容性")
                 } footer: {
-                    Text("这些开关都写在应用自己的 LCAppInfo.plist 里，与 LiveContainer 的键名一致；修改后下次启动生效。")
+                    Text("这些开关都写在应用自己的容器配置文件里，修改后下次启动生效。")
                 }
 
-                Section("签名") {
+                Section {
+                    Toggle(isOn: Binding(get: { locked },
+                                         set: { value in
+                        locked = value
+                        if !value { hidden = false }
+                        manager.setLocked(value, for: app)
+                        toast = value ? "已开启应用锁" : "已关闭应用锁"
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("应用锁")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("每次启动前要求设备密码或生物识别，验证失败不会进入应用。设备没有设置密码时无法验证，会直接放行。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+
+                    Toggle(isOn: Binding(get: { hidden },
+                                         set: { value in
+                        hidden = value
+                        manager.setHidden(value, for: app)
+                        toast = value ? "已从列表隐藏" : "已恢复到列表"
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("在列表中隐藏")
+                                .font(.system(size: 14, weight: .medium))
+                            Text(locked
+                                 ? "隐藏后列表默认不显示，需在列表右上角菜单选择「显示隐藏应用」并验证。"
+                                 : "开启应用锁后才能隐藏，避免应用被藏起来又不需要验证。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+                    .disabled(!locked)
+                } header: {
+                    Text("隐私")
+                } footer: {
+                    Text("关闭应用锁会自动取消隐藏，应用重新出现在列表中。")
+                }
+
+                Section {
+                    Toggle(isOn: Binding(get: { hideTrace },
+                                         set: { value in
+                        if AppTweakStore.setHideContainerTrace(value, for: app) {
+                            hideTrace = value
+                            toast = value ? "已开启隐藏容器痕迹" : "已关闭隐藏容器痕迹"
+                        } else {
+                            error = "无法写入这个应用的 LCAppInfo.plist"
+                        }
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("隐藏容器痕迹")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("让应用内部看不到运行环境里的容器特征。个别依赖真实路径或环境检测的应用可能出现异常，遇到问题时关掉即可。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+                } header: {
+                    Text("高级")
+                } footer: {
+                    Text("下次启动时生效。")
+                }
+
+                Section {
                     if let identity {
                         infoRow("容器证书", identity.source)
                         LabeledContent("与宿主一致") {
@@ -373,6 +475,20 @@ struct ContainerAppSettingsView: View {
                     } else {
                         infoRow("容器证书", "宿主没有证书链（ad-hoc），无法比对")
                     }
+                    Button {
+                        guard let bundle = manager.appBundleURL(for: app) else {
+                            error = "找不到应用包，无法重新签名"
+                            return
+                        }
+                        ContainerSigner.invalidate(bundleURL: bundle)
+                        toast = "已清除签名缓存，下次启动会重新签名"
+                    } label: {
+                        Label("强制重新签名", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                } header: {
+                    Text("签名")
+                } footer: {
+                    Text("修改应用包或签名异常时，用它清掉签名缓存；下次启动会自动重新签名，首次会慢一些。")
                 }
 
                 Section {
@@ -427,6 +543,11 @@ struct ContainerAppSettingsView: View {
                 fixLocalNotification = AppTweakStore.fixesLocalNotification(for: app)
                 spoofSDK = AppTweakStore.spoofSDKVersion(for: app)
                 language = AppTweakStore.selectedLanguage(for: app)
+                orientationLock = AppTweakStore.orientationLock(for: app)
+                hideTrace = AppTweakStore.hidesContainerTrace(for: app)
+                let current = manager.apps.first(where: { $0.id == app.id })
+                locked = current?.locked == true
+                hidden = current?.hidden == true
             }
             // 原生 confirmationDialog 在 iOS 26 会锚定到表单/视图边缘，
             // 看起来离点按位置很远。这里统一换成应用自己的居中玻璃确认面板。

@@ -153,7 +153,7 @@ struct ErrorGuideView: View {
                   category: "容器",
                   keywords: ["CRASHING_DUE_TO_PRIVACY_VIOLATION", "tccd_send", "SIGABRT"],
                   cause: "guest 是 dlopen 进宿主进程的，tccd 按审计令牌认为客户端是 SLtool，读的是宿主 Info.plist，而不是 guest 的。",
-                  steps: "宿主 Info.plist 必须包含对应 NS*UsageDescription。0.6.68 已补齐 LiveContainer 原版的 33 个键，升级即可。",
+                  steps: "宿主 Info.plist 必须包含对应 NS*UsageDescription。0.6.68 已补齐全部 33 个权限描述键，升级即可。",
                   note: "特征：entered-main 之后 SIGABRT，栈里有 TCC → libxpc → libdispatch。与签名、dyld 无关。",
                   icon: "hand.raised.fingers.spread", color: SLTheme.danger),
             Entry(title: "插件加载失败：image not found / TweakLoader missing",
