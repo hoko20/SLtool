@@ -931,9 +931,10 @@ struct SLModulesView: View {
                 try fm.removeItem(at: destination)
             }
             try fm.moveItem(at: item.fileURL, to: destination)
-            // 模块被全局禁用后，各 App 指向它的链接会悬空；立刻清掉，
-            // 否则 guest 启动时仍会尝试 dlopen 一个不存在的文件。
-            AppTweakStore.pruneBrokenLinks()
+            // 这里不清理各 App 的链接：文件只是临时改名成 .disabled，
+            // 链接目标会在重新启用后恢复，保留链接等于保留各 App 的勾选。
+            // 悬空链接在启动时会被 launchModuleBinaries 跳过，不影响加载；
+            // 真正删除文件时（remove）才统一清理。
             error = nil
         } catch {
             self.error = error.localizedDescription

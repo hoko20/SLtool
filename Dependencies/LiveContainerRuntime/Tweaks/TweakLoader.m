@@ -31,7 +31,8 @@ static NSMutableSet<NSString *> *SLLoadedTweakKeys(void) {
 extern bool hookedDlopen;
 extern void *jitless_hook_dlopen(const char *path, int mode);
 
-static NSString *loadTweakAtURL(NSURL *url) {    NSString *tweakPath = url.path;
+static NSString *loadTweakAtURL(NSURL *url) {
+    NSString *tweakPath = url.path;
     NSString *tweak = tweakPath.lastPathComponent;
     if (![tweakPath hasSuffix:@".dylib"] && ![tweakPath hasSuffix:@".framework"]) {
         return nil;
