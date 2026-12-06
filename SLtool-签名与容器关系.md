@@ -411,7 +411,7 @@ scene 的 `foreground` 状态会被系统 scene diff 覆写、权限弹窗会临
 | 日志 `容器 SecCodeSigner 重签 ...` | 本次走了 SecCodeSigner |
 | 日志 `容器签名完成 id=... team=... datasizeOK=true inFile=true` | 结构校验通过 |
 | 启动报 `code signature invalid (errno=1)` | 内核不接受该签名，需要回退签名器 |
-| 插件 dlopen 报 `file system sandbox blocked mmap()` | 不是签名问题：看 `jitless_hook_mmap`。先解析符号链接再 rename 到可执行目录；失败再试「只读映射 + mprotect 补执行位」；最后复制到 guest bundle / 容器 / Documents / App Group / tmp。`diag.mmap` 的 bit1/bit3 表示 rename 与映射成功，bit4 表示 mprotect 成功，bit2/bit3 表示复制与映射成功 |
+| 插件 dlopen 报 `file system sandbox blocked mmap()` | 先确认 LiveProcess.appex 的 entitlements 带 `get-task-allow`（上游同样如此；缺了它内核只允许映射 appex 自身 bundle，宿主 Documents/Tweaks 全部被拒）。然后再看 `jitless_hook_mmap`：先解析符号链接再 rename 到可执行目录；失败再试只读映射 + mprotect；最后复制到 guest bundle / 容器 / Documents / App Group / tmp。`diag.mmap` 的 bit1/bit3 表示 rename 与映射成功，bit4 表示 mprotect 成功，bit2/bit3 表示复制与映射成功 |
 
 ### 8.3 如果 SecCodeSigner 出问题：恢复 zsign（备用方案）
 

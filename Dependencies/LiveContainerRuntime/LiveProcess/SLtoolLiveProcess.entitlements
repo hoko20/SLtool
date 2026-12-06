@@ -2,6 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- 关键：appex 自己必须带 get-task-allow。
+	     主 App 有它，所以经典模式能从 Documents 映射插件；LiveProcess
+	     是多任务用的独立扩展进程，内核只看它自己的签名权限，缺了它就会
+	     拒绝 mmap(PROT_EXEC)，报 file system sandbox blocked mmap()。
+	     上游 LiveContainer 的 LiveProcess.entitlements 里同样是 true。 -->
+	<key>get-task-allow</key>
+	<true/>
 	<!-- 与宿主完全相同：appex 通过它注册/查找 LivePlugIn XPC service，
 	     原生 NSExtension 路径下也靠它读取宿主共享配置。
 	     这里用字面量而不是 $(APP_GROUP_*)：SLtool 不使用 SideStore/AltStore 变量。 -->
