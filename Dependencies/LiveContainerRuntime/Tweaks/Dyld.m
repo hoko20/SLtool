@@ -6,17 +6,17 @@
 //
 #include <dlfcn.h>
 #include <stdlib.h>
-#include <errno.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <copyfile.h>
+#include <unistd.h>
 #include <notify.h>
 #import "litehook.h"
 #import "LCMachOUtils.h"
 #include "mach_excServer.h"
 #import "utils.h"
 #import "dyld_bypass_validation.h"
-
-/// SLtool 诊断埋点：只写 journal，不参与 JITLess / 加载路径的任何决策。
-extern void slGuestJournalWriteInfo(const char *text);
 
 @import Darwin;
 @import Foundation;
@@ -579,22 +579,6 @@ void *exception_handler(void *unused) {
 
 void *jitless_hook_dlopen(const char *path, int mode) {
     searchDyldFunctions();
-    // 诊断埋点：只记录，不改变任何行为。完全对齐上游（上游紧接 check excPort）。
-    char slInfo[160];
-    snprintf(slInfo, sizeof(slInfo), "jitless-hook dlopen path=%s mmap=%p hooked=%d",
-             path ?: "(null)", (void *)sl_orig_dyld_mmap, hookedDlopen ? 1 : 0);
-    slGuestJournalWriteInfo(slInfo);
-    // bit0=jitless_hook_dlopen 已到达 bit1=sl_orig_dyld_mmap 找到 bit2=hookedDlopen
-    {
-        int token = 0;
-        if (notify_register_check("com.hoko20.sltool.lp.diag.dyld", &token) == NOTIFY_STATUS_OK) {
-            uint64_t state = 1ULL
-                           | (sl_orig_dyld_mmap ? 1ULL << 1 : 0)
-                           | (hookedDlopen ? 1ULL << 2 : 0);
-            notify_set_state(token, state);
-            notify_post("com.hoko20.sltool.lp.diag.dyld");
-        }
-    }
     if (!excPort) {
         ensureBreakpointExceptionHandler();
     }
@@ -636,44 +620,89 @@ void *jitless_hook_dlopen(const char *path, int mode) {
     return result;
 }
 
+/// 源路径 → 稳定短名（FNV-1a）。同一插件多次启动复用同一份副本，避免重复拷贝。
+static void sl_mmap_copy_name(const char *path, char *out, size_t outSize) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        hash ^= *p;
+        hash *= 1099511628211ULL;
+    }
+    snprintf(out, outSize, "%016llx", (unsigned long long)hash);
+}
+
 void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
     void *map = __mmap(addr, len, prot, flags, fd, offset);
     // only handle mapping __TEXT segment from fd outside of permitted path
     if (map != MAP_FAILED || !(prot & PROT_EXEC) || fd < 0) return map;
 
-    // bit0=jitless_hook_mmap 已到达 bit1=PROT_EXEC 失败进入改道 branch
+    // bit0=到达本函数 bit1=rename 改道成功 bit2=走了跨容器复制 bit3=映射成功
     int token = 0;
-    if (notify_register_check("com.hoko20.sltool.lp.diag.mmap", &token) == NOTIFY_STATUS_OK) {
-        notify_set_state(token, 3ULL);
-        notify_post("com.hoko20.sltool.lp.diag.mmap");
-    }
+    notify_register_check("com.hoko20.sltool.lp.diag.mmap", &token);
 
     // to get around `file system sandbox blocked mmap()` we temporarily move it to permitted path
     char filePath[PATH_MAX];
     if (fcntl(fd, F_GETPATH, filePath) != 0) return map;
-    char newTmpPath[PATH_MAX];
     const char *lpHolder = getenv("LP_HOME_PATH");
     if (!lpHolder) lpHolder = getenv("HOME");
     if (!lpHolder) return map;
-    snprintf(newTmpPath, sizeof(newTmpPath), "%s/Documents/.fd%d.dylib", lpHolder, fd);
-    int renamed = rename(filePath, newTmpPath);
-    int renameErrno = (renamed != 0) ? errno : 0;
-    map = __mmap(addr, len, prot, flags, fd, offset);
-    int mmapErrno = (map == MAP_FAILED) ? errno : 0;
-    rename(newTmpPath, filePath);
+    char tmpDir[PATH_MAX];
+    snprintf(tmpDir, sizeof(tmpDir), "%s/Documents", lpHolder);
+    mkdir(tmpDir, 0755);
+    snprintf(tmpDir, sizeof(tmpDir), "%s/Documents/.slmmap", lpHolder);
+    mkdir(tmpDir, 0755);
+    uint64_t state = 1ULL;
 
-    // bit2=F_GETPATH 成功 bit3=rename 成功 bit4=二次 mmap 成功
-    // bit8-15=rename errno bit16-23=二次 mmap errno（区分 EACCES/EXDEV/EPERM）
+    // 同容器（经典启动）：把文件临时移到可执行目录，映射后移回，零拷贝。
+    char movedPath[PATH_MAX];
+    snprintf(movedPath, sizeof(movedPath), "%s/.fd%d-%d.dylib", tmpDir, getpid(), fd);
+    if (rename(filePath, movedPath) == 0) {
+        map = __mmap(addr, len, prot, flags, fd, offset);
+        rename(movedPath, filePath);
+        state |= (1ULL << 1) | (map != MAP_FAILED ? 1ULL << 3 : 0);
+        goto done;
+    }
+
+    // 跨容器（多窗口 appex）：宿主 Documents 对 appex 不可写，rename 会返回 EXDEV/EPERM。
+    // 复制一份到当前容器的可执行目录再映射。副本字节完全一致，签名随文件保留，
+    // 内核照常校验通过；按源路径固定命名并复用，源文件变化时才重新拷贝。
+    {
+        char key[32];
+        sl_mmap_copy_name(filePath, key, sizeof(key));
+        char copyPath[PATH_MAX];
+        snprintf(copyPath, sizeof(copyPath), "%s/%s.dylib", tmpDir, key);
+        struct stat src, dst;
+        if (stat(filePath, &src) != 0) goto done;
+        int reused = stat(copyPath, &dst) == 0
+            && dst.st_size == src.st_size
+            && dst.st_mtimespec.tv_sec == src.st_mtimespec.tv_sec
+            && dst.st_mtimespec.tv_nsec == src.st_mtimespec.tv_nsec;
+        state |= 1ULL << 2;
+        if (!reused) {
+            // 先写临时文件再原子替换，避免半份文件被映射
+            char tmpCopy[PATH_MAX];
+            snprintf(tmpCopy, sizeof(tmpCopy), "%s.tmp.%d", copyPath, getpid());
+            unlink(tmpCopy);
+            if (copyfile(filePath, tmpCopy, NULL, COPYFILE_DATA) != 0) goto done;
+            // 把时间戳对齐源文件，下次才能只靠 size/mtime 判断副本是否仍然有效
+            struct timeval times[2] = { src.st_atimespec, src.st_mtimespec };
+            utimes(tmpCopy, times);
+            if (rename(tmpCopy, copyPath) != 0) {
+                unlink(tmpCopy);
+                goto done;
+            }
+        }
+        int copyFd = open(copyPath, O_RDONLY);
+        if (copyFd < 0) goto done;
+        map = __mmap(addr, len, prot, flags, copyFd, offset);
+        close(copyFd);
+        state |= map != MAP_FAILED ? 1ULL << 3 : 0;
+    }
+
+done:
     if (token) {
-        uint64_t state = 3ULL | (1ULL << 2)
-                       | (renamed == 0 ? 1ULL << 3 : 0)
-                       | (map != MAP_FAILED ? 1ULL << 4 : 0)
-                       | ((uint64_t)(renameErrno & 0xFF) << 8)
-                       | ((uint64_t)(mmapErrno & 0xFF) << 16);
         notify_set_state(token, state);
         notify_post("com.hoko20.sltool.lp.diag.mmap");
     }
-
     return map;
 }
 

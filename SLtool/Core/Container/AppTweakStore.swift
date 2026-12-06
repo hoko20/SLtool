@@ -16,9 +16,9 @@ import Foundation
 /// TweakLoader 每次启动都会加载，给它建 App 链接只会让同一个插件被注入两次，
 /// 而且界面开关也关不掉它（见 `set` 与 `pruneGlobalAppLinks`）。
 ///
-/// 模块标识用「相对 Tweaks 的路径」（如 `游戏/FLEX.dylib`）。链接名把 `/`
-/// 换成 `__` 只是为了不建嵌套目录；读取时优先按链接的真实目标还原路径，
-/// 避免根目录里本来就叫 `A__B.dylib` 的插件被误读成文件夹。
+/// 模块标识用「相对 Tweaks 的路径」（如 `游戏/FLEX.dylib`）。专属目录按同样的
+/// 目录结构镜像存放链接，因此文件名里的 `__` 不会被误当成路径分隔符，
+/// 根目录的 `A__B.dylib` 与文件夹 `A` 里的 `B.dylib` 也互不干扰。
 enum AppTweakStore {
     private static let globalRoot = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
@@ -60,9 +60,53 @@ enum AppTweakStore {
         return value
     }
 
-    /// 模块标识 → 符号链接名（把路径分隔符换成双下划线，避免建嵌套目录）
-    private static func linkName(for module: String) -> String {
+    /// 旧版本的链接名（把 "/" 换成 "__"）。仅用于迁移旧链接与清理遗留。
+    private static func legacyLinkName(for module: String) -> String {
         module.replacingOccurrences(of: "/", with: "__")
+    }
+
+    /// 递归遍历目录里的符号链接。链接本身不跟进去（framework 目录也是链接），
+    /// 普通子目录继续下钻。
+    private static func forEachLink(in dir: URL, _ body: (URL, URL) -> Void) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: dir,
+                                                       includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
+        for entry in entries {
+            let isLink = (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
+            if isLink {
+                guard let dest = try? fm.destinationOfSymbolicLink(atPath: entry.path) else { continue }
+                body(entry, URL(fileURLWithPath: dest))
+            } else {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: entry.path, isDirectory: &isDir), isDir.boolValue else { continue }
+                forEachLink(in: entry, body)
+            }
+        }
+    }
+
+    /// 把旧版扁平链接（A__B.dylib）就地改成镜像目录结构（A/B.dylib）。
+    /// 不迁移会出现新旧两份链接指向同一模块，TweakLoader 会加载两次。
+    private static func migrateLegacyLinks(in appDir: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { return }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.contains("__"),
+                  let dest = try? fm.destinationOfSymbolicLink(atPath: entry.path) else { continue }
+            let resolved = URL(fileURLWithPath: dest).resolvingSymlinksInPath().path
+            guard let identity = relativeModulePath(ofResolvedPath: resolved),
+                  identity.contains("/") else {
+                // 根目录模块的旧链接：全局已加载，留着只会重复注入
+                try? fm.removeItem(at: entry)
+                continue
+            }
+            let target = appDir.appendingPathComponent(identity)
+            try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: target.path) {
+                try? fm.createSymbolicLink(at: target, withDestinationURL: URL(fileURLWithPath: dest))
+            }
+            try? fm.removeItem(at: entry)
+        }
     }
 
     /// 这个 App 专属的插件目录名（相对全局 Tweaks，供 LCTweakFolder 用）
@@ -319,21 +363,14 @@ enum AppTweakStore {
 
     /// 这个 App 已勾选的模块标识集合（相对 Tweaks 的路径）。
     ///
-    /// 优先按符号链接的**真实目标**还原相对路径：链接名用 `__` 代替 `/` 是有歧义的，
-    /// 根目录里本来就叫 `A__B.dylib` 的插件会被误读成 `A/B.dylib`。
-    /// 只有拿不到目标（悬空链接）时才退回旧的名字解码。
+    /// 链接按全局 Tweaks 的目录结构镜像存放（`游戏/FLEX.dylib` → `ByApp/<app>/游戏/FLEX.dylib`），
+    /// 因此直接按链接的真实目标还原路径即可：文件名里的 `__` 不会被误当成目录分隔符，
+    /// 根目录里的 `A__B.dylib` 和文件夹 `A` 里的 `B.dylib` 也不会互相干扰。
     static func enabledModuleNames(for app: ContainerApp) -> Set<String> {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: directory(for: app).path) else { return [] }
         var result = Set<String>()
-        for name in names {
-            let link = directory(for: app).appendingPathComponent(name)
-            if let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
-               let identity = relativeModulePath(ofResolvedPath:
-                    URL(fileURLWithPath: dest).resolvingSymlinksInPath().path) {
+        forEachLink(in: directory(for: app)) { _, dest in
+            if let identity = relativeModulePath(ofResolvedPath: dest.resolvingSymlinksInPath().path) {
                 result.insert(identity)
-            } else {
-                result.insert(name.replacingOccurrences(of: "__", with: "/"))
             }
         }
         return result
@@ -370,10 +407,13 @@ enum AppTweakStore {
         let fm = FileManager.default
         let appDir = directory(for: app)
         try? fm.createDirectory(at: appDir, withIntermediateDirectories: true)
-        let link = appDir.appendingPathComponent(linkName(for: module))
+        migrateLegacyLinks(in: appDir)
+        // 链接路径镜像模块的相对路径，文件夹与同名插件天然隔离
+        let link = appDir.appendingPathComponent(module)
         if enabled {
             let source = globalRoot.appendingPathComponent(module)
             guard fm.fileExists(atPath: source.path) else { return false }
+            try? fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fm.fileExists(atPath: link.path) { try? fm.removeItem(at: link) }
             // iOS 上 createSymbolicLink 需要目标为已存在的绝对路径
             guard (try? fm.createSymbolicLink(at: link, withDestinationURL: source)) != nil else {
@@ -382,9 +422,11 @@ enum AppTweakStore {
         } else {
             // 悬空符号链接 fileExists 返回 false，但 lstat 能看到它，必须照样删掉
             var isDirectory: ObjCBool = false
-            guard fm.fileExists(atPath: link.path, isDirectory: &isDirectory)
-                    || (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil else { return true }
-            try? fm.removeItem(at: link)
+            for target in [link, appDir.appendingPathComponent(legacyLinkName(for: module))] {
+                guard fm.fileExists(atPath: target.path, isDirectory: &isDirectory)
+                        || (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil else { continue }
+                try? fm.removeItem(at: target)
+            }
         }
         writeTweakFolder(to: app)
         return true
@@ -470,17 +512,21 @@ enum AppTweakStore {
         let fm = FileManager.default
         let appDir = directory(for: app)
         if enabled { try? fm.createDirectory(at: appDir, withIntermediateDirectories: true) }
+        migrateLegacyLinks(in: appDir)
         for module in mods {
-            let link = appDir.appendingPathComponent(linkName(for: module))
+            let link = appDir.appendingPathComponent(module)
             if enabled {
                 let source = globalRoot.appendingPathComponent(module)
                 guard fm.fileExists(atPath: source.path) else { continue }
+                try? fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if fm.fileExists(atPath: link.path) { try? fm.removeItem(at: link) }
                 try? fm.createSymbolicLink(at: link, withDestinationURL: source)
             } else {
-                guard fm.fileExists(atPath: link.path)
-                        || (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil else { continue }
-                try? fm.removeItem(at: link)
+                for target in [link, appDir.appendingPathComponent(legacyLinkName(for: module))] {
+                    guard fm.fileExists(atPath: target.path)
+                            || (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil else { continue }
+                    try? fm.removeItem(at: target)
+                }
             }
         }
         writeTweakFolder(to: app)
@@ -514,15 +560,19 @@ enum AppTweakStore {
             return false
         }
 
-        // 链接名用不含 .disabled 的标识（与 linkName(for:) 一致）
-        let oldLink = linkName(for: old)
-        let newLink = linkName(for: new)
+        // 链接按模块路径镜像存放；同时兼容旧版扁平链接（A__B.dylib）
         guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
         for appDir in appDirs {
-            let link = appDir.appendingPathComponent(oldLink)
-            guard (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil else { continue }
-            try? fm.removeItem(at: link)
-            try? fm.createSymbolicLink(at: link, withDestinationURL: newURL)
+            let oldNested = appDir.appendingPathComponent(old)
+            let oldFlat = appDir.appendingPathComponent(legacyLinkName(for: old))
+            guard (try? fm.destinationOfSymbolicLink(atPath: oldNested.path)) != nil
+                    || (try? fm.destinationOfSymbolicLink(atPath: oldFlat.path)) != nil else { continue }
+            try? fm.removeItem(at: oldNested)
+            try? fm.removeItem(at: oldFlat)
+            let newLink = appDir.appendingPathComponent(new)
+            try? fm.createDirectory(at: newLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: newLink.path) { try? fm.removeItem(at: newLink) }
+            try? fm.createSymbolicLink(at: newLink, withDestinationURL: newURL)
         }
         return true
     }
@@ -621,16 +671,21 @@ enum AppTweakStore {
             guard let wanted = states[folder] else { continue }
             let appDir = byAppRoot.appendingPathComponent(appFolder, isDirectory: true)
             if wanted { try? fm.createDirectory(at: appDir, withIntermediateDirectories: true) }
+            migrateLegacyLinks(in: appDir)
             for mod in mods {
-                let link = appDir.appendingPathComponent(linkName(for: mod))
+                let link = appDir.appendingPathComponent(mod)
                 if wanted {
                     let source = globalRoot.appendingPathComponent(mod)
                     guard fm.fileExists(atPath: source.path) else { continue }
+                    try? fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
                     if fm.fileExists(atPath: link.path) { try? fm.removeItem(at: link) }
                     try? fm.createSymbolicLink(at: link, withDestinationURL: source)
-                } else if fm.fileExists(atPath: link.path)
-                            || (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil {
-                    try? fm.removeItem(at: link)
+                } else {
+                    for target in [link, appDir.appendingPathComponent(legacyLinkName(for: mod))] {
+                        guard fm.fileExists(atPath: target.path)
+                                || (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil else { continue }
+                        try? fm.removeItem(at: target)
+                    }
                 }
             }
             writeTweakFolder(forAppFolder: appFolder)
@@ -644,12 +699,13 @@ enum AppTweakStore {
         guard let bundle = contents.first(where: { $0.pathExtension == "app" }) else { return }
         let plist = bundle.appendingPathComponent("LCAppInfo.plist")
         var info = (NSDictionary(contentsOf: plist) as? [String: Any]) ?? [:]
-        let links = (try? FileManager.default.contentsOfDirectory(atPath: byAppRoot.appendingPathComponent(appFolder).path)) ?? []
-        let names = links.map { $0.replacingOccurrences(of: "__", with: "/") }
-        if names.isEmpty {
-            info.removeValue(forKey: "LCTweakFolder")
-        } else {
+        // 镜像目录下链接可能在子目录里，递归判断有没有任何模块链接
+        var hasLink = false
+        forEachLink(in: byAppRoot.appendingPathComponent(appFolder)) { _, _ in hasLink = true }
+        if hasLink {
             info["LCTweakFolder"] = "ByApp/\(appFolder)"
+        } else {
+            info.removeValue(forKey: "LCTweakFolder")
         }
         (info as NSDictionary).write(to: plist, atomically: true)
     }
@@ -690,20 +746,21 @@ enum AppTweakStore {
             return false
         }
 
-        // 链接名带文件夹前缀，跨文件夹搬迁必须换名字；目标路径换成新位置。
+        // 链接按模块路径镜像存放，跨文件夹搬迁要同时换目录与文件名。
         guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
         var touched = Set<String>()
         for appDir in appDirs {
-            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
-            for link in links {
-                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
-                      dest == src.path else { continue }
-                try? fm.removeItem(at: link)
-                let newLink = appDir.appendingPathComponent(linkName(for: newRelative))
-                if fm.fileExists(atPath: newLink.path) { try? fm.removeItem(at: newLink) }
-                try? fm.createSymbolicLink(at: newLink, withDestinationURL: dst)
-                touched.insert(appDir.lastPathComponent)
+            var hits: [URL] = []
+            forEachLink(in: appDir) { link, dest in
+                if dest.standardizedFileURL.path == src.standardizedFileURL.path { hits.append(link) }
             }
+            guard !hits.isEmpty else { continue }
+            let newLink = appDir.appendingPathComponent(newRelative)
+            try? fm.createDirectory(at: newLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: newLink.path) { try? fm.removeItem(at: newLink) }
+            try? fm.createSymbolicLink(at: newLink, withDestinationURL: dst)
+            for link in hits { try? fm.removeItem(at: link) }
+            touched.insert(appDir.lastPathComponent)
         }
         for appFolder in touched { writeTweakFolder(forAppFolder: appFolder) }
         return true
@@ -736,25 +793,28 @@ enum AppTweakStore {
                 prefs.perApp[appFolder] = updated
             }
         }
-        // 迁移符号链接：以链接目标路径为准算出「文件夹内的相对部分」，
-        // 再按新文件夹名重建链接名（相对路径把 / 换成 __）。目标里可能带
-        // .disabled 后缀（全局禁用），生成链接名时要先剥掉——原来建链接时
-        // 用的就是不含后缀的标识。
+        // 迁移符号链接：按链接目标算出「文件夹内的相对部分」，在新文件夹名下落回同样的镜像路径。
+        // 目标里可能带 .disabled 后缀（全局禁用），生成链接路径时要先剥掉。
         let prefix = globalRoot.path + "/" + old + "/"
         guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return true }
         for appDir in appDirs {
-            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
-            for link in links {
-                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
-                      dest.hasPrefix(prefix) else { continue }
-                let rest = String(dest.dropFirst(prefix.count))
-                let newDest = globalRoot.appendingPathComponent(new).appendingPathComponent(rest)
-                let cleanRest = rest.hasSuffix(disabledSuffix)
-                    ? String(rest.dropLast(disabledSuffix.count)) : rest
-                let newLink = appDir.appendingPathComponent(linkName(for: "\(new)/\(cleanRest)"))
-                try? fm.removeItem(at: newLink)
+            var moves: [(link: URL, rest: String)] = []
+            forEachLink(in: appDir) { link, dest in
+                guard dest.path.hasPrefix(prefix) else { return }
+                moves.append((link, String(dest.path.dropFirst(prefix.count))))
+            }
+            guard !moves.isEmpty else { continue }
+            for move in moves {
+                let cleanRest = move.rest.hasSuffix(disabledSuffix)
+                    ? String(move.rest.dropLast(disabledSuffix.count)) : move.rest
+                let newDest = globalRoot.appendingPathComponent(new).appendingPathComponent(move.rest)
+                let newLink = appDir.appendingPathComponent("\(new)/\(cleanRest)")
+                try? fm.createDirectory(at: newLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: newLink.path) { try? fm.removeItem(at: newLink) }
                 try? fm.createSymbolicLink(at: newLink, withDestinationURL: newDest)
-                try? fm.removeItem(at: link)
+                try? fm.removeItem(at: move.link)
+                // 旧版扁平链接一并清掉
+                try? fm.removeItem(at: appDir.appendingPathComponent(legacyLinkName(for: "\(old)/\(cleanRest)")))
             }
         }
         return true
@@ -853,16 +913,13 @@ enum AppTweakStore {
         guard let apps = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return }
         var touched = Set<String>()
         for appDir in apps {
-            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
-            for link in links {
-                // destinationOfSymbolicLink 对普通文件会返回 nil，一并清掉
-                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
-                      fm.fileExists(atPath: dest) else {
-                    try? fm.removeItem(at: link)
-                    touched.insert(appDir.lastPathComponent)
-                    continue
-                }
+            var broken: [URL] = []
+            forEachLink(in: appDir) { link, dest in
+                if !fm.fileExists(atPath: dest.path) { broken.append(link) }
             }
+            guard !broken.isEmpty else { continue }
+            for link in broken { try? fm.removeItem(at: link) }
+            touched.insert(appDir.lastPathComponent)
         }
         // 链接清掉后 LCTweakFolder 里可能还留着已清空的文件夹名，
         // 重写一次让 guest 不再扫不存在的目录。
@@ -877,15 +934,16 @@ enum AppTweakStore {
         guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return }
         var touched = Set<String>()
         for appDir in appDirs {
-            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
-            for link in links {
-                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path) else { continue }
-                let resolved = URL(fileURLWithPath: dest).resolvingSymlinksInPath().path
+            var stale: [URL] = []
+            forEachLink(in: appDir) { link, dest in
+                let resolved = dest.resolvingSymlinksInPath().path
                 guard let identity = relativeModulePath(ofResolvedPath: resolved),
-                      !identity.contains("/") else { continue }
-                try? fm.removeItem(at: link)
-                touched.insert(appDir.lastPathComponent)
+                      !identity.contains("/") else { return }
+                stale.append(link)
             }
+            guard !stale.isEmpty else { continue }
+            for link in stale { try? fm.removeItem(at: link) }
+            touched.insert(appDir.lastPathComponent)
         }
         for appFolder in touched { writeTweakFolder(forAppFolder: appFolder) }
     }
@@ -910,9 +968,7 @@ enum AppTweakStore {
             append(globalRoot.appendingPathComponent(name))
         }
         if let app {
-            let dir = directory(for: app)
-            let links = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-            for link in links { append(link) }
+            forEachLink(in: directory(for: app)) { _, dest in append(dest) }
         }
 
         var seen = Set<String>()

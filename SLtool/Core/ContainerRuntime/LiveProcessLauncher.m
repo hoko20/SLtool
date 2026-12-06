@@ -144,8 +144,6 @@ static void SLInstallLiveProcessNotifyObservers(void) {
             @"com.hoko20.sltool.lp.configfail",
             @"com.hoko20.sltool.lp.configok",
             // JITLess 诊断：appex 侧用 notify_set_state 传开关，不依赖 App Group / 文件权限。
-            @"com.hoko20.sltool.lp.diag.hooks",
-            @"com.hoko20.sltool.lp.diag.dyld",
             @"com.hoko20.sltool.lp.diag.mmap",
             @"com.hoko20.sltool.lp.diag.pass",
             @"com.hoko20.sltool.lp.diag.dead10cc",
