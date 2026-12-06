@@ -23,8 +23,15 @@ static NSMutableSet<NSString *> *SLLoadedTweakKeys(void) {
     return keys;
 }
 
-static NSString *loadTweakAtURL(NSURL *url) {
-    NSString *tweakPath = url.path;
+/// Dyld.m 提供的 JITLess 加载入口。
+/// 多窗口的 appex 只允许映射自己容器里的文件，插件在宿主 Documents 会被沙盒拦；
+/// 必须走 jitless_hook_dlopen，它会在本次 dlopen 期间给当前线程装上 mmap 断点，
+/// jitless_hook_mmap 才有机会把插件搬到可执行目录再映射。
+/// 经典模式 hookDlopen 可能为 0，此时直接用系统 dlopen。
+extern bool hookedDlopen;
+extern void *jitless_hook_dlopen(const char *path, int mode);
+
+static NSString *loadTweakAtURL(NSURL *url) {    NSString *tweakPath = url.path;
     NSString *tweak = tweakPath.lastPathComponent;
     if (![tweakPath hasSuffix:@".dylib"] && ![tweakPath hasSuffix:@".framework"]) {
         return nil;
@@ -46,7 +53,9 @@ static NSString *loadTweakAtURL(NSURL *url) {
         tweakPath = [[url URLByAppendingPathComponent:binary] path];
     }
     
-    void *handle = dlopen(tweakPath.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
+    void *handle = hookedDlopen
+        ? jitless_hook_dlopen(tweakPath.UTF8String, RTLD_LAZY | RTLD_GLOBAL)
+        : dlopen(tweakPath.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
     const char *error = dlerror();
     if (handle) {
         NSLog(@"Loaded tweak %@", tweak);
