@@ -656,14 +656,54 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     // only handle mapping __TEXT segment from fd outside of permitted path
     if (map != MAP_FAILED || !(prot & PROT_EXEC) || fd < 0) return map;
 
-    // bit0=到达本函数 bit2=走了复制 bit3=映射成功 bit4=只读映射+mprotect 成功
+    // bit0=到达本函数 bit1=rename 改道成功 bit2=走了复制 bit3=映射成功 bit4=只读映射+mprotect 成功
     int token = 0;
     notify_register_check("com.hoko20.sltool.lp.diag.mmap", &token);
     uint64_t state = 1ULL;
 
-    // 方案 A：先按可读映射，再 mprotect 补执行位。
+    // 方案 A：先把真实文件临时移到可执行目录，rename 同容器零拷贝。
+    // 这是 LC 原版验证过的路径，优先用；guest 主程序通常几百 MB，不能走复制，
+    // 否则 appex 启动超时会被系统直接杀掉。
+    char filePath[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, filePath) != 0) goto done;
+    // ByApp 下是符号链接，rename 只会搬走链接本身；必须先解析到真实文件，
+    // 否则 fd 仍然映射原来的目标路径，沙盒照样拒绝。
+    char realPath[PATH_MAX];
+    if (realpath(filePath, realPath) == NULL) {
+        strlcpy(realPath, filePath, sizeof(realPath));
+    }
+    const char *lpHolder = getenv("LP_HOME_PATH");
+    if (!lpHolder) lpHolder = getenv("HOME");
+    if (!lpHolder) goto done;
+
+    struct stat src;
+    if (stat(realPath, &src) != 0) goto done;
+    char docsDir[PATH_MAX];
+    snprintf(docsDir, sizeof(docsDir), "%s/Documents", lpHolder);
+    mkdir(docsDir, 0755);
+    char moveDir[PATH_MAX];
+    snprintf(moveDir, sizeof(moveDir), "%s/Documents/.slmmap", lpHolder);
+    mkdir(moveDir, 0755);
+
+    char key[32];
+    sl_mmap_copy_name(realPath, key, sizeof(key));
+
+    char movedPath[PATH_MAX];
+    snprintf(movedPath, sizeof(movedPath), "%s/%s.dylib", moveDir, key);
+    if (rename(realPath, movedPath) == 0) {
+        map = __mmap(addr, len, prot, flags, fd, offset);
+        rename(movedPath, realPath);
+        if (map != MAP_FAILED) {
+            state |= (1ULL << 1) | (1ULL << 3);
+            goto done;
+        }
+        // 改道成功但映射仍失败：搬回去，继续尝试后面的方案
+        state |= 1ULL << 1;
+    }
+
+    // 方案 B：先按可读映射，再 mprotect 补执行位。
     // 沙盒拦的是 mmap(PROT_EXEC) 这一步；mmap(PROT_READ) 允许，随后改权限得到的页面
-    // 仍指向同一份已签名文件，内核校验不受影响。appex 里宿主容器不可写时尤其有效。
+    // 仍指向同一份已签名文件，内核校验不受影响。
     if (prot & PROT_EXEC) {
         int readProt = prot & ~PROT_EXEC;
         void *readMap = __mmap(addr, len, readProt, flags, fd, offset);
@@ -677,23 +717,11 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
         }
     }
 
-    // 方案 B：复制到当前进程真正可写的目录再映射，依次尝试几个候选目录：
-    //   1) LP_HOME_PATH/Documents  经典启动就是这里，直接命中
-    //   2) App Group 的缓存目录    appex 有 entitlement，宿主也读得到
-    //   3) LP_HOME_PATH/tmp
-    // 副本字节完全一致、签名随文件保留；按源路径固定命名并复用，
-    // 源文件变了才重新拷贝，同时避免把用户的插件文件 rename 走。
-    char filePath[PATH_MAX];
-    if (fcntl(fd, F_GETPATH, filePath) != 0) goto done;
-    const char *lpHolder = getenv("LP_HOME_PATH");
-    if (!lpHolder) lpHolder = getenv("HOME");
-    if (!lpHolder) goto done;
-
-    struct stat src;
-    if (stat(filePath, &src) != 0) goto done;
-    char docsDir[PATH_MAX];
-    snprintf(docsDir, sizeof(docsDir), "%s/Documents", lpHolder);
-    mkdir(docsDir, 0755);
+    // 方案 C：复制到当前进程真正可写、且允许可执行映射的目录再试。
+    // 只对体积小的插件使用；guest 主程序复制会拖到启动超时。
+    const char *guestExec = getenv("SL_GUEST_EXEC_PATH");
+    int isGuestExec = guestExec && guestExec[0] != '\0' && strcmp(realPath, guestExec) == 0;
+    if (isGuestExec || src.st_size > 128LL * 1024 * 1024) goto done;
 
     char candidates[5][PATH_MAX];
     int candidateCount = 0;
@@ -723,8 +751,6 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     mkdir(lpTemp, 0755);
     snprintf(candidates[candidateCount++], PATH_MAX, "%s/tmp/.slmmap", lpHolder);
 
-    char key[32];
-    sl_mmap_copy_name(filePath, key, sizeof(key));
     state |= 1ULL << 2;
 
     for (int i = 0; i < candidateCount; i++) {
@@ -742,7 +768,7 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
             char tmpCopy[PATH_MAX];
             snprintf(tmpCopy, sizeof(tmpCopy), "%s.tmp.%d", copyPath, getpid());
             unlink(tmpCopy);
-            if (copyfile(filePath, tmpCopy, NULL, COPYFILE_DATA) != 0) continue;
+            if (copyfile(realPath, tmpCopy, NULL, COPYFILE_DATA) != 0) continue;
             // 把时间戳对齐源文件，下次才能只靠 size/mtime 判断副本是否仍然有效
             struct timeval times[2];
             times[0].tv_sec = src.st_atimespec.tv_sec;

@@ -847,6 +847,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Preload executable to bypass RT_NOLOAD
     slGuestJournalMarkStage("dlopen");
+    // 映射兜底靠它区分 guest 主程序（体积大，只能 rename）和插件（可以复制）
+    if (appExecPath) {
+        setenv("SL_GUEST_EXEC_PATH", appExecPath, 1);
+    }
     appMainImageIndex = _dyld_image_count();
     __block void *appHandle = 0;
     void (^dlopenBlock)(void) = ^{

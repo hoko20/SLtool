@@ -129,12 +129,13 @@ final class LogStore: ObservableObject {
 /// 日志页按分类列出它们；缓存管理的「运行日志」也用同一份清单统计和清理。
 struct DiskLogFile: Identifiable {
     enum Kind {
-        case app, launch, guest, crash, multitask
+        case app, launch, boot, guest, crash, multitask
 
         var title: String {
             switch self {
             case .app: return "应用日志"
             case .launch: return "启动快照"
+            case .boot: return "启动追踪"
             case .guest: return "容器日记"
             case .crash: return "崩溃日志"
             case .multitask: return "多任务追踪"
@@ -164,6 +165,8 @@ extension LogStore {
         collect(appLogURL, kind: .app, context: "SLtool", into: &result, seen: &seen)
         collect(AppPaths.support.appendingPathComponent("last-launch.txt"),
                 kind: .launch, context: "宿主", into: &result, seen: &seen)
+        collect(AppPaths.caches.appendingPathComponent("sl-boot-trace.log"),
+                kind: .boot, context: "宿主", into: &result, seen: &seen)
         collect(AppPaths.caches.appendingPathComponent("sl-multitask-trace.log"),
                 kind: .multitask, context: "宿主", into: &result, seen: &seen)
         collect(AppPaths.caches.appendingPathComponent("sl-guest.log"),
