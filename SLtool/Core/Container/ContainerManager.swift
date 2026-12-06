@@ -951,7 +951,7 @@ final class ContainerManager: ObservableObject {
 
             // 4.5 插件签名：证书换了、文件被替换或签名过期后，dlopen 会在 mmap 阶段
             //     被系统沙盒拦下（file system sandbox blocked mmap）。
-            //     每次启动前按签名记录校验一次，必要时用当前证书重签。
+            //     每次启动前用内核 F_CHECK_LV 校验一次，必要时用当前证书重签。
             //     失败只记日志，不阻断应用启动。
             await prepareTweaksForLaunch(app)
 
