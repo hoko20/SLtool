@@ -35,9 +35,119 @@ private enum ZSignBridge {
 /// 与 LiveContainer 的 `LCUtils signFilesWithZSignWithURLs` 同一条链路：
 /// 裸 Mach-O 必须和宿主同证书，dyld 才允许 dlopen 进当前进程。
 enum ModuleSigner {
+    /// 插件签名记录：文件没变、证书没换就不重复签名。
+    /// LiveContainer 用 TweakInfo.plist 做同样的事；SLtool 放在 support 目录，
+    /// 避免被 TweakLoader 当成可加载项扫到。
+    private struct SignatureRecord: Codable {
+        var size: Int64
+        var mtime: Double
+        var teamID: String
+        /// 证书序列号：同团队换了一张证书也要重签。
+        var serial: String
+    }
+
+    private static var recordURL: URL {
+        AppPaths.support.appendingPathComponent("TweakSignatures.json", isDirectory: false)
+    }
+
     static func sign(paths: [String], account: AccountState?) async throws {
         guard !paths.isEmpty else { return }
         let identity = try ContainerSigner.signingIdentity(account: account)
+        // 签名会原地改写文件；与启动前的自动签名互斥，避免 dlopen 时读到半个文件。
+        await ContainerWorkGate.shared.lock("tweaks.sign")
+        do {
+            try await performSign(paths: paths, identity: identity)
+        } catch {
+            await ContainerWorkGate.shared.unlock("tweaks.sign")
+            throw error
+        }
+        var records = readRecords()
+        for path in paths {
+            let url = URL(fileURLWithPath: path)
+            // 重签后换一个新 inode：同一 inode 上二次签名会让内核缓存的签名失效，
+            // dlopen 时报 "file system sandbox blocked mmap()"。
+            refreshInode(at: url)
+            if let info = fileInfo(of: url) {
+                records[recordKey(for: url)] = SignatureRecord(size: info.size,
+                                                               mtime: info.mtime,
+                                                               teamID: identity.teamID,
+                                                               serial: identity.serial)
+            }
+        }
+        writeRecords(records)
+        await ContainerWorkGate.shared.unlock("tweaks.sign")
+    }
+
+    /// 启动前确保这批模块的签名仍然能被当前进程接受。
+    /// 与 LiveContainer 的启动流程一致：文件变了 / 签名无效 / 证书换了就重签。
+    /// - Returns: 重签数量与失败说明；调用方只记日志，不阻断应用启动。
+    @discardableResult
+    static func ensureSigned(modules: [URL],
+                             account: AccountState?) async -> (signed: Int, failed: [String]) {
+        guard !modules.isEmpty else { return (0, []) }
+        guard let identity = try? ContainerSigner.signingIdentity(account: account) else {
+            return (0, ["没有可用的签名证书"])
+        }
+        await ContainerWorkGate.shared.lock("tweaks.sign")
+        let result = await ensureSignedLocked(modules: modules, identity: identity)
+        await ContainerWorkGate.shared.unlock("tweaks.sign")
+        return result
+    }
+
+    private static func ensureSignedLocked(modules: [URL],
+                                           identity: ContainerSigner.SigningIdentity) async -> (signed: Int, failed: [String]) {
+        var records = readRecords()
+        var pending: [URL] = []
+        for url in modules {
+            guard let info = fileInfo(of: url) else { continue }
+            let key = recordKey(for: url)
+            if let record = records[key],
+               record.size == info.size,
+               record.mtime == info.mtime,
+               record.teamID == identity.teamID,
+               record.serial == identity.serial {
+                continue
+            }
+            // 记录缺失或文件变了：先做结构校验，签名仍然有效就不重签。
+            // 内核比的是 CMS 里那张证书本身，所以还要确认证书一致。
+            if SLCodeSignature.problem(ofExecutable: url.path,
+                                       expectedID: nil,
+                                       teamID: identity.teamID) == nil,
+               SLCodeSignature.executable(url.path, embedsCertificate: identity.certificateDER) {
+                records[key] = SignatureRecord(size: info.size,
+                                               mtime: info.mtime,
+                                               teamID: identity.teamID,
+                                               serial: identity.serial)
+                continue
+            }
+            pending.append(url)
+        }
+        guard !pending.isEmpty else {
+            writeRecords(records)
+            return (0, [])
+        }
+        do {
+            try await performSign(paths: pending.map(\.path), identity: identity)
+        } catch {
+            return (0, pending.map { "\($0.lastPathComponent)：\(error.localizedDescription)" })
+        }
+        // zsign 成功即视为签名完成。不再用 SLCodeSignature 复核：它只解析 arm64
+        // 切片，arm64e-only 的插件会被误判，导致每次启动都重复重签。
+        for url in pending {
+            refreshInode(at: url)
+            if let info = fileInfo(of: url) {
+                records[recordKey(for: url)] = SignatureRecord(size: info.size,
+                                                               mtime: info.mtime,
+                                                               teamID: identity.teamID,
+                                                               serial: identity.serial)
+            }
+        }
+        writeRecords(records)
+        return (pending.count, [])
+    }
+
+    private static func performSign(paths: [String],
+                                    identity: ContainerSigner.SigningIdentity) async throws {
         let p12 = try identity.keyStore.exportP12(password: identity.password)
         let password = (identity.keyStore.password?.isEmpty == false)
             ? identity.keyStore.password! : identity.password
@@ -54,6 +164,52 @@ enum ModuleSigner {
                 }
             }
         }
+    }
+
+    private static func recordKey(for url: URL) -> String {
+        url.standardizedFileURL.path
+    }
+
+    private static func fileInfo(of url: URL) -> (size: Int64, mtime: Double)? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return (size, mtime)
+    }
+
+    /// 用「复制 → 删除原文件 → 改名回来」换掉 inode，内容与签名不变。
+    private static func refreshInode(at url: URL) {
+        let fm = FileManager.default
+        let temp = url.deletingLastPathComponent()
+            .appendingPathComponent(".sl-sign-\(UUID().uuidString)")
+        do {
+            try fm.copyItem(at: url, to: temp)
+            try fm.removeItem(at: url)
+            try fm.moveItem(at: temp, to: url)
+            // 从「文件」App 导入的插件可能带隔离属性，部分系统版本会因此拒绝
+            // 映射可执行页。这里顺手清掉；清不掉也不影响后续流程。
+            url.path.withCString { path in
+                _ = removexattr(path, "com.apple.quarantine", 0)
+            }
+        } catch {
+            try? fm.removeItem(at: temp)
+            LogStore.shared.warn("刷新插件 inode 失败：\(url.lastPathComponent) \(error.localizedDescription)")
+        }
+    }
+
+    private static func readRecords() -> [String: SignatureRecord] {
+        guard let data = try? Data(contentsOf: recordURL),
+              let value = try? JSONDecoder().decode([String: SignatureRecord].self, from: data) else {
+            return [:]
+        }
+        return value
+    }
+
+    private static func writeRecords(_ value: [String: SignatureRecord]) {
+        try? FileManager.default.createDirectory(at: recordURL.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: recordURL, options: .atomic)
     }
 }
 

@@ -12,8 +12,9 @@ import UniformTypeIdentifiers
 ///   - global：全局模块，对**所有**容器 App 生效（禁用加 .disabled 后缀）
 ///   - app(app)：只对这个 App 生效，勾选状态存在 Tweaks/ByApp/<folder>/ 的符号链接里
 ///
-/// 模块可以按自定义文件夹归类：Tweaks 根目录下除 ByApp 外的子目录都是文件夹，
-/// TweakLoader 只加载根目录的模块 + 当前 App 选中文件夹里的模块（递归）。
+/// 模块可以按自定义文件夹归类：Tweaks 根目录下除 ByApp 外的子目录都是文件夹。
+/// TweakLoader 会加载**全部根目录模块** + 当前 App 选中文件夹里的模块（递归），
+/// 所以根目录模块没有「只对这个 App 开」这回事；只有文件夹里的模块能逐项勾选。
 struct SLModulesView: View {
     /// nil = 全局模块管理；非 nil = 只管理这个 App 的生效模块
     let app: ContainerApp?
@@ -111,10 +112,11 @@ struct SLModulesView: View {
 
     private var footerHint: String {
         if isAppScope {
-            return "勾选后只对「\(app?.name ?? "")」生效，插件文件仍在全局库里，不会复制。"
+            return "只勾选文件夹里的插件才会按本应用生效；根目录的插件对所有应用加载，无法单独关闭。"
+                + "要给本应用单独用某个插件，请到「插件」页新建文件夹并导入，再回来勾选。"
                 + "标红表示上次加载失败（文件夹行会汇总数量），标黄表示缺运行时依赖。"
         }
-        return "这里勾选的插件对所有容器应用生效，也可以在单个应用的设置里单独启用。"
+        return "这里的插件对所有容器应用生效；要给单个应用单独启用，请把插件放进文件夹。"
             + "标红＝上次加载失败（文件夹行会汇总数量）；标黄＝缺依赖，多为越狱插件（/var/jb 这类路径本机没有）。"
     }
 
@@ -154,6 +156,19 @@ struct SLModulesView: View {
 
     private var isAppScope: Bool { app != nil }
 
+    /// App 作用域下真正能逐项勾选的模块：只有文件夹里的模块。
+    /// 根目录模块由 TweakLoader 对**所有**应用全局加载，按 App 建链接只会重复注入。
+    private var selectableItems: [ModuleItem] {
+        guard isAppScope else { return items }
+        return items.filter { $0.relativePath.contains("/") }
+    }
+
+    /// App 作用域下的全局插件（根目录），只读展示，不能单独关闭。
+    private var globalItems: [ModuleItem] {
+        guard isAppScope else { return [] }
+        return items.filter { !$0.relativePath.contains("/") }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -192,19 +207,22 @@ struct SLModulesView: View {
                 }
 
                 Section {
-                    if items.isEmpty {
-                        SLEmptyState(icon: "puzzlepiece.extension",
-                                     title: "还没有插件",
-                                     message: isAppScope
-                                        ? "点右上角 + 导入插件，导入后在这里勾选对本应用生效"
-                                        : (folder != nil
-                                           ? "这个文件夹里还没有插件，点右上角 + 导入"
-                                           : "点右上角 + 导入 .dylib 或 .framework，导入后自动用容器证书签名"))
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                    if selectableItems.isEmpty {
+                        // App 作用域且已有文件夹时，上面已经有文件夹行，不必再显示空状态
+                        if !isAppScope || folders.isEmpty {
+                            SLEmptyState(icon: "puzzlepiece.extension",
+                                         title: "还没有插件",
+                                         message: isAppScope
+                                            ? "根目录的插件对所有应用生效；新建文件夹并导入插件后，才能在这里单独勾选"
+                                            : (folder != nil
+                                               ? "这个文件夹里还没有插件，点右上角 + 导入"
+                                               : "点右上角 + 导入 .dylib 或 .framework，导入后自动用容器证书签名"))
+                                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
                     } else {
-                        ForEach(items) { item in
+                        ForEach(selectableItems) { item in
                             HStack(spacing: 10) {
                                 Image(systemName: loadFailure(for: item) != nil
                                       ? "xmark.octagon.fill"
@@ -291,6 +309,46 @@ struct SLModulesView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                if isAppScope && !globalItems.isEmpty {
+                    Section {
+                        ForEach(globalItems) { item in
+                            HStack(spacing: 10) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(SLTheme.accent)
+                                    .frame(width: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.displayName)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                    Text("根目录插件 · 对所有应用生效")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.tertiary)
+                                    if let failure = loadFailure(for: item) {
+                                        Label(failureSummary(failure), systemImage: "xmark.octagon.fill")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(SLTheme.danger)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Text("全局")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.secondary.opacity(0.12),
+                                                in: Capsule())
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    } header: {
+                        Text("全局插件")
+                    } footer: {
+                        Text("根目录的插件会对所有应用加载，不能在这里单独关闭。要给本应用单独用某个插件，请到「插件」页新建文件夹并导入，再回来勾选。")
+                    }
+                }
+
                 if let error {
                     Section {
                         Text(error)
@@ -330,17 +388,15 @@ struct SLModulesView: View {
                 }
             }
             .toolbar {
-                if !isAppScope {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if signing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Button {
-                                Task { await signAll() }
-                            } label: {
-                                Image(systemName: "signature")
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if signing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button {
+                            Task { await signAll() }
+                        } label: {
+                            Image(systemName: "signature")
+                                .font(.system(size: 14, weight: .semibold))
                         }
                     }
                 }
@@ -521,7 +577,10 @@ struct SLModulesView: View {
 
     private func isItemVisible(_ item: ModuleItem) -> Bool {
         guard item.isEnabled else { return false }
-        return !isAppScope || toggleOn(for: item)
+        guard isAppScope else { return true }
+        // 根目录模块由 TweakLoader 全局加载，对当前 App 同样生效，失败也要显示
+        if !item.relativePath.contains("/") { return true }
+        return toggleOn(for: item)
     }
 
     private var moduleTypes: [UTType] {
@@ -538,6 +597,10 @@ struct SLModulesView: View {
             get: { toggleOn(for: item) },
             set: { newValue in
                 if isAppScope, let app {
+                    guard item.relativePath.contains("/") else {
+                        error = "根目录插件对所有应用生效；如需单独控制，请把它放进文件夹"
+                        return
+                    }
                     let ok = AppTweakStore.set(item.relativePath, enabled: newValue, for: app)
                     if !ok { error = "勾选失败：全局库里找不到 \(item.displayName)" }
                 } else {
@@ -728,8 +791,8 @@ struct SLModulesView: View {
         } else if lower.contains("image not found") || lower.contains("library not loaded") {
             hint = "缺依赖，见黄色提示"
         } else if lower.contains("sandbox") || lower.contains("not permitted")
-            || lower.contains("permission") {
-            hint = "被沙盒拦截，检查插件来源"
+            || lower.contains("permission") || lower.contains("mmap") {
+            hint = "被系统沙盒拦截：点右上角签名后重试；仍失败说明插件与当前系统或证书不兼容"
         } else {
             hint = nil
         }
@@ -804,6 +867,9 @@ struct SLModulesView: View {
                 try fm.removeItem(at: destination)
             }
             try fm.moveItem(at: item.fileURL, to: destination)
+            // 模块被全局禁用后，各 App 指向它的链接会悬空；立刻清掉，
+            // 否则 guest 启动时仍会尝试 dlopen 一个不存在的文件。
+            AppTweakStore.pruneBrokenLinks()
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -908,9 +974,12 @@ struct SLModulesView: View {
                     fm.contentsEqual(atPath: url.path, andPath: $0.url.path)
                 }) {
                     if isAppScope {
-                        // App 作用域只勾选、不搬文件：这个文件可能同时被别的 App 使用
-                        if let app,
-                           AppTweakStore.set(identical.relativePath, enabled: true, for: app) {
+                        // App 作用域只勾选、不搬文件：这个文件可能同时被别的 App 使用。
+                        // 根目录模块是全局的，无法按 App 勾选，这里直接说明。
+                        if !identical.relativePath.contains("/") {
+                            withAnimation { toast = "「\(fileName)」已在全局库根目录，对所有应用生效" }
+                        } else if let app,
+                                  AppTweakStore.set(identical.relativePath, enabled: true, for: app) {
                             withAnimation { toast = "「\(fileName)」已在库里，已为当前 App 勾选" }
                         }
                     } else if importFolder.isEmpty {
@@ -936,11 +1005,17 @@ struct SLModulesView: View {
             }
         }
 
-        // App 作用域从「应用插件」页导入，默认就是给这个 App 用的：直接勾选，
-        // 免得多一次点按；文件仍然在全局库，不会复制给每个 App。
+        // App 作用域从「应用插件」页导入：只有导入到文件夹的模块才能单独勾选；
+        // 导入到根目录的模块是全局的，对所有应用生效，这里只做提示。
+        var importedGlobally = false
         if isAppScope, let app {
             for name in imported {
-                _ = AppTweakStore.set(name, enabled: true, for: app)
+                let relative = importFolder.isEmpty ? name : "\(importFolder)/\(name)"
+                if relative.contains("/") {
+                    _ = AppTweakStore.set(relative, enabled: true, for: app)
+                } else {
+                    importedGlobally = true
+                }
             }
         }
         // 兑现文件夹开关：之前在空文件夹上关过，新导入的插件必须继承那个状态。
@@ -956,6 +1031,9 @@ struct SLModulesView: View {
         }
         if !imported.isEmpty {
             messages.append("已导入 \(imported.count) 个插件")
+        }
+        if importedGlobally {
+            messages.append("根目录插件对所有应用生效")
         }
         if !messages.isEmpty {
             withAnimation { toast = messages.joined(separator: "；") }

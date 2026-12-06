@@ -1134,6 +1134,7 @@ struct ContainerView: View {
                     return
                 }
             }
+            await manager.prepareTweaksForLaunch(app)
             openInNewWindow(app)
         }
     }
@@ -1269,6 +1270,8 @@ struct ContainerView: View {
         // 按应用/全局设置选启动方式。只有明确「可以回退」时才走经典启动；
         // 已有窗口正在拉起或已达上限时直接返回，避免经典启动把窗口一起结束。
         if (app.launchMode ?? model.settings.launchMode) == .window {
+            // 独立窗口不经过 manager.launch，插件签名检查要在这里补上。
+            await manager.prepareTweaksForLaunch(app)
             switch openInNewWindow(app, primary: true) {
             case .started, .blocked:
                 return

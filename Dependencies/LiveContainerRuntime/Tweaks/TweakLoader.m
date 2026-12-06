@@ -11,12 +11,31 @@
 /// 并在「全部成功」分支把上一轮的失败记录清掉。
 static NSString *const SLLoadErrorFileName = @".load-errors.json";
 
+/// 本轮已经加载过的插件真实路径。
+/// 旧版本给根目录插件建过 App 专属链接，同一个文件会从根目录和 ByApp 各加载一次；
+/// 按真实路径去重后只 dlopen 一次，不影响不同文件夹里的同名插件各自生效。
+static NSMutableSet<NSString *> *SLLoadedTweakKeys(void) {
+    static NSMutableSet *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSMutableSet new];
+    });
+    return keys;
+}
+
 static NSString *loadTweakAtURL(NSURL *url) {
     NSString *tweakPath = url.path;
     NSString *tweak = tweakPath.lastPathComponent;
     if (![tweakPath hasSuffix:@".dylib"] && ![tweakPath hasSuffix:@".framework"]) {
         return nil;
     }
+    NSString *resolved = url.URLByResolvingSymlinksInPath.path ?: tweakPath;
+    NSMutableSet *loadedPaths = SLLoadedTweakKeys();
+    if ([loadedPaths containsObject:resolved]) {
+        NSLog(@"Skipping already loaded tweak %@ (%@)", tweak, resolved);
+        return nil;
+    }
+    [loadedPaths addObject:resolved];
     if ([tweakPath hasSuffix:@".framework"]) {
         NSURL* infoPlistURL = [url URLByAppendingPathComponent:@"Info.plist"];
         NSDictionary* infoDict = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
@@ -116,7 +135,10 @@ void SLLoadGuestTweaks(void) {
     NSUInteger loadableCount = 0;
     for (NSURL *u in globalTweaks) {
         NSString *n = u.lastPathComponent;
-        if ([n isEqualToString:@"TweakLoader.dylib"] || [n isEqualToString:SLLoadErrorFileName]) continue;
+        // ByApp 是 App 专属链接目录，不是可加载项；元数据文件也不算
+        if ([n isEqualToString:@"ByApp"]
+            || [n isEqualToString:@"TweakLoader.dylib"]
+            || [n isEqualToString:SLLoadErrorFileName]) continue;
         loadableCount++;
     }
     if(loadableCount == 0 && tweakFolderName.length == 0) {
@@ -152,7 +174,7 @@ void SLLoadGuestTweaks(void) {
             // skip loading myself
             continue;
         }
-        if ([name isEqualToString:SLLoadErrorFileName]) {
+        if ([name isEqualToString:@"ByApp"] || [name isEqualToString:SLLoadErrorFileName]) {
             continue;
         }
         if ([name hasSuffix:@".disabled"]) {

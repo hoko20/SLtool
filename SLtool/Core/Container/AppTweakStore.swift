@@ -12,8 +12,13 @@ import Foundation
 /// 勾选模块 =建链接，取消 =删链接；再把相对路径 `ByApp/<folder>` 写进
 /// 该 App 的 `LCAppInfo.plist`，guest 启动时 TweakLoader 自动加载。
 ///
-/// 模块标识用「相对 Tweaks 的路径」（如 `游戏/FLEX.dylib`），符号链接名把 `/`
-/// 换成 `__`，这样自定义文件夹里的模块也能被单个 App 勾选，且不会建嵌套目录。
+/// 只有**自定义文件夹里**的模块才能按 App 勾选。根目录模块是全局插件，
+/// TweakLoader 每次启动都会加载，给它建 App 链接只会让同一个插件被注入两次，
+/// 而且界面开关也关不掉它（见 `set` 与 `pruneGlobalAppLinks`）。
+///
+/// 模块标识用「相对 Tweaks 的路径」（如 `游戏/FLEX.dylib`）。链接名把 `/`
+/// 换成 `__` 只是为了不建嵌套目录；读取时优先按链接的真实目标还原路径，
+/// 避免根目录里本来就叫 `A__B.dylib` 的插件被误读成文件夹。
 enum AppTweakStore {
     private static let globalRoot = AppPaths.documents
         .appendingPathComponent("Tweaks", isDirectory: true)
@@ -312,11 +317,41 @@ enum AppTweakStore {
         return value
     }
 
-    /// 这个 App 已勾选的模块标识集合（相对 Tweaks 的路径）
+    /// 这个 App 已勾选的模块标识集合（相对 Tweaks 的路径）。
+    ///
+    /// 优先按符号链接的**真实目标**还原相对路径：链接名用 `__` 代替 `/` 是有歧义的，
+    /// 根目录里本来就叫 `A__B.dylib` 的插件会被误读成 `A/B.dylib`。
+    /// 只有拿不到目标（悬空链接）时才退回旧的名字解码。
     static func enabledModuleNames(for app: ContainerApp) -> Set<String> {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: directory(for: app).path) else { return [] }
-        return Set(names.map { $0.replacingOccurrences(of: "__", with: "/") })
+        var result = Set<String>()
+        for name in names {
+            let link = directory(for: app).appendingPathComponent(name)
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
+               let identity = relativeModulePath(ofResolvedPath:
+                    URL(fileURLWithPath: dest).resolvingSymlinksInPath().path) {
+                result.insert(identity)
+            } else {
+                result.insert(name.replacingOccurrences(of: "__", with: "/"))
+            }
+        }
+        return result
+    }
+
+    /// 把指向全局库的真实绝对路径还原成「相对 Tweaks 的模块标识」。
+    /// 带 `.disabled` 后缀的全局禁用项按无后缀返回（只有启用时才可能被勾选）。
+    private static func relativeModulePath(ofResolvedPath path: String) -> String? {
+        // /var 在 iOS 上是指向 /private/var 的符号链接：调用方给的是解析后的真实路径，
+        // 根目录也必须先解析，否则永远匹配不上。
+        let rootPath = globalRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        guard path.hasPrefix(rootPath + "/") else { return nil }
+        var relative = String(path.dropFirst(rootPath.count + 1))
+        guard !relative.hasPrefix("ByApp/") else { return nil }
+        if relative.hasSuffix(disabledSuffix) {
+            relative = String(relative.dropLast(disabledSuffix.count))
+        }
+        return relative.isEmpty ? nil : relative
     }
 
     static func isEnabled(_ module: String, for app: ContainerApp) -> Bool {
@@ -328,6 +363,10 @@ enum AppTweakStore {
     /// - 老的 `.disabled` 全局模块一律不允许按 App 勾选（它对所有 App 都关着）。
     @discardableResult
     static func set(_ module: String, enabled: Bool, for app: ContainerApp) -> Bool {
+        // 根目录模块是全局插件：TweakLoader 每次启动都会无条件加载，按 App 建链接
+        // 不会让它"只对这个 App 开"，只会让同一个插件被 dlopen 两次。
+        // 要单独控制，必须把文件放进自定义文件夹（模块标识里带 "/"）。
+        guard module.contains("/") else { return false }
         let fm = FileManager.default
         let appDir = directory(for: app)
         try? fm.createDirectory(at: appDir, withIntermediateDirectories: true)
@@ -828,5 +867,73 @@ enum AppTweakStore {
         // 链接清掉后 LCTweakFolder 里可能还留着已清空的文件夹名，
         // 重写一次让 guest 不再扫不存在的目录。
         for appFolder in touched { writeTweakFolder(forAppFolder: appFolder) }
+    }
+
+    /// 清理旧版本为根目录模块建立的 App 专属链接。
+    /// 根目录模块本来就会被 TweakLoader 全局加载，这些链接会让同一个插件再 dlopen
+    /// 一次，表现就是「关了开关还在」「根目录和文件夹里的同名插件一起生效」。
+    static func pruneGlobalAppLinks() {
+        let fm = FileManager.default
+        guard let appDirs = try? fm.contentsOfDirectory(at: byAppRoot, includingPropertiesForKeys: nil) else { return }
+        var touched = Set<String>()
+        for appDir in appDirs {
+            guard let links = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { continue }
+            for link in links {
+                guard let dest = try? fm.destinationOfSymbolicLink(atPath: link.path) else { continue }
+                let resolved = URL(fileURLWithPath: dest).resolvingSymlinksInPath().path
+                guard let identity = relativeModulePath(ofResolvedPath: resolved),
+                      !identity.contains("/") else { continue }
+                try? fm.removeItem(at: link)
+                touched.insert(appDir.lastPathComponent)
+            }
+        }
+        for appFolder in touched { writeTweakFolder(forAppFolder: appFolder) }
+    }
+
+    /// 本次启动 guest 实际会加载的插件二进制。
+    /// 全局根目录（启用项）+ 当前 App 专属文件夹里的链接，去重后返回真实路径。
+    /// 宿主在启动前用它检查签名是否仍然有效，必要时重签。
+    static func launchModuleBinaries(for app: ContainerApp?) -> [URL] {
+        let fm = FileManager.default
+        var result: [URL] = []
+        func append(_ url: URL) {
+            let resolved = url.resolvingSymlinksInPath()
+            guard let binary = binaryURL(of: resolved) else { return }
+            result.append(binary)
+        }
+
+        let names = (try? fm.contentsOfDirectory(atPath: globalRoot.path)) ?? []
+        for name in names {
+            if name == "ByApp" || name == "TweakLoader.dylib"
+                || name == ".load-errors.json" || name.hasSuffix(disabledSuffix) { continue }
+            guard name.hasSuffix(".dylib") || name.hasSuffix(".framework") else { continue }
+            append(globalRoot.appendingPathComponent(name))
+        }
+        if let app {
+            let dir = directory(for: app)
+            let links = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for link in links { append(link) }
+        }
+
+        var seen = Set<String>()
+        return result.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
+    /// dylib → 自身；framework 目录 → 里面的 CFBundleExecutable。
+    private static func binaryURL(of url: URL) -> URL? {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return nil }
+        if isDirectory.boolValue && url.pathExtension == "framework" {
+            let infoURL = url.appendingPathComponent("Info.plist")
+            if let info = NSDictionary(contentsOf: infoURL) as? [String: Any],
+               let name = info["CFBundleExecutable"] as? String, !name.isEmpty {
+                let binary = url.appendingPathComponent(name)
+                return fm.fileExists(atPath: binary.path) ? binary : nil
+            }
+            let fallback = url.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
+            return fm.fileExists(atPath: fallback.path) ? fallback : nil
+        }
+        return url.pathExtension == "dylib" ? url : nil
     }
 }

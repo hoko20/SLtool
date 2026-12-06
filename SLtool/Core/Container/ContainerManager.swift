@@ -148,6 +148,11 @@ final class ContainerManager: ObservableObject {
            let order = ContainerSortOrder(rawValue: raw) {
             sortOrder = order
         }
+        // 旧版本允许把根目录插件勾到单个 App 上，运行时会把同一个插件加载两次。
+        // 启动时统一清掉这类链接（根目录插件本来就是全局生效的）。
+        AppTweakStore.pruneGlobalAppLinks()
+        // 顺带清掉因全局禁用/删除而悬空的旧链接，避免 guest 启动时反复 dlopen 失败。
+        AppTweakStore.pruneBrokenLinks()
     }
 
     /// 把 JSON 里的原图迁移成磁盘缩略图。只处理还没迁移过的记录；
@@ -942,6 +947,12 @@ final class ContainerManager: ObservableObject {
                 throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
             }
 
+            // 4.5 插件签名：证书换了、文件被替换或签名过期后，dlopen 会在 mmap 阶段
+            //     被系统沙盒拦下（file system sandbox blocked mmap）。
+            //     每次启动前按签名记录校验一次，必要时用当前证书重签。
+            //     失败只记日志，不阻断应用启动。
+            await prepareTweaksForLaunch(app)
+
             // 5. 告诉 guest 侧身份是否一致：一致就让 dyld 走真实校验（LC 同款），
             //    不一致才装 fcntl 豁免把加载推过去。
             SLContainerRuntime.setGuestIdentityMatched(identityMatched)
@@ -971,6 +982,23 @@ final class ContainerManager: ObservableObject {
         }
         await ContainerWorkGate.shared.unlock(bundle.path)
         LogStore.shared.info("容器启动：\(app.title)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
+    }
+
+    /// 启动前检查本次会加载的插件签名，必要时重签。
+    /// 与 LiveContainer 的启动流程一致：文件变了 / 签名无效 / 证书换了就重签，
+    /// 否则 dlopen 会在 mmap 阶段被系统沙盒拒绝。
+    func prepareTweaksForLaunch(_ app: ContainerApp) async {
+        let modules = AppTweakStore.launchModuleBinaries(for: app)
+        guard !modules.isEmpty else { return }
+        // ModuleSigner 内部用同一把锁串行化签名，避免两次启动把文件写成半新半旧。
+        let result = await ModuleSigner.ensureSigned(modules: modules,
+                                                     account: AppModel.shared.account)
+        if result.signed > 0 {
+            LogStore.shared.info("插件签名：为 \(app.title) 重签 \(result.signed) 个模块")
+        }
+        for failure in result.failed {
+            LogStore.shared.warn("插件签名失败：\(failure)")
+        }
     }
 
     /// 经典启动前给宿主启用 JIT。只有用户勾选了「带 JIT 启动」才会调用。
