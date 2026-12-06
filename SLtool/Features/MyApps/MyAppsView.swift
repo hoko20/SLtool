@@ -299,10 +299,11 @@ struct MyAppsView: View {
         }
     }
 
-    /// 在同一个 sheet 里直接换成安装进度，不再关闭再打开
+    /// 在同一个 sheet 里直接换成安装进度，不再关闭再打开。
+    /// 「续签自身」必须强制换新描述文件：否则仍会复用快到期的旧文件，装完日期不变。
     private func selfRefresh() async {
         do {
-            try await model.refreshSelf()
+            try await model.refreshSelf(forceRenewProfiles: true)
         } catch {
             model.banner = error.localizedDescription
         }

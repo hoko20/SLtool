@@ -530,13 +530,28 @@ final class InstallPipeline: ObservableObject {
                         }
                     }
 
-                    let profile = try await ProvisioningService.shared.ensureProfile(appID: appID,
+                    // forceRenewProfiles 的语义是「强制换一份新描述文件」。
+                    // ensureProfile 会复用门户里尚未过期的旧文件，到期时间不会往后推，
+                    // 于是「刷新安装/续签自身」装完日期还是旧的，7 天后照样打不开。
+                    // 这里走 renewProfile：让 Apple 重新签发，成功后清理同标识旧文件。
+                    let profile: ProvisioningProfile
+                    if forceRenewProfiles {
+                        profile = try await ProvisioningService.shared.renewProfile(appID: appID,
                                                                                     bundleID: target.bundleIdentifier,
                                                                                     certificateSerial: certificate.serial,
                                                                                     certificateID: certificate.portalID,
                                                                                     udid: udid,
                                                                                     team: account.team,
                                                                                     session: account.session)
+                    } else {
+                        profile = try await ProvisioningService.shared.ensureProfile(appID: appID,
+                                                                                     bundleID: target.bundleIdentifier,
+                                                                                     certificateSerial: certificate.serial,
+                                                                                     certificateID: certificate.portalID,
+                                                                                     udid: udid,
+                                                                                     team: account.team,
+                                                                                     session: account.session)
+                    }
                     profiles.append(profile)
                 }
             }

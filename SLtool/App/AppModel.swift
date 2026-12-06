@@ -237,7 +237,7 @@ final class AppModel: ObservableObject {
         case .reinstall(let app):
             try? await reinstall(app: app)
         case .selfRefresh:
-            try? await refreshSelf()
+            try? await refreshSelf(forceRenewProfiles: true)
         }
     }
 
@@ -265,13 +265,17 @@ final class AppModel: ObservableObject {
         registerSelf()
 
         if let staged = SelfRefreshService.takeReconciled() {
-            if let index = installed.firstIndex(where: { $0.bundleIdentifier == staged.bundleIdentifier }) {
-                installed[index] = staged
+            // 刚覆盖安装的包里可能仍是一份较旧的描述文件（刷新时复用了它），
+            // 不能把之前注入得到的更晚有效期冲掉。
+            let record = Self.mergeSelfRecord(base: staged,
+                                              existing: installed.first { $0.bundleIdentifier == staged.bundleIdentifier })
+            if let index = installed.firstIndex(where: { $0.bundleIdentifier == record.bundleIdentifier }) {
+                installed[index] = record
             } else {
-                installed.append(staged)
+                installed.append(record)
             }
             persist()
-            banner = "SLtool 已续签，有效期延长到 \(Self.dateText(staged.expiresAt))"
+            banner = "SLtool 已续签，有效期延长到 \(Self.dateText(record.expiresAt))"
         }
 
         // 重装后本地记录为空时，自动从 Documents 里的授权文件恢复登录态
@@ -362,7 +366,7 @@ final class AppModel: ObservableObject {
         let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? AppVersion.marketing
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? AppVersion.build
 
-        let record = InstalledApp(bundleIdentifier: bundleID,
+        let record = Self.mergeSelfRecord(base: InstalledApp(bundleIdentifier: bundleID,
                                   name: name,
                                   version: version,
                                   buildVersion: build,
@@ -374,7 +378,8 @@ final class AppModel: ObservableObject {
                                   appIDIdentifier: bundleID,
                                   profileData: Self.selfProfileData(),
                                   extensionProfiles: nil,
-                                  isSelf: true)
+                                  isSelf: true),
+                       existing: installed.first(where: { $0.bundleIdentifier == bundleID }))
 
         if let index = installed.firstIndex(where: { $0.bundleIdentifier == bundleID }) {
             installed[index] = record
@@ -389,6 +394,22 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - 自身信息
+
+    /// 注入式续签只更新设备上的描述文件，不会改写宿主包内的 embedded.mobileprovision。
+    /// 如果本地记录里的有效期比这次读到的包内描述文件更晚，说明它来自上次注入，
+    /// 必须保留：否则每次冷启动界面都会退回旧日期，下一次「刷新安装」还会复用旧描述文件。
+    /// profileData 一并保留，续签后的新文件才能被「刷新安装」直接复用。
+    private static func mergeSelfRecord(base: InstalledApp, existing: InstalledApp?) -> InstalledApp {
+        guard let existing, existing.expiresAt > base.expiresAt else { return base }
+        var merged = base
+        merged.expiresAt = existing.expiresAt
+        merged.profileUUID = existing.profileUUID
+        merged.profileData = existing.profileData
+        if !existing.appIDIdentifier.isEmpty {
+            merged.appIDIdentifier = existing.appIDIdentifier
+        }
+        return merged
+    }
 
     private static func embeddedProfileData() -> Data? {
         // 用宿主 .app 路径读，避免 guest 化之后 Bundle.main 指向容器里的 App
@@ -1178,7 +1199,9 @@ final class AppModel: ObservableObject {
 
         if shouldRefreshSelf {
             do {
-                try await refreshSelf()
+                // 「刷新安装」对自身同样意味着续签：必须强制换新描述文件，
+                // 复用旧文件装完日期不会变。
+                try await refreshSelf(forceRenewProfiles: true)
                 succeeded += 1
             } catch {
                 failures.append("SLtool 自身")
@@ -1343,7 +1366,8 @@ final class AppModel: ObservableObject {
                     // 这是唯一能保证自身描述文件真正更新的路径。
                     LogStore.shared.warn("自身描述文件注入失败，改为覆盖安装：\(error)")
                     do {
-                        try await refreshSelf(forceUseTeamID: true)
+                        // 注入失败后的覆盖安装是保底续签，同样要换新文件。
+                        try await refreshSelf(forceUseTeamID: true, forceRenewProfiles: true)
                         done += 1
                         healed += 1
                     } catch {
