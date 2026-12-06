@@ -684,7 +684,11 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
             unlink(tmpCopy);
             if (copyfile(filePath, tmpCopy, NULL, COPYFILE_DATA) != 0) goto done;
             // 把时间戳对齐源文件，下次才能只靠 size/mtime 判断副本是否仍然有效
-            struct timeval times[2] = { src.st_atimespec, src.st_mtimespec };
+            struct timeval times[2];
+            times[0].tv_sec = src.st_atimespec.tv_sec;
+            times[0].tv_usec = src.st_atimespec.tv_nsec / 1000;
+            times[1].tv_sec = src.st_mtimespec.tv_sec;
+            times[1].tv_usec = src.st_mtimespec.tv_nsec / 1000;
             utimes(tmpCopy, times);
             if (rename(tmpCopy, copyPath) != 0) {
                 unlink(tmpCopy);
