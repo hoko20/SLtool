@@ -43,7 +43,7 @@ struct ContainerAppCard: View {
                 .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(app.name)
+                Text(app.title)
                     .font(.system(size: 16.5, weight: .bold))
                     .lineLimit(1)
                     .foregroundStyle(.primary)

@@ -19,7 +19,51 @@ struct ContainerAppSettingsView: View {
     @State private var useLCBundleId = false
     /// 这个应用的启动方式；nil = 跟随全局设置
     @State private var launchMode: ContainerLaunchMode?
+    /// 启动前是否尝试给宿主启用 JIT（仅经典启动）
+    @State private var launchWithJIT = false
+    /// 运行兼容性开关（均写在 LCAppInfo.plist）
+    @State private var fixFilePicker = false
+    @State private var fixLocalNotification = false
+    @State private var spoofSDK: UInt32 = 0
+    @State private var language: String?
     @State private var error: String?
+
+    /// 可选的 SDK 伪装版本（dyld 编码：major << 16 | minor << 8）
+    private struct SDKOption: Identifiable {
+        let id: UInt32
+        let name: String
+    }
+
+    private struct LanguageOption: Identifiable {
+        let code: String
+        let name: String
+        var id: String { code }
+    }
+
+    private static let sdkOptions: [SDKOption] = [
+        SDKOption(id: 0, name: "不伪装"),
+        SDKOption(id: 0x00110000, name: "iOS 17.0"),
+        SDKOption(id: 0x00120000, name: "iOS 18.0"),
+        SDKOption(id: 0x001A0000, name: "iOS 26.0")
+    ]
+
+    /// 常用的应用语言（写入 LCSelectedLanguage）
+    private static let languages: [LanguageOption] = [
+        LanguageOption(code: "zh-Hans", name: "简体中文"),
+        LanguageOption(code: "zh-Hant", name: "繁体中文"),
+        LanguageOption(code: "en", name: "English"),
+        LanguageOption(code: "ja", name: "日本語"),
+        LanguageOption(code: "ko", name: "한국어"),
+        LanguageOption(code: "fr", name: "Français"),
+        LanguageOption(code: "de", name: "Deutsch"),
+        LanguageOption(code: "es", name: "Español"),
+        LanguageOption(code: "pt-BR", name: "Português (Brasil)"),
+        LanguageOption(code: "ru", name: "Русский"),
+        LanguageOption(code: "ar", name: "العربية"),
+        LanguageOption(code: "th", name: "ไทย"),
+        LanguageOption(code: "vi", name: "Tiếng Việt"),
+        LanguageOption(code: "it", name: "Italiano")
+    ]
 
     private enum DestructiveAction: String, Identifiable {
         case clearData
@@ -43,7 +87,7 @@ struct ContainerAppSettingsView: View {
                     HStack(spacing: 12) {
                         SLAppIcon(image: ContainerIconStore.image(for: app), size: 52)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(app.name)
+                            Text(app.title)
                                 .font(.system(size: 16, weight: .semibold))
                                 .lineLimit(1)
                             Text("\(app.version)（\(app.buildVersion)）")
@@ -55,6 +99,9 @@ struct ContainerAppSettingsView: View {
                 }
 
                 Section("应用信息") {
+                    if app.displayName?.isEmpty == false {
+                        infoRow("原始名称", app.name)
+                    }
                     infoRow("标识", app.bundleIdentifier, mono: true)
                     infoRow("可执行文件", app.executable.isEmpty ? "—" : app.executable, mono: true)
                     infoRow("占用空间", app.sizeText)
@@ -105,7 +152,7 @@ struct ContainerAppSettingsView: View {
                                 Text("注入插件")
                                     .font(.system(size: 14, weight: .medium))
                                 Text(enabledModulesCount == 0
-                                     ? "选择只对 \(app.name) 生效的插件"
+                                     ? "选择只对 \(app.title) 生效的插件"
                                      : "已启用 \(enabledModulesCount) 个插件")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
@@ -144,6 +191,34 @@ struct ContainerAppSettingsView: View {
                     .tint(SLTheme.accent)
                 } header: {
                     Text("故障排查")
+                }
+
+                Section {
+                    Toggle(isOn: Binding(get: { launchWithJIT },
+                                         set: { value in
+                        launchWithJIT = value
+                        manager.setLaunchWithJIT(value, for: app)
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("带 JIT 启动")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("启动前先给宿主启用 JIT，只对经典启动生效；独立窗口不支持。启用失败会自动回退 JITLess，不会挡住启动。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+
+                    LabeledContent("上次启动加载方式") {
+                        Text(Self.loadModeText(SLContainerRuntime.guestLoadMode()))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("运行")
+                } footer: {
+                    Text("iOS 26 + A15/M2 上部分应用还需要单独的 JIT 脚本，SLtool 暂不支持；这类应用即使打开开关也会按 JITLess 运行。")
                 }
 
                 Section {
@@ -193,10 +268,99 @@ struct ContainerAppSettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+
+                    Toggle(isOn: Binding(get: { fixFilePicker },
+                                         set: { value in
+                        if AppTweakStore.setFixFilePicker(value, for: app) {
+                            fixFilePicker = value
+                            toast = value ? "已开启文件选择器修复" : "已关闭文件选择器修复"
+                        } else {
+                            error = "无法写入这个应用的 LCAppInfo.plist"
+                        }
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("修复文件选择器")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("应用里点「选择文件」没反应、或选完读不到时打开。对应 LiveContainer 的 fixFilePickerNew。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+
+                    Toggle(isOn: Binding(get: { fixLocalNotification },
+                                         set: { value in
+                        if AppTweakStore.setFixLocalNotification(value, for: app) {
+                            fixLocalNotification = value
+                            toast = value ? "已开启本地通知修复" : "已关闭本地通知修复"
+                        } else {
+                            error = "无法写入这个应用的 LCAppInfo.plist"
+                        }
+                    })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("修复本地通知")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("应用里的本地通知不弹、或权限申请异常时打开。对应 LiveContainer 的 fixLocalNotification。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(SLTheme.accent)
+
+                    Picker(selection: Binding(get: { spoofSDK },
+                                              set: { value in
+                        if AppTweakStore.setSpoofSDKVersion(value, for: app) {
+                            spoofSDK = value
+                            toast = value == 0
+                                ? "已关闭 SDK 版本伪装"
+                                : "下次启动按 \(Self.sdkName(value)) 的系统库行为运行"
+                        } else {
+                            error = "无法写入这个应用的 LCAppInfo.plist"
+                        }
+                    })) {
+                        ForEach(Self.sdkOptions) { item in
+                            Text(item.name).tag(item.id)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("SDK 版本伪装")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("让系统库按指定 SDK 版本的行为工作，部分老应用检测系统版本异常时使用。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Picker(selection: Binding(get: { language },
+                                              set: { value in
+                        if AppTweakStore.setSelectedLanguage(value, for: app) {
+                            language = value
+                            toast = value == nil ? "已恢复跟随系统语言" : "下次启动使用所选语言"
+                        } else {
+                            error = "无法写入这个应用的 LCAppInfo.plist"
+                        }
+                    })) {
+                        Text("跟随系统").tag(nil as String?)
+                        ForEach(Self.languages) { item in
+                            Text(item.name).tag(item.code as String?)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("应用语言")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("只对当前应用生效，下次启动时应用；对应 LiveContainer 的 LCSelectedLanguage。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 } header: {
                     Text("兼容性")
                 } footer: {
-                    Text("对齐 LiveContainer 的 doUseLCBundleId。打开后系统服务看到的是宿主身份，应用自己读到的仍是原标识。")
+                    Text("这些开关都写在应用自己的 LCAppInfo.plist 里，与 LiveContainer 的键名一致；修改后下次启动生效。")
                 }
 
                 Section("签名") {
@@ -258,6 +422,11 @@ struct ContainerAppSettingsView: View {
                 noTweaks = AppTweakStore.isNoTweaks(for: app)
                 useLCBundleId = AppTweakStore.usesLCBundleId(for: app)
                 launchMode = manager.apps.first(where: { $0.id == app.id })?.launchMode
+                launchWithJIT = manager.apps.first(where: { $0.id == app.id })?.launchWithJIT == true
+                fixFilePicker = AppTweakStore.fixesFilePicker(for: app)
+                fixLocalNotification = AppTweakStore.fixesLocalNotification(for: app)
+                spoofSDK = AppTweakStore.spoofSDKVersion(for: app)
+                language = AppTweakStore.selectedLanguage(for: app)
             }
             // 原生 confirmationDialog 在 iOS 26 会锚定到表单/视图边缘，
             // 看起来离点按位置很远。这里统一换成应用自己的居中玻璃确认面板。
@@ -268,7 +437,7 @@ struct ContainerAppSettingsView: View {
                         .onTapGesture { confirmAction = nil }
                     switch action {
                     case .clearData:
-                        SLConfirmDialog(title: "清空 \(app.name) 的数据？",
+                        SLConfirmDialog(title: "清空 \(app.title) 的数据？",
                                         message: "登录状态、聊天记录、缓存都会被删掉，应用包本身保留。",
                                         confirmTitle: "清空",
                                         confirmRole: .destructive) {
@@ -286,7 +455,7 @@ struct ContainerAppSettingsView: View {
                             confirmAction = nil
                         }
                     case .uninstall:
-                        SLConfirmDialog(title: "从容器卸载 \(app.name)？",
+                        SLConfirmDialog(title: "从容器卸载 \(app.title)？",
                                         message: "只删除本机容器里的副本，不影响已安装到桌面的应用。",
                                         confirmTitle: "卸载",
                                         confirmRole: .destructive) {
@@ -352,6 +521,19 @@ struct ContainerAppSettingsView: View {
         withAnimation { toast = hint }
     }
 
+    static func loadModeText(_ mode: Int) -> String {
+        switch mode {
+        case 0: return "JIT（纯 dyld）"
+        case 1: return "JITLess（钩子）"
+        case 2: return "JITLess（钩子 + fcntl）"
+        default: return "未知（\(mode)）"
+        }
+    }
+
+    static func sdkName(_ value: UInt32) -> String {
+        sdkOptions.first(where: { $0.id == value })?.name ?? "\(value >> 16).0"
+    }
+
     static func dateText(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
@@ -382,7 +564,7 @@ struct AddToHomeScreenSheet: View {
                     HStack(spacing: 12) {
                         SLAppIcon(image: ContainerIconStore.image(for: app), size: 52)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(app.name).font(.system(size: 16, weight: .semibold))
+                            Text(app.title).font(.system(size: 16, weight: .semibold))
                             Text("用快捷指令做一个桌面图标").font(.system(size: 12)).foregroundStyle(.secondary)
                         }
                     }
@@ -424,7 +606,7 @@ struct AddToHomeScreenSheet: View {
                     }
                     .buttonStyle(.plain)
 
-                    Text("做好的图标点一下会直接打开 SLtool 并启动 \(app.name)，效果和容器内的启动一致。")
+                    Text("做好的图标点一下会直接打开 SLtool 并启动 \(app.title)，效果和容器内的启动一致。")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }

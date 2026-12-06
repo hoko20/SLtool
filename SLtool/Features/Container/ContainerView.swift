@@ -12,6 +12,9 @@ struct ContainerView: View {
     /// 而 `onDetail` 为了收起弹窗把 `error` 置 nil，详情页拿到的永远是空字符串。
     @State private var errorBody = ""
     @State private var confirmDelete: ContainerApp?
+    /// 左滑 / 长按「重命名」：输入框内容与正在改名的应用
+    @State private var renameApp: ContainerApp?
+    @State private var renameText = ""
     @State private var launching: String?
     @State private var preparingCertificate = false
     @State private var toast: String?
@@ -93,7 +96,7 @@ struct ContainerView: View {
         let list = manager.visibleApps
         guard !keyword.isEmpty else { return list }
         return list.filter {
-            $0.name.localizedCaseInsensitiveContains(keyword)
+            $0.title.localizedCaseInsensitiveContains(keyword)
                 || $0.bundleIdentifier.localizedCaseInsensitiveContains(keyword)
         }
     }
@@ -216,6 +219,20 @@ struct ContainerView: View {
                 }
                 .presentationBackground(.clear)
             }
+            // 重命名：只改列表/窗口显示名，留空恢复 IPA 自带名称。
+            .alert("重命名", isPresented: Binding(get: { renameApp != nil },
+                                                 set: { if !$0 { renameApp = nil } })) {
+                TextField("应用名称", text: $renameText)
+                Button("取消", role: .cancel) { renameApp = nil }
+                Button("保存") {
+                    if let app = renameApp {
+                        manager.rename(app, to: renameText)
+                    }
+                    renameApp = nil
+                }
+            } message: {
+                Text("留空即恢复为 IPA 自带的名称。")
+            }
             .sheet(isPresented: $showPicker) {
                 DocumentPicker(types: [.data], asCopy: false) { url in
                     showPicker = false
@@ -292,7 +309,7 @@ struct ContainerView: View {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { cancelDelete() }
-                    SLConfirmDialog(title: "删除 \(app.name)？",
+                    SLConfirmDialog(title: "删除 \(app.title)？",
                                     message: "只删除本机容器里的副本，不影响已安装到桌面的应用。"
                                         + (manager.apps.filter { $0.bundleIdentifier == app.bundleIdentifier }.count > 1
                                            ? "\n同标识的其它副本不会受影响。" : ""),
@@ -334,7 +351,7 @@ struct ContainerView: View {
                                           self.error = nil
                                           guard let app = lastFailureApp else { return }
                                           _ = AppTweakStore.setNoTweaks(true, for: app)
-                                          toast = "已临时关闭 \(app.name) 的全部插件后重试"
+                                          toast = "已临时关闭 \(app.title) 的全部插件后重试"
                                           Task { await performLaunch(app) }
                                       },
                                       onClose: { self.error = nil })
@@ -378,6 +395,12 @@ struct ContainerView: View {
                             // 数据源还没动，于是出现「没确认列表就空了 / 取消后行不回来」，
                             // 再次导入时数据源与 List 行数 mismatch 直接 NSInternalInconsistencyException 崩溃。
                             // 用普通 Button + tint(.red) 保留红色语义，不触发系统自动删除。
+                            Button {
+                                beginRename(app)
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            .tint(SLTheme.accent)
                             Button {
                                 presentDelete(app)
                             } label: {
@@ -437,7 +460,7 @@ struct ContainerView: View {
                     }
                 }
 
-                Text(app.name)
+                Text(app.title)
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
@@ -479,6 +502,12 @@ struct ContainerView: View {
         }
 
         Button {
+            beginRename(app)
+        } label: {
+            Label("重命名", systemImage: "pencil")
+        }
+
+        Button {
             modulesForApp = app
         } label: {
             Label("注入插件", systemImage: "puzzlepiece.extension")
@@ -494,7 +523,7 @@ struct ContainerView: View {
         Button {
             let enabled = !AppTweakStore.isNoTweaks(for: app)
             if AppTweakStore.setNoTweaks(enabled, for: app) {
-                toast = enabled ? "\(app.name) 已切换为无插件启动" : "\(app.name) 已恢复插件"
+                toast = enabled ? "\(app.title) 已切换为无插件启动" : "\(app.title) 已恢复插件"
             }
         } label: {
             Label(AppTweakStore.isNoTweaks(for: app) ? "恢复插件启动" : "无插件启动",
@@ -982,7 +1011,7 @@ struct ContainerView: View {
             existingEntries.contains(where: { $0.pid == candidate.pid })
         }) {
             launcher.bringToFront()
-            withAnimation { toast = "\(app.name) 已在独立窗口运行，已切回该窗口" }
+            withAnimation { toast = "\(app.title) 已在独立窗口运行，已切回该窗口" }
             return .started
         }
         // 登记表里有、但本进程已经没有对应窗口：宿主重启后留下的孤儿进程。
@@ -1025,7 +1054,7 @@ struct ContainerView: View {
             if primary {
                 toast = "找不到应用包或数据容器，改用经典方式启动"
             } else {
-                presentError("找不到 \(app.name) 的应用包或数据容器")
+                presentError("找不到 \(app.title) 的应用包或数据容器")
             }
             return .fallback
         }
@@ -1034,10 +1063,10 @@ struct ContainerView: View {
         // 长按菜单「在新窗口打开」保留小窗，方便同时看多个应用。
         launcher.launchMaximized = primary
         multiTaskLaunchers.append(launcher)
-        withAnimation { multiTaskLaunching = app.name }
+        withAnimation { multiTaskLaunching = app.title }
         // 和 LiveContainer 一样：点「在新窗口打开」的那一刻就把图标挂到快捷栏，
         // 启动中显示占位（半透明 + 转圈），成功绑定真实进程，失败移除。
-        SLMultitaskDock.shared.addPending(id: app.id, name: app.name, icon: ContainerIconStore.data(for: app))
+        SLMultitaskDock.shared.addPending(id: app.id, name: app.title, icon: ContainerIconStore.data(for: app))
         // Swift 会把 ObjC 的 launchGuestAtBundlePath:containerPath:completion:
         // 按 omit-needless-words 规则导入成 launchGuest(atBundlePath:...)
         launcher.launchGuest(atBundlePath: bundle.path,
@@ -1051,15 +1080,15 @@ struct ContainerView: View {
                 presentError("多任务启动失败：\(detail)")
                 // 记进应用内日志：launchd 的拒绝原因只在 cancellationBlock 里，
                 // 之前只 NSLog 到系统日志，用户和排查都看不到。
-                LogStore.shared.containerError("多任务启动失败（\(app.name)）：\(detail)")
+                LogStore.shared.containerError("多任务启动失败（\(app.title)）：\(detail)")
                 multiTaskLaunchers.removeAll { $0 === launcher }
             } else {
                 do {
-                    try MultiTaskRegistry.shared.register(bundleID: app.id, name: app.name, pid: pid)
+                    try MultiTaskRegistry.shared.register(bundleID: app.id, name: app.title, pid: pid)
                     // 启动成功：把占位图标绑定到真实进程，点它可把窗口重新提到前面。
                     SLMultitaskDock.shared.bind(id: app.id, launcher: launcher)
-                    LogStore.shared.info("多任务：\(app.name) 已在独立进程启动 pid=\(pid)")
-                    withAnimation { toast = "\(app.name) 已在新窗口启动（PID \(pid)）" }
+                    LogStore.shared.info("多任务：\(app.title) 已在独立进程启动 pid=\(pid)")
+                    withAnimation { toast = "\(app.title) 已在新窗口启动（PID \(pid)）" }
                 } catch {
                     // 登记失败（已达上限）：刚起的这个进程没人管了，立刻收掉
                     SLMultitaskDock.shared.remove(id: app.id)
@@ -1069,6 +1098,14 @@ struct ContainerView: View {
             }
         }
         return .started
+    }
+
+    private func beginRename(_ app: ContainerApp) {
+        // 左滑按钮触发时列表还在收尾，立即弹输入框会被手势吞掉；延后一帧即可。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            renameText = app.title
+            renameApp = app
+        }
     }
 
     private func presentDelete(_ app: ContainerApp) {
@@ -1169,7 +1206,7 @@ struct ContainerView: View {
             error = nil
             // 正常路径下进程紧接着会被重启进 guest，这句只是过渡提示。
             // 系统拒绝重启时会通过通知把真实错误补上来。
-            toast = "正在进入 \(app.name)…"
+            toast = "正在进入 \(app.title)…"
         } catch {
             presentError(error.localizedDescription)
         }
@@ -1260,14 +1297,14 @@ struct ContainerView: View {
                 guard (try? SLContainerRuntime.prepareGuest(atPath: bundle.path,
                                                             bundleID: app.bundleIdentifier,
                                                             selectedKey: app.folder)) != nil else {
-                    LogStore.shared.warn("\(app.name) 预热：dylibify 失败，启动时重试")
+                    LogStore.shared.warn("\(app.title) 预热：dylibify 失败，启动时重试")
                     await ContainerWorkGate.shared.unlock(bundle.path)
                     return
                 }
-                LogStore.shared.info("\(app.name) 预热：dylibify 完成")
+                LogStore.shared.info("\(app.title) 预热：dylibify 完成")
                 // 2. 签名：只有拿到身份才做，否则交给启动路径
                 guard let account else {
-                    LogStore.shared.info("\(app.name) 预热：未登录，跳过签名")
+                    LogStore.shared.info("\(app.title) 预热：未登录，跳过签名")
                     await ContainerWorkGate.shared.unlock(bundle.path)
                     return
                 }
@@ -1281,9 +1318,9 @@ struct ContainerView: View {
                                                             bundleID: app.bundleIdentifier,
                                                             selectedKey: app.folder)
                 })
-                LogStore.shared.info("\(app.name) 预热：签名完成，首次启动可直接进入")
+                LogStore.shared.info("\(app.title) 预热：签名完成，首次启动可直接进入")
             } catch {
-                LogStore.shared.warn("\(app.name) 预热签名失败，启动时重试：\(error.localizedDescription)")
+                LogStore.shared.warn("\(app.title) 预热签名失败，启动时重试：\(error.localizedDescription)")
             }
             await ContainerWorkGate.shared.unlock(bundle.path)
         }

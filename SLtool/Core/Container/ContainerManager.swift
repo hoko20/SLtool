@@ -69,6 +69,10 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var noTweaks: Bool? = nil
     /// 这个应用的启动方式。nil = 跟随全局设置。
     var launchMode: ContainerLaunchMode? = nil
+    /// 用户在列表里改的名字。nil / 空串 = 使用 IPA 自带的名称。
+    var displayName: String? = nil
+    /// 启动前是否尝试给宿主启用 JIT（只影响经典启动）。nil = 不启用。
+    var launchWithJIT: Bool? = nil
 
     // id 不能只用 bundleIdentifier：旧版本/恢复备份可能留下同一 bundleID 的两条记录，
     // ForEach 遇到重复 id 会原地复用行 —— 表现就是「删掉一条它还显示」。
@@ -76,6 +80,12 @@ struct ContainerApp: Codable, Identifiable, Hashable {
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+
+    /// 界面显示名：用户改过就用改过的，没改就用 IPA 里的名称。
+    var title: String {
+        let custom = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return custom.isEmpty ? name : custom
     }
 
     var rootDirectoryName: String {
@@ -269,6 +279,21 @@ final class ContainerManager: ObservableObject {
     func setLaunchMode(_ mode: ContainerLaunchMode?, for app: ContainerApp) {
         guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
         apps[index].launchMode = mode
+        save()
+    }
+
+    /// 重命名：只改列表里显示的名称，空字符串恢复 IPA 自带的名称。
+    func rename(_ app: ContainerApp, to name: String) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        apps[index].displayName = trimmed.isEmpty ? nil : trimmed
+        save()
+    }
+
+    /// 带 JIT 启动（仅经典启动生效）。实际启用失败时会在 launch 里自动回退 JITLess。
+    func setLaunchWithJIT(_ enabled: Bool, for app: ContainerApp) {
+        guard let index = apps.firstIndex(where: { $0.id == app.id }) else { return }
+        apps[index].launchWithJIT = enabled ? true : nil
         save()
     }
 
@@ -846,6 +871,13 @@ final class ContainerManager: ObservableObject {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
         }
 
+        // 勾选了「带 JIT 启动」时，先给宿主 attach 调试器，再让 guest 加载。
+        // 失败只记日志，LCBootstrap 每次启动都会重新判断，会自动回退 JITLess。
+        // 放在签名锁之外：连接设备/等 VPN 可能很慢，不能把其它导入操作一起堵住。
+        if app.launchWithJIT == true {
+            await enableHostJITIfPossible(app)
+        }
+
         // dylibify + 重签是同一个包的互斥区：导入后的后台预热可能正在做同一件事，
         // 两边并发会把签名写成「一半旧一半新」，逐页校验直接报哈希不符。
         await ContainerWorkGate.shared.lock(bundle.path)
@@ -914,7 +946,27 @@ final class ContainerManager: ObservableObject {
             throw error
         }
         await ContainerWorkGate.shared.unlock(bundle.path)
-        LogStore.shared.info("容器启动：\(app.name)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
+        LogStore.shared.info("容器启动：\(app.title)（签名=\(identity.source) 身份一致=\(identityMatched ? "是" : "否")）")
+    }
+
+    /// 经典启动前给宿主启用 JIT。只有用户勾选了「带 JIT 启动」才会调用。
+    /// 失败不阻断启动：LCBootstrap 会按实际状态自动回退 JITLess。
+    private func enableHostJITIfPossible(_ app: ContainerApp) async {
+        let device = DeviceService.shared
+        if !device.isReady {
+            _ = await AppModel.shared.connectDevice()
+        }
+        guard device.isReady else {
+            LogStore.shared.warn("\(app.title)：设备未连接，跳过 JIT，按 JITLess 启动")
+            return
+        }
+        guard let hostID = Bundle.main.bundleIdentifier else { return }
+        do {
+            try await device.enableJIT(bundleID: hostID)
+            LogStore.shared.info("\(app.title)：宿主 JIT 已启用，按 JIT 模式启动")
+        } catch {
+            LogStore.shared.warn("\(app.title)：JIT 启用失败，回退 JITLess：\(error.localizedDescription)")
+        }
     }
 
     /// guest 上次启动失败时写入的错误，宿主界面下次起来后取出来展示

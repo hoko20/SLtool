@@ -161,6 +161,103 @@ enum AppTweakStore {
         return true
     }
 
+    // MARK: - 运行兼容性（LCAppInfo.plist）
+
+    private static func readAppInfo(for app: ContainerApp) -> [String: Any] {
+        guard let plist = appBundle(for: app)?.appendingPathComponent("LCAppInfo.plist"),
+              let dict = NSDictionary(contentsOf: plist) as? [String: Any] else { return [:] }
+        return dict
+    }
+
+    /// 改一个 LCAppInfo 键。guest 启动时从同一份 plist 读取这些开关。
+    @discardableResult
+    private static func updateAppInfo(for app: ContainerApp,
+                                      _ body: (inout [String: Any]) -> Void) -> Bool {
+        guard let plist = appBundle(for: app)?.appendingPathComponent("LCAppInfo.plist") else { return false }
+        var info = (NSDictionary(contentsOf: plist) as? [String: Any]) ?? [:]
+        body(&info)
+        // 按二进制写回，避免 plist 格式在每次开关时来回变化
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: info,
+                                                             format: .binary,
+                                                             options: 0),
+              (try? data.write(to: plist, options: .atomic)) != nil else { return false }
+        return true
+    }
+
+    /// 修复文件选择器（对应 LiveContainer 的 fixFilePickerNew）
+    static func fixesFilePicker(for app: ContainerApp) -> Bool {
+        readAppInfo(for: app)["fixFilePickerNew"] as? Bool == true
+    }
+
+    @discardableResult
+    static func setFixFilePicker(_ enabled: Bool, for app: ContainerApp) -> Bool {
+        let ok = updateAppInfo(for: app) { info in
+            if enabled {
+                info["fixFilePickerNew"] = true
+            } else {
+                info.removeValue(forKey: "fixFilePickerNew")
+            }
+        }
+        if ok { LogStore.shared.info("\(app.name) 修复文件选择器：\(enabled ? "开" : "关")") }
+        return ok
+    }
+
+    /// 修复本地通知（对应 LiveContainer 的 fixLocalNotification）
+    static func fixesLocalNotification(for app: ContainerApp) -> Bool {
+        readAppInfo(for: app)["fixLocalNotification"] as? Bool == true
+    }
+
+    @discardableResult
+    static func setFixLocalNotification(_ enabled: Bool, for app: ContainerApp) -> Bool {
+        let ok = updateAppInfo(for: app) { info in
+            if enabled {
+                info["fixLocalNotification"] = true
+            } else {
+                info.removeValue(forKey: "fixLocalNotification")
+            }
+        }
+        if ok { LogStore.shared.info("\(app.name) 修复本地通知：\(enabled ? "开" : "关")") }
+        return ok
+    }
+
+    /// 应用专属语言；nil = 跟随系统
+    static func selectedLanguage(for app: ContainerApp) -> String? {
+        guard let code = readAppInfo(for: app)["LCSelectedLanguage"] as? String,
+              !code.isEmpty else { return nil }
+        return code
+    }
+
+    @discardableResult
+    static func setSelectedLanguage(_ code: String?, for app: ContainerApp) -> Bool {
+        let ok = updateAppInfo(for: app) { info in
+            if let code, !code.isEmpty {
+                info["LCSelectedLanguage"] = code
+            } else {
+                info.removeValue(forKey: "LCSelectedLanguage")
+            }
+        }
+        if ok { LogStore.shared.info("\(app.name) 应用语言：\(code ?? "跟随系统")") }
+        return ok
+    }
+
+    /// 伪装 SDK 版本，0 = 不伪装。值格式与 dyld 一致：major << 16 | minor << 8。
+    static func spoofSDKVersion(for app: ContainerApp) -> UInt32 {
+        (readAppInfo(for: app)["spoofSDKVersion"] as? NSNumber)?.uint32Value ?? 0
+    }
+
+    @discardableResult
+    static func setSpoofSDKVersion(_ version: UInt32, for app: ContainerApp) -> Bool {
+        let ok = updateAppInfo(for: app) { info in
+            if version > 0 {
+                info["spoofSDKVersion"] = NSNumber(value: version)
+            } else {
+                info.removeValue(forKey: "spoofSDKVersion")
+            }
+        }
+        if ok { LogStore.shared.info("\(app.name) SDK 版本伪装：\(version == 0 ? "关" : "\(version >> 16).\((version >> 8) & 0xFF)")") }
+        return ok
+    }
+
     /// 这个副本的钥匙串组编号（1...127）。0 表示还没生成，退化为共享组。
     /// 存在数据容器的 LCContainerInfo.plist 里，LCBootstrap 启动时读同一份文件，
     /// SecItem hook 用它把登录态隔离到不同 access group。
