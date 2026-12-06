@@ -2,40 +2,10 @@ import Foundation
 import Darwin
 import SideSign
 
-/// LiveContainer 的 zsign 签名器封装。
-///
-/// 关键：guest 必须用 zsign 签，不能用 SideSign/CodeSignKit。LC 主仓库里
-/// `LCUtils signAppBundleWithZSign:` 走的就是 `ZSigner signWithAppPath:bundleId:cert:pass:`，
-/// 两套签名器写出的 CodeDirectory / SuperBlob 结构不同，内核在 dlopen 阶段只认 zsign 那份。
-/// 具体差异：zsign 看到 entitlements 里有 get-task-allow 就会写
-/// `CS_EXECSEG_MAIN_BINARY|CS_EXECSEG_ALLOW_UNSIGNED`，CodeSignKit 对 dylibify 后的
-/// MH_DYLIB 写 0 —— 内核 F_ADDFILESIGS_RETURN 判 EPERM，dlerror 显示 code signature invalid。
-private enum ZSignBridge {
-    static func sign(bundleURL: URL,
-                     bundleID: String,
-                     p12: Data,
-                     password: String) async throws {
-        try await withCheckedThrowingContinuation { continuation in
-            SLLiveContainerSigner.signApp(atPath: bundleURL.path,
-                                          bundleID: bundleID,
-                                          p12: p12,
-                                          password: password) { success, error in
-                if success {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: SLToolError.message(
-                        error ?? "zsign 签名失败（无详细错误）"))
-                }
-            }
-        }
-    }
-}
-
 /// 给容器模块（Tweak dylib / framework 内二进制）签名。
 /// 裸 Mach-O 必须和宿主同证书，dyld 才允许 dlopen 进当前进程。
-/// 先按 LiveContainer 新核心（`LCUtils signFilesWithURLs`）用 SecCodeSigner 签；
-/// 内核仍拒绝时再按 Gnoix 的 zsign 链路（InitSimple + 宿主 bundle id、不带描述文件）
-/// 用同一张证书重签，两种签名形式都以内核 F_CHECK_LV 的结论为准。
+/// 与 LiveContainer 最新核心一致：统一用 Security.framework 的 SecCodeSigner
+/// （`LCUtils signFilesWithURLs` 同链路），签完立即用内核 F_CHECK_LV 校验。
 enum ModuleSigner {
     static func sign(paths: [String], account: AccountState?) async throws {
         guard !paths.isEmpty else { return }
@@ -95,7 +65,7 @@ enum ModuleSigner {
             var lastError = "没有可用的签名证书"
             var accepted = false
             for identity in identities {
-                // 1) LiveContainer：SecCodeSigner（plugins 走 signFilesWithURLs 同一链路）
+                // LiveContainer 最新链路：SecCodeSigner（plugins 走 signFilesWithURLs 同一链路）
                 do {
                     try await performSign(paths: [url.path], identity: identity)
                     if SLCodeSignature.kernelTrustsExecutable(url.path) {
@@ -105,17 +75,6 @@ enum ModuleSigner {
                     lastError = "Security 签名内核不接受（\(identity.source) team=\(identity.teamID)）"
                 } catch {
                     lastError = error.localizedDescription
-                }
-                // 2) Gnoix：zsign（同一张证书、宿主 bundle id、不带描述文件）
-                do {
-                    try await zsignSign(path: url.path, identity: identity)
-                    if SLCodeSignature.kernelTrustsExecutable(url.path) {
-                        accepted = true
-                        break
-                    }
-                    lastError = "zsign 签名内核不接受（\(identity.source) team=\(identity.teamID)）"
-                } catch {
-                    lastError += "；zsign：\(error.localizedDescription)"
                 }
             }
             guard accepted else {
@@ -137,7 +96,7 @@ enum ModuleSigner {
         for path in paths {
             _ = LCPatchMachOFixupARM64eSlice(path)
         }
-        let (p12, password) = try signingMaterial(identity)
+        let (p12, password) = try ContainerSigner.signingMaterial(identity)
         let urls = paths.map { URL(fileURLWithPath: $0) }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // SecCodeSigner 会先签一份临时副本再 rename 覆盖原文件，
@@ -150,35 +109,6 @@ enum ModuleSigner {
                 } else {
                     continuation.resume(throwing: SLToolError.message(
                         error?.localizedDescription ?? "模块签名失败"))
-                }
-            }
-        }
-    }
-
-    /// 导入证书时直接用原始 p12（含完整证书链），与 LiveContainer/Gnoix 一致；
-    /// 自建证书只能重新导出（SideSign 的 KeyStore 只保存叶子证书）。
-    private static func signingMaterial(_ identity: ContainerSigner.SigningIdentity) throws -> (Data, String) {
-        let p12 = try identity.rawP12 ?? identity.keyStore.exportP12(password: identity.password)
-        let password = (identity.keyStore.password?.isEmpty == false)
-            ? identity.keyStore.password! : identity.password
-        return (p12, password)
-    }
-
-    /// Gnoix 同款：zsign 的 InitSimple(p12, 无描述文件) + 宿主 bundle id。
-    /// 不能带描述文件，否则会把 App 的 entitlements 注进 dylib，AMFI 直接拒绝。
-    private static func zsignSign(path: String,
-                                  identity: ContainerSigner.SigningIdentity) async throws {
-        _ = LCPatchMachOFixupARM64eSlice(path)
-        let (p12, password) = try signingMaterial(identity)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            SLLiveContainerSigner.signMachOs(atPaths: [path],
-                                             bundleID: Bundle.main.bundleIdentifier ?? "",
-                                             p12: p12,
-                                             password: password) { success, error in
-                if success {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: SLToolError.message(error ?? "zsign 签名失败"))
                 }
             }
         }
@@ -200,16 +130,15 @@ enum ModuleSigner {
 /// dylibify 改写了 Mach-O 头部，原先的代码签名立刻失效；dyld 在 dlopen 时会校验签名，
 /// 签名不合法就直接失败。所以只 patch 不重签，guest 一定起不来。
 ///
-/// 重签用的是**宿主自己的**证书与描述文件——这也是 LiveContainer 的做法
-/// （`signWithAppPath:bundleId:NSBundle.mainBundle.bundleIdentifier`）。
-/// 这样不会额外占用 App ID 名额，guest 的 entitlements 与宿主一致，AMFI 才会放行。
+/// 与 LiveContainer 最新核心一致：用 Security.framework 的 SecCodeSigner 签整个包
+/// （`LCUtils signAppBundleWithURL` 同链路），identifier 用宿主 bundle id，不带描述文件。
 enum ContainerSigner {
     /// 重签状态写在 LCAppInfo.plist 里，证书换了或首次运行才会重签。
     private static let markerKey = "SLSignMarker"
     /// 签名方案版本。改过签名流程就换版本号，让旧版本留下的签名强制重做一次，
     /// 否则旧的 SLSignMarker 会让幂等判断跳过重签，问题永远复现。
-    /// v4：开始支持「导入宿主同身份证书」，身份换了必须全部重签。
-    private static let markerFormat = "v4"
+    /// v5：容器主程序与插件统一改回 SecCodeSigner（去掉 zsign）。
+    private static let markerFormat = "v5"
 
     /// 实际用于签名的身份
     struct SigningIdentity {
@@ -366,14 +295,12 @@ enum ContainerSigner {
     /// 在宿主里对 guest 求值会误报，导致明明签名正确却启动不了。
     ///
     /// - Parameters:
-    ///   - fallbackProfile: 包内 embedded.mobileprovision 读不到时的兜底（安装记录里保存的那份）
     ///   - pristineExecutable: 导入时备份的原始主程序。签名仍不合法时用它重建，避免"删了重导"。
     ///   - reprepare: 恢复原始主程序后需要重新做一次 dylibify，由调用方提供（它掌握 bundleID）
     static func ensureSigned(bundleURL: URL,
                              bundleID: String,
                              account: AccountState?,
                              resolvedIdentity: SigningIdentity? = nil,
-                             fallbackProfile: Data? = nil,
                              pristineExecutable: URL? = nil,
                              reprepare: (() throws -> Void)? = nil) async throws {
         let identity = try resolvedIdentity ?? signingIdentity(account: account)
@@ -389,11 +316,8 @@ enum ContainerSigner {
             SLContainerRuntime.resetGuestLoadMode()
         }
 
-        // LiveContainer 的 zsign 把传入的 bundleId 写成 CodeDirectory identifier，
-        // 且 entitlements（application-identifier / get-task-allow）取自 guest bundle 里
-        // 的 embedded.mobileprovision。两处都必须用宿主自己的：
-        //   · bundleId = NSBundle.mainBundle.bundleIdentifier（LC 原样）
-        //   · profile  = 宿主 embedded.mobileprovision（不是 guest IPA 自带的）
+        // SecCodeSigner 会把 identifier 写成传入的宿主 bundle id（LC 原样），
+        // 校验时也必须用同一个 id；不带描述文件 / entitlements，与 LC nightly 一致。
         let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
         let verify: () -> String? = {
             SLCodeSignature.problem(ofExecutable: execURL.path,
@@ -401,33 +325,19 @@ enum ContainerSigner {
                                     teamID: identity.teamID)
         }
 
-        // v5 标记：这一版起改用 LiveContainer 原版 zsign 签名，旧 CodeSignKit 签名必须全部重做。
-        let marker = "\(markerFormat)-zsign1-\(identity.teamID)-\(identity.serial)"
+        // v5 标记：这一版起容器主程序也改用 SecCodeSigner，旧的 zsign 签名必须全部重做。
+        let marker = "\(markerFormat)-sec1-\(identity.teamID)-\(identity.serial)"
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
-        LogStore.shared.info("容器签名标记未命中（需 zsign1），执行 zsign 重签")
+        LogStore.shared.info("容器签名标记未命中（需 sec1），执行 SecCodeSigner 重签")
 
-        guard let profile = hostProfile(fallback: fallbackProfile) else {
-            throw SLToolError.message("读取不到本机描述文件（embedded.mobileprovision），无法为容器应用签名")
-        }
+        // 导入证书直接用原始 p12（含完整证书链），自建证书重新导出。
+        let (p12, password) = try signingMaterial(identity)
 
-        // LC 的做法：宿主 profile 覆盖进 guest bundle，zsign 直接从它读 entitlements。
-        let guestProfileURL = bundleURL.appendingPathComponent("embedded.mobileprovision")
-        try profile.data.write(to: guestProfileURL)
-
-        // zsign 要的是完整 .p12（含私钥），不是裸证书 DER。
-        let keyStore = identity.keyStore
-        let p12 = try keyStore.exportP12(password: identity.password)
-        let password = (keyStore.password?.isEmpty == false) ? keyStore.password! : identity.password
-
-        // 第一次：直接用当前包重签
-        LogStore.shared.info("容器 zsign 重签（\(identity.source) team=\(identity.teamID)）：\(bundleURL.lastPathComponent)")
-        try await ZSignBridge.sign(bundleURL: bundleURL,
-                                   bundleID: hostBundleID,
-                                   p12: p12,
-                                   password: password)
-        try replaceWithFreshInode(execURL)
+        // 第一次：直接用当前包重签（dylibify 已经在 prepareGuest 做过了）
+        LogStore.shared.info("容器 SecCodeSigner 重签（\(identity.source) team=\(identity.teamID)）：\(bundleURL.lastPathComponent)")
+        try await signBundle(bundleURL: bundleURL, p12: p12, password: password)
 
         if let problem = verify() {
             LogStore.shared.error("容器重签校验未通过（首轮）：\(problem)")
@@ -440,11 +350,7 @@ enum ContainerSigner {
                 try restore(pristine: pristine, to: execURL)
                 resetPatchState(bundleURL: bundleURL)
                 try reprepare?()
-                try await ZSignBridge.sign(bundleURL: bundleURL,
-                                           bundleID: hostBundleID,
-                                           p12: p12,
-                                           password: password)
-                try replaceWithFreshInode(execURL)
+                try await signBundle(bundleURL: bundleURL, p12: p12, password: password)
 
                 if let second = verify() {
                     throw SLToolError.message("容器应用签名校验失败：\(second)。请删除后重新导入该 IPA。")
@@ -513,25 +419,28 @@ enum ContainerSigner {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// 把刚签好的主程序换成一个**全新的 inode**。
-    ///
-    /// 内核会把代码签名块挂在 vnode 上缓存，同一个 inode 被重签（长度变化）之后再
-    /// F_ADDFILESIGS 就会一直返回 EPERM，guest 里表现为 "code signature invalid (errno=1)"。
-    /// 复制成新文件再 rename 覆盖，guest 打开的是没有任何历史状态的 vnode。
-    private static func replaceWithFreshInode(_ url: URL) throws {
-        let fm = FileManager.default
-        let tmp = url.deletingLastPathComponent()
-            .appendingPathComponent(".slfresh-\(UUID().uuidString)")
-        try? fm.removeItem(at: tmp)
-        try fm.copyItem(at: url, to: tmp)
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
-        // 用 POSIX rename 而不是 FileManager.replaceItemAt：后者在 APFS 上会做
-        // 备份/元数据迁移，偶发把旧文件又换回来（签名是新文件的、内容却还是旧的）。
-        // rename 是原子的，且保证最终 inode 属于刚签好的那份。
-        guard rename(tmp.path, url.path) == 0 else {
-            let code = errno
-            try? fm.removeItem(at: tmp)
-            throw SLToolError.message("替换签名后的主程序失败（errno=\(code)）")
+    /// 导入证书时直接用原始 p12（含完整证书链），与 LiveContainer 一致；
+    /// 自建证书只能重新导出（SideSign 的 KeyStore 只保存叶子证书）。
+    static func signingMaterial(_ identity: SigningIdentity) throws -> (Data, String) {
+        let p12 = try identity.rawP12 ?? identity.keyStore.exportP12(password: identity.password)
+        let password = (identity.keyStore.password?.isEmpty == false)
+            ? identity.keyStore.password! : identity.password
+        return (p12, password)
+    }
+
+    /// 用 SecCodeSigner 签整个 App 包（LC `signWithAppURL` 同链路）。
+    /// 内部会枚举包内所有 Mach-O，逐个「复制 → 签名 → rename 换 inode」，
+    /// 所以签完不需要再额外换 inode。
+    private static func signBundle(bundleURL: URL, p12: Data, password: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            _ = SecuritySigner.sign(withAppURL: bundleURL, key: p12, pass: password) { success, error in
+                if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: SLToolError.message(
+                        error?.localizedDescription ?? "容器签名失败"))
+                }
+            }
         }
     }
 
@@ -552,24 +461,6 @@ enum ContainerSigner {
         plist["LCPatchRevision"] = 0
         plist.removeValue(forKey: markerKey)
         writeAppInfo(plist, bundleURL: bundleURL)
-    }
-
-    /// 宿主自己的描述文件：优先读包内 embedded.mobileprovision，
-    /// 读不到时退回安装记录里保存的 profile 数据（两者都是当前生效的那份）。
-    private static func hostProfile(fallback: Data?) -> ProvisioningProfile? {
-        // 宿主描述文件必须按宿主 .app 路径读：guest 化之后 Bundle.main 指向容器里的 App，
-        // 在它的目录里找 embedded.mobileprovision 只会读到 guest 的那份（或读不到）。
-        if let dir = HostIdentity.bundlePath {
-            let url = URL(fileURLWithPath: dir).appendingPathComponent("embedded.mobileprovision")
-            if let data = try? Data(contentsOf: url),
-               let profile = try? ProvisioningProfile(data: data) {
-                return profile
-            }
-        }
-        if let fallback, let profile = try? ProvisioningProfile(data: fallback) {
-            return profile
-        }
-        return nil
     }
 
     // MARK: - LCAppInfo.plist 读写

@@ -16,8 +16,6 @@ settings:
 packages:
   SideSign:
     path: Dependencies/SideSign
-  ZSign:
-    path: Dependencies/ZSign
   Minimuxer:
     path: Dependencies/minimuxer
   ZIPFoundation:
@@ -81,9 +79,6 @@ targets:
     dependencies:
       - package: SideSign
         product: SideSign
-      # guest 用 LC 原版的 zsign 签名（SideSign/CodeSignKit 只用于签宿主自身）
-      - package: ZSign
-        product: ZSign
       - package: Minimuxer
         product: Minimuxer
       - package: ZIPFoundation
@@ -92,8 +87,8 @@ targets:
         product: AnisetteKit
       - package: SwiftASN1
         product: SwiftASN1
-      # 插件签名改用 Security.framework 的 SecCodeSigner（与 LiveContainer 新核心一致），
-      # 不再走 zsign；guest App 本体仍由 ZSign 签名。
+      # 容器 App 与插件统一用 Security.framework 的 SecCodeSigner 签名，
+      # 与 LiveContainer nightly 的 LCUtils 链路一致，不再依赖 zsign。
       - sdk: Security.framework
       - target: LiveProcessExtension
         embed: true

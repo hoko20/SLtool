@@ -30,7 +30,7 @@ final class ProvisioningService {
     /// 为什么必须做：多任务依赖 LiveProcess.appex，而 appex 与主 app 之间只有
     /// App Group 这一条共享通道（XPC 服务名、配置投递、guest 容器路径都走它）。
     /// entitlements 里的 group 必须**先关联到 App ID**，生成的 profile 才会带上
-    /// `com.apple.security.application-groups`；否则 zsign 拿不到这条权限，
+    /// `com.apple.security.application-groups`；否则签名后的宿主 / appex 拿不到这条权限，
     /// appex 里 `containerURLForSecurityApplicationGroupIdentifier` 返回 nil，
     /// 直接报 "Missing app group" 起不来。
     ///

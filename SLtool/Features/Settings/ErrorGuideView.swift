@@ -146,7 +146,7 @@ struct ErrorGuideView: View {
                   category: "容器",
                   keywords: ["code signature invalid", "errno=1", "cs_invalid_page"],
                   cause: "内核拒绝加载 guest。先看诊断里的 blob / declared 是否相等、hasMainBinary 是否为 1；两者都正常就说明 dyld 阶段已过，问题在别处。",
-                  steps: "blob≠declared：重新刷新让签名器修正 SuperBlob 长度。hasMainBinary=0：用 zsign 重签。都正常却仍崩：继续看异常栈与 TCC 特征。",
+                  steps: "blob≠declared：重新刷新让签名器修正 SuperBlob 长度。hasMainBinary=0：用 SecCodeSigner 重签。都正常却仍崩：继续看异常栈与 TCC 特征。",
                   note: "已经进了 main 再被杀，通常不是签名问题，而是应用自身的容器检测或签名绑定校验。",
                   icon: "signature", color: SLTheme.danger),
             Entry(title: "TCC 隐私违规：CRASHING_DUE_TO_PRIVACY_VIOLATION",

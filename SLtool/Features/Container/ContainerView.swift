@@ -1350,7 +1350,7 @@ struct ContainerView: View {
                 }
             }
 
-            // 大包首次启动黑屏的根因：dylibify（改 Mach-O）+ zsign 全包重签
+            // 大包首次启动黑屏的根因：dylibify（改 Mach-O）+ 全包重签
             // 都压在启动那一刻同步做，几百 MB 处理期间进程被拖住甚至被系统回收，
             // 用户只看到黑屏；重启一次后包已处理完，再进就正常。
             // 这里把重活前移到导入完成后的后台预热，首次启动直接走幂等快路径。
@@ -1367,10 +1367,9 @@ struct ContainerView: View {
         guard let bundle = manager.appBundleURL(for: app) else { return }
         let pristine = manager.pristineExecutable(for: app)
         let account = model.account
-        let hostProfile = model.installed.first(where: { $0.isCurrentApp })?.profileData
         Task.detached(priority: .utility) {
             // 和「启动」共用一把按包的锁：预热还没签完时用户点启动，
-            // 必须等这里结束再开始，否则两条 zsign 会写坏同一个签名区。
+            // 必须等这里结束再开始，否则两条签名链路会写坏同一个签名区。
             await ContainerWorkGate.shared.lock(bundle.path)
             do {
                 // 1. dylibify（幂等，已 patch 的包不会重复改 Mach-O）
@@ -1391,7 +1390,6 @@ struct ContainerView: View {
                 try await ContainerSigner.ensureSigned(bundleURL: bundle,
                                                        bundleID: app.bundleIdentifier,
                                                        account: account,
-                                                       fallbackProfile: hostProfile,
                                                        pristineExecutable: pristine,
                                                        reprepare: {
                     _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path,

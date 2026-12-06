@@ -381,3 +381,84 @@ scene 的 `foreground` 状态会被系统 scene diff 覆写、权限弹窗会临
 | entitlements 取自 profile | `isideload/src/sideload/sign.rs` |
 | iloader 安装入口 | `iloader/src-tauri/src/sideload.rs` |
 | group 探测与兜底 | `Dependencies/LiveContainerRuntime/Core/LCSharedUtils.m` |
+
+---
+
+## 8. 容器 App / 插件签名方案（SecCodeSigner，2026-12）
+
+### 8.1 当前方案
+
+容器 App 主程序与插件 dylib / framework 内二进制**统一使用 Security.framework 的 `SecCodeSigner`**，
+与 LiveContainer nightly 的 `LCUtils signAppBundleWithURL` / `signFilesWithURLs` 同链路：
+
+- 代码：`SLtool/Core/Container/ContainerSigner.swift`
+  - guest：`ensureSigned` → `signBundle` → `SecuritySigner.sign(withAppURL:)`
+  - 插件：`ModuleSigner` → `SecuritySigner.sign(withFileURLs:)`
+- 签名器实现：`Dependencies/LiveContainerRuntime/Codesign/CodeSigner.m`（与 LC nightly 一致）
+- 流程：枚举包内所有 Mach-O → 逐个「复制到 `.lc-sign-*` → 签名 → rename 换 inode」；
+  identifier 固定写宿主 bundle id，不带描述文件 / entitlements
+- 校验：写完后用 `SLCodeSignature.problem(ofExecutable:expectedID:teamID:)` 逐页校验；
+  文件不合法时用导入时备份的原始主程序重建（`pristineExecutable`）后重签
+- 插件额外用内核 `F_CHECK_LV`（`SLCodeSignature.kernelTrustsExecutable`）确认 dlopen 会被接受
+
+签名方案一旦改动，必须同步修改 `ContainerSigner.markerFormat`（当前 `v5`），
+否则旧的 `SLSignMarker` 会让幂等判断跳过重签。
+
+### 8.2 已知信号
+
+| 现象 | 含义 |
+|---|---|
+| 日志 `容器 SecCodeSigner 重签 ...` | 本次走了 SecCodeSigner |
+| 日志 `容器签名完成 id=... team=... datasizeOK=true inFile=true` | 结构校验通过 |
+| 启动报 `code signature invalid (errno=1)` | 内核不接受该签名，需要回退签名器 |
+| 插件 dlopen 报 `file system sandbox blocked mmap()` | 不是签名问题，看 `jitless_hook_mmap` 的跨容器复制兜底 |
+
+### 8.3 如果 SecCodeSigner 出问题：恢复 zsign（备用方案）
+
+zsign 代码已从主分支移除，但完整保留在 git 历史里，按下面步骤恢复即可：
+
+1. 取回 zsign 依赖与包装层（提交 `d8e5f08` 是 guest 用 zsign 的版本，`f3ce041` 是插件 zsign 兜底版本）：
+
+   ```bash
+   git checkout d8e5f08 -- Dependencies/ZSign
+   git checkout d8e5f08 -- SLtool/Core/ContainerRuntime/SLLiveContainerSigner.h
+   git checkout d8e5f08 -- SLtool/Core/ContainerRuntime/SLLiveContainerSigner.m
+   ```
+
+2. 在 `project.yml` 恢复包与依赖：
+
+   ```yaml
+   packages:
+     ZSign:
+       path: Dependencies/ZSign
+   # 宿主 target 的 dependencies 里恢复：
+   - package: ZSign
+     product: ZSign
+   ```
+
+3. 在 `SLtool/Core/ContainerRuntime/SLtool-Bridging-Header.h` 恢复：
+
+   ```objc
+   #import "SLLiveContainerSigner.h"
+   ```
+
+4. 在 `ContainerSigner.swift` 恢复调用（可从 git 历史直接取整段）：
+
+   ```bash
+   git show d8e5f08:SLtool/Core/Container/ContainerSigner.swift
+   ```
+
+   关键是 `ZSignBridge.sign(bundleURL:bundleID:p12:password:)` 和 `ZSignBridge` 包装，
+   guest 签名时还需要：
+   - 把宿主 `embedded.mobileprovision` 覆盖进 guest bundle（zsign 从它读 entitlements）
+   - `bundleID` 传宿主 bundle id
+   - 签完调用 `replaceWithFreshInode` 换 inode（zsign 会原地改写签名区）
+
+5. 把 `markerFormat` 再升一版（例如 `v6`），强制所有容器 App 重新签一次。
+
+### 8.4 选择建议
+
+- 新版 iOS / 正常证书：优先 SecCodeSigner（当前方案），与上游一致、依赖更少。
+- 如果 SecCodeSigner 在某个系统版本上生成的结构被内核拒绝，且用户态校验通过但启动仍失败，
+  再按 8.3 临时回退 zsign；定位清楚后再决定是否恢复双链路。
+
