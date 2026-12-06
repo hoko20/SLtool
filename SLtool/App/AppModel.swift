@@ -2183,6 +2183,9 @@ final class AppModel: ObservableObject {
         try? FileManager.default.removeItem(at: AppPaths.ipaCache)
         try? FileManager.default.removeItem(at: AppPaths.work)
         try? FileManager.default.removeItem(at: AppPaths.staging)
+        // 日志也一并清掉：排障文件散落在宿主缓存和各容器数据目录里，
+        // 只清 IPA/临时目录的话它们会越攒越多。
+        LogStore.clearDiskLogs()
         _ = AppPaths.prepare()
         refreshCacheSize()
         banner = "缓存已清理，安装记录已保留"
@@ -2223,7 +2226,7 @@ final class AppModel: ObservableObject {
         case .container: return AppPaths.sizeOfDirectory(AppPaths.container)
         case .staging: return AppPaths.sizeOfDirectory(AppPaths.staging)
         case .work: return AppPaths.sizeOfDirectory(AppPaths.work)
-        case .logs: return fileSize(AppPaths.support.appendingPathComponent("log.json"))
+        case .logs: return LogStore.diskLogBytes()
         case .anisette: return fileSize(Store.shared.url(for: "anisette"))
         case .anisetteServers: return fileSize(Store.shared.url(for: "anisette.servers"))
         case .certificate: return fileSize(Store.shared.url(for: "certificate"))
@@ -2259,7 +2262,7 @@ final class AppModel: ObservableObject {
             case .container: return "容器里已解包的应用副本；清理后需要重新导入（不影响桌面已装应用）"
             case .staging: return "解包与重签的中间目录，可安全清理"
             case .work: return "解包/压缩中间目录与数据导出包；启动时自动清理 1 小时前的残留，导出包只保留最近 2 份"
-            case .logs: return "本地排障日志，清理不影响功能"
+            case .logs: return "应用日志、启动快照、容器日记与崩溃日志；清理后不影响功能"
             case .anisette: return "Apple 登录设备指纹；清理后需重新登录 Apple ID"
             case .anisetteServers: return "节点缓存；清理后自动重新拉取，自定义节点会丢失"
             case .certificate: return "本机 p12 证书（含私钥）。清理后私钥无法找回，下次申请会吊销旧证书并新建一张；容器运行会暂时不可用"
@@ -2323,7 +2326,7 @@ final class AppModel: ObservableObject {
             }
         case .staging: try? FileManager.default.removeItem(at: AppPaths.staging)
         case .work: try? FileManager.default.removeItem(at: AppPaths.work)
-        case .logs: LogStore.shared.clear()
+        case .logs: LogStore.clearDiskLogs()
         case .anisette: AnisetteService.shared.clearCache()
         case .anisetteServers: AnisetteServerCatalog.shared.clearCache()
         case .certificate:

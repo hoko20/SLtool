@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <dirent.h>
 #include <copyfile.h>
 #include <unistd.h>
 #include <notify.h>
@@ -630,59 +631,118 @@ static void sl_mmap_copy_name(const char *path, char *out, size_t outSize) {
     snprintf(out, outSize, "%016llx", (unsigned long long)hash);
 }
 
+/// 映射副本只保留最近 7 天，避免 appex 容器里每个插件都留一份、越攒越多。
+/// 调用时机在 mmap 之后，当前副本即使被删掉映射仍然有效。
+static void sl_prune_mmap_copies(const char *dir) {
+    DIR *handle = opendir(dir);
+    if (!handle) return;
+    time_t now = time(NULL);
+    struct dirent *entry;
+    while ((entry = readdir(handle)) != NULL) {
+        if (strstr(entry->d_name, ".dylib") == NULL) continue;
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+        struct stat info;
+        if (stat(path, &info) == 0 && S_ISREG(info.st_mode)
+            && now - info.st_mtime > 7 * 24 * 60 * 60) {
+            unlink(path);
+        }
+    }
+    closedir(handle);
+}
+
 void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
     void *map = __mmap(addr, len, prot, flags, fd, offset);
     // only handle mapping __TEXT segment from fd outside of permitted path
     if (map != MAP_FAILED || !(prot & PROT_EXEC) || fd < 0) return map;
 
-    // bit0=到达本函数 bit1=rename 改道成功 bit2=走了跨容器复制 bit3=映射成功
+    // bit0=到达本函数 bit2=走了复制 bit3=映射成功 bit4=只读映射+mprotect 成功
     int token = 0;
     notify_register_check("com.hoko20.sltool.lp.diag.mmap", &token);
-
-    // to get around `file system sandbox blocked mmap()` we temporarily move it to permitted path
-    char filePath[PATH_MAX];
-    if (fcntl(fd, F_GETPATH, filePath) != 0) return map;
-    const char *lpHolder = getenv("LP_HOME_PATH");
-    if (!lpHolder) lpHolder = getenv("HOME");
-    if (!lpHolder) return map;
-    char tmpDir[PATH_MAX];
-    snprintf(tmpDir, sizeof(tmpDir), "%s/Documents", lpHolder);
-    mkdir(tmpDir, 0755);
-    snprintf(tmpDir, sizeof(tmpDir), "%s/Documents/.slmmap", lpHolder);
-    mkdir(tmpDir, 0755);
     uint64_t state = 1ULL;
 
-    // 同容器（经典启动）：把文件临时移到可执行目录，映射后移回，零拷贝。
-    char movedPath[PATH_MAX];
-    snprintf(movedPath, sizeof(movedPath), "%s/.fd%d-%d.dylib", tmpDir, getpid(), fd);
-    if (rename(filePath, movedPath) == 0) {
-        map = __mmap(addr, len, prot, flags, fd, offset);
-        rename(movedPath, filePath);
-        state |= (1ULL << 1) | (map != MAP_FAILED ? 1ULL << 3 : 0);
-        goto done;
+    // 方案 A：先按可读映射，再 mprotect 补执行位。
+    // 沙盒拦的是 mmap(PROT_EXEC) 这一步；mmap(PROT_READ) 允许，随后改权限得到的页面
+    // 仍指向同一份已签名文件，内核校验不受影响。appex 里宿主容器不可写时尤其有效。
+    if (prot & PROT_EXEC) {
+        int readProt = prot & ~PROT_EXEC;
+        void *readMap = __mmap(addr, len, readProt, flags, fd, offset);
+        if (readMap != MAP_FAILED) {
+            if (mprotect(readMap, len, prot) == 0) {
+                state |= 1ULL << 4;
+                map = readMap;
+                goto done;
+            }
+            __munmap(readMap, len);
+        }
     }
 
-    // 跨容器（多窗口 appex）：宿主 Documents 对 appex 不可写，rename 会返回 EXDEV/EPERM。
-    // 复制一份到当前容器的可执行目录再映射。副本字节完全一致，签名随文件保留，
-    // 内核照常校验通过；按源路径固定命名并复用，源文件变化时才重新拷贝。
-    {
-        char key[32];
-        sl_mmap_copy_name(filePath, key, sizeof(key));
+    // 方案 B：复制到当前进程真正可写的目录再映射，依次尝试几个候选目录：
+    //   1) LP_HOME_PATH/Documents  经典启动就是这里，直接命中
+    //   2) App Group 的缓存目录    appex 有 entitlement，宿主也读得到
+    //   3) LP_HOME_PATH/tmp
+    // 副本字节完全一致、签名随文件保留；按源路径固定命名并复用，
+    // 源文件变了才重新拷贝，同时避免把用户的插件文件 rename 走。
+    char filePath[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, filePath) != 0) goto done;
+    const char *lpHolder = getenv("LP_HOME_PATH");
+    if (!lpHolder) lpHolder = getenv("HOME");
+    if (!lpHolder) goto done;
+
+    struct stat src;
+    if (stat(filePath, &src) != 0) goto done;
+    char docsDir[PATH_MAX];
+    snprintf(docsDir, sizeof(docsDir), "%s/Documents", lpHolder);
+    mkdir(docsDir, 0755);
+
+    char candidates[5][PATH_MAX];
+    int candidateCount = 0;
+    // 0) guest bundle：主程序从这里映射成功，说明这条路径允许可执行映射
+    const char *guestBundle = getenv("SL_GUEST_BUNDLE_PATH");
+    if (guestBundle && guestBundle[0] != '\0') {
+        snprintf(candidates[candidateCount++], PATH_MAX, "%s/.slmmap", guestBundle);
+    }
+    // 1) guest 数据容器
+    const char *guestHome = getenv("SL_GUEST_HOME_PATH");
+    if (guestHome && guestHome[0] != '\0') {
+        snprintf(candidates[candidateCount++], PATH_MAX, "%s/.slmmap", guestHome);
+    }
+    // 2) 宿主 Documents（经典启动）
+    snprintf(candidates[candidateCount++], PATH_MAX, "%s/Documents/.slmmap", lpHolder);
+    // 3) App Group 缓存
+    const char *groupPath = getenv("SL_APP_GROUP_PATH");
+    if (groupPath && groupPath[0] != '\0') {
+        char groupCaches[PATH_MAX];
+        snprintf(groupCaches, sizeof(groupCaches), "%s/Library/Caches", groupPath);
+        mkdir(groupCaches, 0755);
+        snprintf(candidates[candidateCount++], PATH_MAX, "%s/Library/Caches/.slmmap", groupPath);
+    }
+    // 4) 临时目录
+    char lpTemp[PATH_MAX];
+    snprintf(lpTemp, sizeof(lpTemp), "%s/tmp", lpHolder);
+    mkdir(lpTemp, 0755);
+    snprintf(candidates[candidateCount++], PATH_MAX, "%s/tmp/.slmmap", lpHolder);
+
+    char key[32];
+    sl_mmap_copy_name(filePath, key, sizeof(key));
+    state |= 1ULL << 2;
+
+    for (int i = 0; i < candidateCount; i++) {
+        const char *dir = candidates[i];
+        mkdir(dir, 0755);
         char copyPath[PATH_MAX];
-        snprintf(copyPath, sizeof(copyPath), "%s/%s.dylib", tmpDir, key);
-        struct stat src, dst;
-        if (stat(filePath, &src) != 0) goto done;
+        snprintf(copyPath, sizeof(copyPath), "%s/%s.dylib", dir, key);
+        struct stat dst;
         int reused = stat(copyPath, &dst) == 0
             && dst.st_size == src.st_size
             && dst.st_mtimespec.tv_sec == src.st_mtimespec.tv_sec
             && dst.st_mtimespec.tv_nsec == src.st_mtimespec.tv_nsec;
-        state |= 1ULL << 2;
         if (!reused) {
             // 先写临时文件再原子替换，避免半份文件被映射
             char tmpCopy[PATH_MAX];
             snprintf(tmpCopy, sizeof(tmpCopy), "%s.tmp.%d", copyPath, getpid());
             unlink(tmpCopy);
-            if (copyfile(filePath, tmpCopy, NULL, COPYFILE_DATA) != 0) goto done;
+            if (copyfile(filePath, tmpCopy, NULL, COPYFILE_DATA) != 0) continue;
             // 把时间戳对齐源文件，下次才能只靠 size/mtime 判断副本是否仍然有效
             struct timeval times[2];
             times[0].tv_sec = src.st_atimespec.tv_sec;
@@ -692,14 +752,18 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
             utimes(tmpCopy, times);
             if (rename(tmpCopy, copyPath) != 0) {
                 unlink(tmpCopy);
-                goto done;
+                continue;
             }
         }
         int copyFd = open(copyPath, O_RDONLY);
-        if (copyFd < 0) goto done;
+        if (copyFd < 0) continue;
         map = __mmap(addr, len, prot, flags, copyFd, offset);
         close(copyFd);
-        state |= map != MAP_FAILED ? 1ULL << 3 : 0;
+        if (map != MAP_FAILED) {
+            state |= 1ULL << 3;
+            sl_prune_mmap_copies(dir);
+            goto done;
+        }
     }
 
 done:

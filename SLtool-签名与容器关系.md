@@ -411,7 +411,7 @@ scene 的 `foreground` 状态会被系统 scene diff 覆写、权限弹窗会临
 | 日志 `容器 SecCodeSigner 重签 ...` | 本次走了 SecCodeSigner |
 | 日志 `容器签名完成 id=... team=... datasizeOK=true inFile=true` | 结构校验通过 |
 | 启动报 `code signature invalid (errno=1)` | 内核不接受该签名，需要回退签名器 |
-| 插件 dlopen 报 `file system sandbox blocked mmap()` | 不是签名问题，看 `jitless_hook_mmap` 的跨容器复制兜底 |
+| 插件 dlopen 报 `file system sandbox blocked mmap()` | 不是签名问题：看 `jitless_hook_mmap`。依次尝试「只读映射 + mprotect 补执行位」和「复制到 Documents / App Group / tmp 候选目录」；`diag.mmap` 的 bit4 表示前者成功，bit2/bit3 表示复制与映射成功 |
 
 ### 8.3 如果 SecCodeSigner 出问题：恢复 zsign（备用方案）
 

@@ -124,3 +124,141 @@ final class LogStore: ObservableObject {
         persistQueue.asyncAfter(deadline: .now() + 0.4, execute: item)
     }
 }
+
+/// 磁盘上的排障日志文件（不是 LogStore 内存里的条目）。
+/// 日志页按分类列出它们；缓存管理的「运行日志」也用同一份清单统计和清理。
+struct DiskLogFile: Identifiable {
+    enum Kind {
+        case app, launch, guest, crash, multitask
+
+        var title: String {
+            switch self {
+            case .app: return "应用日志"
+            case .launch: return "启动快照"
+            case .guest: return "容器日记"
+            case .crash: return "崩溃日志"
+            case .multitask: return "多任务追踪"
+            }
+        }
+    }
+
+    let id: String
+    let url: URL
+    let kind: Kind
+    /// 产生这条日志的上下文：宿主、应用名或容器 UUID
+    let context: String
+    let size: Int64
+    let modified: Date
+}
+
+extension LogStore {
+    /// log.json 路径（缓存统计与清理共用）
+    static var appLogURL: URL { shared.fileURL }
+
+    /// 扫描所有可清理的日志文件。任何一项读不到就跳过，不抛错。
+    static func diskLogFiles() -> [DiskLogFile] {
+        var result: [DiskLogFile] = []
+        var seen = Set<String>()
+        let names = guestNames()
+
+        collect(appLogURL, kind: .app, context: "SLtool", into: &result, seen: &seen)
+        collect(AppPaths.support.appendingPathComponent("last-launch.txt"),
+                kind: .launch, context: "宿主", into: &result, seen: &seen)
+        collect(AppPaths.caches.appendingPathComponent("sl-multitask-trace.log"),
+                kind: .multitask, context: "宿主", into: &result, seen: &seen)
+        collect(AppPaths.caches.appendingPathComponent("sl-guest.log"),
+                kind: .guest, context: "宿主", into: &result, seen: &seen)
+        collect(AppPaths.caches.appendingPathComponent("sl-crash.log"),
+                kind: .crash, context: "宿主", into: &result, seen: &seen)
+
+        // appex 侧的日记写在 App Group，大小写两份都尝试
+        if let group = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.hoko20.SLtool") {
+            collect(group.appendingPathComponent("Library/Caches/sl-guest.log"),
+                    kind: .guest, context: "App Group", into: &result, seen: &seen)
+            collect(group.appendingPathComponent("Library/Caches/sl-crash.log"),
+                    kind: .crash, context: "App Group", into: &result, seen: &seen)
+        }
+
+        // 每个容器 App 的数据目录
+        let dataRoot = AppPaths.documents.appendingPathComponent("Data/Application", isDirectory: true)
+        let containers = (try? FileManager.default.contentsOfDirectory(at: dataRoot,
+                                                                      includingPropertiesForKeys: nil)) ?? []
+        for dir in containers {
+            let uuid = dir.lastPathComponent
+            let name = names[uuid] ?? String(uuid.prefix(8))
+            collect(dir.appendingPathComponent("Library/Caches/sl-guest.log"),
+                    kind: .guest, context: name, into: &result, seen: &seen)
+            collect(dir.appendingPathComponent("Library/Caches/sl-crash.log"),
+                    kind: .crash, context: name, into: &result, seen: &seen)
+            collect(dir.appendingPathComponent("Library/Application Support/SLtool/last-launch.txt"),
+                    kind: .launch, context: name, into: &result, seen: &seen)
+        }
+
+        return result.sorted { $0.modified > $1.modified }
+    }
+
+    /// 删除全部日志文件，并清空内存里的记录。
+    static func clearDiskLogs() {
+        for file in diskLogFiles() {
+            try? FileManager.default.removeItem(at: file.url)
+        }
+        shared.clear()
+    }
+
+    static func diskLogBytes() -> Int64 {
+        diskLogFiles().reduce(0) { $0 + $1.size }
+    }
+
+    /// 只读文件尾部，避免打开几百 MB 的旧日志把内存拉满。
+    static func tailText(of url: URL, maxBytes: Int = 64 * 1024) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        let end = (try? handle.seekToEnd()) ?? 0
+        let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
+        try? handle.seek(toOffset: start)
+        let data = (try? handle.readToEnd()) ?? Data()
+        var text = String(decoding: data, as: UTF8.self)
+        // 从中间截断时第一条通常是半行，丢掉
+        if start > 0, let newline = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: newline)...])
+        }
+        return text
+    }
+
+    private static func collect(_ url: URL,
+                                kind: DiskLogFile.Kind,
+                                context: String,
+                                into result: inout [DiskLogFile],
+                                seen: inout Set<String>) {
+        let path = url.standardizedFileURL.path
+        guard !seen.contains(path) else { return }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return }
+        seen.insert(path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let modified = (attrs[.modificationDate] as? Date) ?? .distantPast
+        result.append(DiskLogFile(id: path, url: url, kind: kind,
+                                  context: context, size: size, modified: modified))
+    }
+
+    /// 容器数据目录 UUID → 应用名，让日志列表能看出是哪个 App 的容器日记。
+    private static func guestNames() -> [String: String] {
+        var map: [String: String] = [:]
+        let manager = FileManager.default
+        let dirs = (try? manager.contentsOfDirectory(at: AppPaths.container,
+                                                     includingPropertiesForKeys: nil)) ?? []
+        for dir in dirs {
+            let children = (try? manager.contentsOfDirectory(at: dir,
+                                                             includingPropertiesForKeys: nil)) ?? []
+            guard let bundle = children.first(where: { $0.pathExtension == "app" }) else { continue }
+            guard let appInfo = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any],
+                  let uuid = appInfo["LCDataUUID"] as? String, !uuid.isEmpty else { continue }
+            let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist")) as? [String: Any]
+            let name = (info?["CFBundleDisplayName"] as? String)
+                ?? (info?["CFBundleName"] as? String)
+                ?? bundle.deletingPathExtension().lastPathComponent
+            map[uuid] = name
+        }
+        return map
+    }
+}

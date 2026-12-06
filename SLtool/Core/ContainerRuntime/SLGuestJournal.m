@@ -110,6 +110,12 @@ static void slSignalHandler(int sig, siginfo_t *info, void *context) {
         fd = open(gCrashFallbackPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
             closeWhenDone = YES;
+            // 兜底文件没有 journal 的每次截断，反复崩溃会越写越大；超过 256KB 就重来。
+            struct stat info;
+            if (fstat(fd, &info) == 0 && info.st_size > 256 * 1024) {
+                ftruncate(fd, 0);
+                lseek(fd, 0, SEEK_END);
+            }
             const char *banner = "=== SLtool guest crash (journal unavailable) ===\n";
             write(fd, banner, strlen(banner));
         }

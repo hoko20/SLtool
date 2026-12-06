@@ -343,6 +343,20 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     setenv("HOME", homePath.fileSystemRepresentation, 1);
     setenv("CFFIXED_USER_HOME", homePath.fileSystemRepresentation, 1);
     setenv("TMPDIR", [[homePath stringByAppendingPathComponent:@"tmp"] stringByAppendingString:@"/"].fileSystemRepresentation, 1);
+    // appex 的插件注入需要找一个真正允许可执行映射的目录。App Group 容器
+    // 在 appex 里有 entitlement，作为 jitless_hook_mmap 的候选落点。
+    NSString *appGroupPath = request[@"appGroupPath"];
+    if ([appGroupPath isKindOfClass:NSString.class] && appGroupPath.length > 0) {
+        setenv("SL_APP_GROUP_PATH", appGroupPath.fileSystemRepresentation, 1);
+    }
+    // guest 主程序就是从这个 bundle 里映射成功的，说明该路径在 appex 沙盒里允许
+    // 可执行映射；插件复制到它下面再 mmap，成功率最高。
+    if (bundlePath.length > 0) {
+        setenv("SL_GUEST_BUNDLE_PATH", bundlePath.fileSystemRepresentation, 1);
+    }
+    if (homePath.length > 0) {
+        setenv("SL_GUEST_HOME_PATH", homePath.fileSystemRepresentation, 1);
+    }
 
     // LiveProcess 之前完全没开 guest journal，进程秒退时宿主只能看到
     // “Process is no longer running”。日记写到 guest 数据容器（宿主可读），
