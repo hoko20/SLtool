@@ -22,8 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
                                     teamID:(nullable NSString *)expectedTeamID;
 
 /// 内核（与 dyld 相同的 F_ADDFILESIGS_RETURN + F_CHECK_LV）是否接受该可执行文件。
-/// 仅用于诊断日志：它会把「身份是否被当前进程信任」也算进去，
-/// 不适合作为启动前的阻断条件。
+/// 对 guest / 插件来说这正是 dlopen 会走的那套校验，所以插件签名后必须用它复核；
+/// 它会把「身份是否被当前进程信任」也算进去，宿主自身的结构校验不能用它代替。
 + (BOOL)kernelTrustsExecutable:(NSString *)execPath;
 
 /// 签名摘要（identifier / teamID / cdhash / 页数 / 是否 ad-hoc），用于日志与界面展示。

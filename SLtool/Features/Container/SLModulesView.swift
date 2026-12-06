@@ -856,7 +856,7 @@ struct SLModulesView: View {
             hint = "缺依赖，见黄色提示"
         } else if lower.contains("sandbox") || lower.contains("not permitted")
             || lower.contains("permission") || lower.contains("mmap") {
-            hint = "被系统沙盒拦截：点右上角签名后重试；仍失败说明插件与当前系统或证书不兼容"
+            hint = "内核不接受这个签名：重签仍失败说明证书不是签 SLtool 本体的那张，请到「设置 → 容器签名证书」一键对齐"
         } else {
             hint = nil
         }

@@ -37,54 +37,20 @@ private enum ZSignBridge {
 /// dyld 才允许 dlopen 进当前进程。旧版 zsign 签出的插件在 iOS 26 上会被
 /// 内核以 "file system sandbox blocked mmap()" 拒绝。
 enum ModuleSigner {
-    /// 插件签名记录：文件没变、证书没换就不重复签名。
-    /// LiveContainer 用 TweakInfo.plist 做同样的事；SLtool 放在 support 目录，
-    /// 避免被 TweakLoader 当成可加载项扫到。
-    private struct SignatureRecord: Codable {
-        var size: Int64
-        var mtime: Double
-        var teamID: String
-        /// 证书序列号：同团队换了一张证书也要重签。
-        var serial: String
-        /// 签名器标识。旧版本是 zsign，iOS 26 上内核不认；升级后必须强制重签一次，
-        /// 所以记录里带上签名器版本，不匹配就不走「签名仍然有效」的跳过分支。
-        var signer: String?
-    }
-
-    /// 当前签名器版本：Security.framework（SecCodeSigner）。
-    private static let signerTag = "security1"
-
-    private static var recordURL: URL {
-        AppPaths.support.appendingPathComponent("TweakSignatures.json", isDirectory: false)
-    }
-
     static func sign(paths: [String], account: AccountState?) async throws {
         guard !paths.isEmpty else { return }
-        let identity = try ContainerSigner.signingIdentity(account: account)
+        let identities = ContainerSigner.signingIdentities(account: account)
+        guard !identities.isEmpty else {
+            throw SLToolError.message("还没有可用的签名证书：请到「设置 → 容器签名证书」导入 .p12，或登录 Apple ID 后刷新证书")
+        }
         // 签名会原地改写文件；与启动前的自动签名互斥，避免 dlopen 时读到半个文件。
         await ContainerWorkGate.shared.lock("tweaks.sign")
-        do {
-            try await performSign(paths: paths, identity: identity)
-        } catch {
-            await ContainerWorkGate.shared.unlock("tweaks.sign")
-            throw error
-        }
-        var records = readRecords()
-        for path in paths {
-            let url = URL(fileURLWithPath: path)
-            // SecuritySigner 在签名时已用「副本 → rename」换掉 inode，
-            // 内核会丢弃旧签名缓存；这里只补清「文件」App 带进来的隔离属性。
-            clearQuarantine(at: url)
-            if let info = fileInfo(of: url) {
-                records[recordKey(for: url)] = SignatureRecord(size: info.size,
-                                                               mtime: info.mtime,
-                                                               teamID: identity.teamID,
-                                                               serial: identity.serial,
-                                                               signer: signerTag)
-            }
-        }
-        writeRecords(records)
+        let result = await signLocked(paths: paths.map { URL(fileURLWithPath: $0) },
+                                      identities: identities)
         await ContainerWorkGate.shared.unlock("tweaks.sign")
+        if !result.failed.isEmpty {
+            throw SLToolError.message(result.failed.joined(separator: "\n"))
+        }
     }
 
     /// 启动前确保这批模块的签名仍然能被当前进程接受。
@@ -94,72 +60,63 @@ enum ModuleSigner {
     static func ensureSigned(modules: [URL],
                              account: AccountState?) async -> (signed: Int, failed: [String]) {
         guard !modules.isEmpty else { return (0, []) }
-        guard let identity = try? ContainerSigner.signingIdentity(account: account) else {
+        let identities = ContainerSigner.signingIdentities(account: account)
+        guard !identities.isEmpty else {
             return (0, ["没有可用的签名证书"])
         }
         await ContainerWorkGate.shared.lock("tweaks.sign")
-        let result = await ensureSignedLocked(modules: modules, identity: identity)
+        let result = await ensureSignedLocked(modules: modules, identities: identities)
         await ContainerWorkGate.shared.unlock("tweaks.sign")
         return result
     }
 
     private static func ensureSignedLocked(modules: [URL],
-                                           identity: ContainerSigner.SigningIdentity) async -> (signed: Int, failed: [String]) {
-        var records = readRecords()
-        var pending: [URL] = []
-        for url in modules {
-            guard let info = fileInfo(of: url) else { continue }
-            let key = recordKey(for: url)
-            let record = records[key]
-            if let record,
-               record.size == info.size,
-               record.mtime == info.mtime,
-               record.teamID == identity.teamID,
-               record.serial == identity.serial,
-               record.signer == signerTag {
+                                           identities: [ContainerSigner.SigningIdentity]) async -> (signed: Int, failed: [String]) {
+        // 只信内核：F_ADDFILESIGS_RETURN + F_CHECK_LV 就是 dlopen 会走的同一套校验。
+        // 之前用「我们签过的记录」判断是否跳过，结果证书链或身份不一致时记录为真、
+        // 内核照样在 mmap 阶段拒绝，插件永远停在 "file system sandbox blocked mmap()"。
+        let pending = modules.filter { !SLCodeSignature.kernelTrustsExecutable($0.path) }
+        guard !pending.isEmpty else { return (0, []) }
+        return await signLocked(paths: pending, identities: identities)
+    }
+
+    /// 逐个文件签名，并立刻用内核校验确认 dlopen 时能被接受。
+    /// 不接受就换下一张候选证书（导入证书 → 自建证书）重试；
+    /// 全部失败说明这张证书不是签宿主本体的那张，必须让用户看到原因。
+    private static func signLocked(paths: [URL],
+                                   identities: [ContainerSigner.SigningIdentity]) async -> (signed: Int, failed: [String]) {
+        var signed = 0
+        var failures: [String] = []
+        for url in paths {
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                failures.append("\(url.lastPathComponent)：文件不存在")
                 continue
             }
-            // 记录缺失或文件变了：先做结构校验，签名仍然有效就不重签。
-            // 但旧签名器（zsign）留下的记录不能这样跳过 —— iOS 26 内核只认
-            // Security.framework 的签名形式，升级后必须强制重签一次。
-            let usesCurrentSigner = record?.signer == signerTag
-            if usesCurrentSigner,
-               SLCodeSignature.problem(ofExecutable: url.path,
-                                       expectedID: nil,
-                                       teamID: identity.teamID) == nil,
-               SLCodeSignature.executable(url.path, embedsCertificate: identity.certificateDER) {
-                records[key] = SignatureRecord(size: info.size,
-                                               mtime: info.mtime,
-                                               teamID: identity.teamID,
-                                               serial: identity.serial,
-                                               signer: signerTag)
+            var lastError = "没有可用的签名证书"
+            var accepted = false
+            for identity in identities {
+                do {
+                    try await performSign(paths: [url.path], identity: identity)
+                } catch {
+                    lastError = error.localizedDescription
+                    continue
+                }
+                if SLCodeSignature.kernelTrustsExecutable(url.path) {
+                    accepted = true
+                    break
+                }
+                lastError = "签名后内核仍不接受（\(identity.source) team=\(identity.teamID)）"
+            }
+            guard accepted else {
+                failures.append("\(url.lastPathComponent)：\(lastError)")
                 continue
             }
-            pending.append(url)
-        }
-        guard !pending.isEmpty else {
-            writeRecords(records)
-            return (0, [])
-        }
-        do {
-            try await performSign(paths: pending.map(\.path), identity: identity)
-        } catch {
-            return (0, pending.map { "\($0.lastPathComponent)：\(error.localizedDescription)" })
-        }
-        // 签名成功即视为完成。不再用 SLCodeSignature 复核：它只解析 arm64
-        // 切片，arm64e-only 的插件会被误判，导致每次启动都重复重签。
-        for url in pending {
+            // SecuritySigner 在签名时已用「副本 → rename」换掉 inode，
+            // 内核会丢弃旧签名缓存；这里只补清「文件」App 带进来的隔离属性。
             clearQuarantine(at: url)
-            if let info = fileInfo(of: url) {
-                records[recordKey(for: url)] = SignatureRecord(size: info.size,
-                                                               mtime: info.mtime,
-                                                               teamID: identity.teamID,
-                                                               serial: identity.serial,
-                                                               signer: signerTag)
-            }
+            signed += 1
         }
-        writeRecords(records)
-        return (pending.count, [])
+        return (signed, failures)
     }
 
     private static func performSign(paths: [String],
@@ -169,7 +126,9 @@ enum ModuleSigner {
         for path in paths {
             _ = LCPatchMachOFixupARM64eSlice(path)
         }
-        let p12 = try identity.keyStore.exportP12(password: identity.password)
+        // 导入证书时直接用原始 p12（含完整证书链），与 LiveContainer 一致；
+        // 自建证书只能重新导出（SideSign 的 KeyStore 只保存叶子证书）。
+        let p12 = try identity.rawP12 ?? identity.keyStore.exportP12(password: identity.password)
         let password = (identity.keyStore.password?.isEmpty == false)
             ? identity.keyStore.password! : identity.password
         let urls = paths.map { URL(fileURLWithPath: $0) }
@@ -189,17 +148,6 @@ enum ModuleSigner {
         }
     }
 
-    private static func recordKey(for url: URL) -> String {
-        url.standardizedFileURL.path
-    }
-
-    private static func fileInfo(of url: URL) -> (size: Int64, mtime: Double)? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return (size, mtime)
-    }
-
     /// 清掉「文件」App 导入带来的隔离属性；部分系统版本会因此拒绝映射可执行页。
     /// inode 已由 SecuritySigner 在签名时换新，这里不再复制文件。
     private static func clearQuarantine(at url: URL) {
@@ -208,20 +156,6 @@ enum ModuleSigner {
         }
     }
 
-    private static func readRecords() -> [String: SignatureRecord] {
-        guard let data = try? Data(contentsOf: recordURL),
-              let value = try? JSONDecoder().decode([String: SignatureRecord].self, from: data) else {
-            return [:]
-        }
-        return value
-    }
-
-    private static func writeRecords(_ value: [String: SignatureRecord]) {
-        try? FileManager.default.createDirectory(at: recordURL.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: recordURL, options: .atomic)
-    }
 }
 
 /// 给容器里的 guest 重新签名。
@@ -249,8 +183,15 @@ enum ContainerSigner {
         let serial: String
         let password: String
         let source: String
+        /// 导入证书的原始 p12。LiveContainer 直接把它交给 SecCodeSigner，
+        /// 这里保留原样，避免重新导出时丢掉证书链。
+        let rawP12: Data?
 
         var certificateDER: Data { keyStore.certificate.rawDER }
+
+        func matches(_ other: SigningIdentity) -> Bool {
+            serial == other.serial && teamID == other.teamID
+        }
     }
 
     /// 取签名身份。
@@ -265,6 +206,17 @@ enum ContainerSigner {
     ///
     /// 这一步同时解释了「为什么 LiveContainer 要求导入证书」：它就是把自己的那张导进来。
     static func signingIdentity(account: AccountState?) throws -> SigningIdentity {
+        let all = signingIdentities(account: account)
+        guard let first = all.first else {
+            throw SLToolError.message("还没有可用的签名证书：请到「设置 → 容器签名证书」导入 .p12，或登录 Apple ID 后刷新证书")
+        }
+        return first
+    }
+
+    /// 所有可用签名身份，按「最可能是宿主那张」排序。
+    /// 插件签名如果被内核拒绝，会按这个顺序换下一张证书重试 ——
+    /// 只认「和宿主完全一致」这一张，团队相同但 key 不同一样被拒。
+    static func signingIdentities(account: AccountState?) -> [SigningIdentity] {
         var candidates: [SigningIdentity] = []
 
         if let imported = ImportedCertificateStore.load(), !imported.isExpired,
@@ -276,7 +228,8 @@ enum ContainerSigner {
                                               teamID: imported.teamID,
                                               serial: imported.serial,
                                               password: imported.password,
-                                              source: "导入证书"))
+                                              source: "导入证书",
+                                              rawP12: imported.p12))
         }
 
         if let record = CertificateService.shared.stored(), !record.isExpired,
@@ -288,32 +241,39 @@ enum ContainerSigner {
                                               teamID: record.teamID,
                                               serial: record.serial,
                                               password: record.password,
-                                              source: "自建证书"))
+                                              source: "自建证书",
+                                              rawP12: nil))
         }
 
-        guard !candidates.isEmpty else {
-            throw SLToolError.message("还没有可用的签名证书：请到「设置 → 容器签名证书」导入 .p12，或登录 Apple ID 后刷新证书")
-        }
+        guard !candidates.isEmpty else { return [] }
 
         // 宿主有 CMS 链时，以「谁的证书出现在宿主签名里」为唯一依据
         if HostIdentity.hasCertificateChain, let hostPath = HostIdentity.executablePath {
-            for candidate in candidates
-            where SLCodeSignature.executable(hostPath, embedsCertificate: candidate.certificateDER) {
-                LogStore.shared.info("容器签名身份：\(candidate.source)（与宿主一致） team=\(candidate.teamID)")
-                return candidate
+            let exact = candidates.filter {
+                SLCodeSignature.executable(hostPath, embedsCertificate: $0.certificateDER)
+            }
+            if let first = exact.first {
+                LogStore.shared.info("容器签名身份：\(first.source)（与宿主一致） team=\(first.teamID)")
+                return exact + candidates.filter { candidate in
+                    !exact.contains { $0.matches(candidate) }
+                }
             }
             // 没有一张和宿主完全一致：至少优先选「和宿主同一个团队」的那张。
             // 典型场景是用户先导入了 SideStore 的证书、之后又用「续签自身」把宿主换成了
             // SLtool 自建证书 —— 此时导入的那张已经过期作废，不能继续排在最前面。
-            if let hostTeam = HostIdentity.teamID,
-               let sameTeam = candidates.first(where: { $0.teamID == hostTeam }) {
-                LogStore.shared.warn("没有与宿主完全一致的证书，改用同团队证书：\(sameTeam.source)")
-                return sameTeam
+            if let hostTeam = HostIdentity.teamID {
+                let sameTeam = candidates.filter { $0.teamID == hostTeam }
+                if let first = sameTeam.first {
+                    LogStore.shared.warn("没有与宿主完全一致的证书，改用同团队证书：\(first.source)")
+                    return sameTeam + candidates.filter { candidate in
+                        !sameTeam.contains { $0.matches(candidate) }
+                    }
+                }
             }
             LogStore.shared.warn("没有找到与宿主一致的签名证书，本次用 \(candidates[0].source)；内核可能拒绝加载 guest")
         }
 
-        return candidates[0]
+        return candidates
     }
 
     /// 给界面用的身份判定：当前选中的证书是不是签宿主本体的那一张。

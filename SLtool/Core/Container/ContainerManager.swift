@@ -123,6 +123,8 @@ final class ContainerManager: ObservableObject {
     private let store = Store.shared
     private let storeKey = "container.apps"
     private let sortKey = "container.sort"
+    /// 最近一次启动前的插件签名结果，写进启动快照便于定位 mmap 失败
+    private var lastTweakSignSummary: String?
 
     var root: URL { AppPaths.container }
 
@@ -999,6 +1001,13 @@ final class ContainerManager: ObservableObject {
         for failure in result.failed {
             LogStore.shared.warn("插件签名失败：\(failure)")
         }
+        if result.failed.isEmpty {
+            lastTweakSignSummary = "tweaks.sign key=\(app.bundleIdentifier) signed=\(result.signed) failed=0"
+        } else {
+            let detail = result.failed.joined(separator: " | ")
+            lastTweakSignSummary = "tweaks.sign key=\(app.bundleIdentifier) signed=\(result.signed) failed=\(result.failed.count): "
+                + String(detail.prefix(400))
+        }
     }
 
     /// 经典启动前给宿主启用 JIT。只有用户勾选了「带 JIT 启动」才会调用。
@@ -1088,6 +1097,7 @@ final class ContainerManager: ObservableObject {
         lines.append("host.team=\(HostIdentity.teamID ?? "-") host.cms=\(HostIdentity.hasCertificateChain ? "1" : "0")")
         lines.append("host.path=\(HostIdentity.bundlePath ?? "-")")
         lines.append("identity=\(identity.source) team=\(identity.teamID) serial=\(String(identity.serial.prefix(16))) matched=\(identityMatched ? 1 : 0)")
+        if let lastTweakSignSummary { lines.append(lastTweakSignSummary) }
         lines.append("guest.id=\(app.bundleIdentifier) exec=\(execURL.lastPathComponent)")
         let summary = SLCodeSignature.summary(ofExecutable: execURL.path)
         let ident = (summary["identifier"] as? String) ?? "-"
