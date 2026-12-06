@@ -43,7 +43,10 @@ struct ContainerApp: Codable, Identifiable, Hashable {
     var buildVersion: String
     var executable: String
     var folder: String
+    /// 老版本把原图存在这里；迁移后置空，只保留磁盘缩略图。
     var icon: Data?
+    /// 图标缩略图文件名（存在 <容器>/<folder>/ 下）。
+    var iconFile: String? = nil
     var sizeBytes: Int64
     var importedAt: Date
 
@@ -120,11 +123,34 @@ final class ContainerManager: ObservableObject {
         // 重复记录会让列表出现两行完全相同、id 冲突，删一行另一行立刻顶上。
         var seen = Set<String>()
         loaded = loaded.filter { seen.insert($0.folder).inserted }
-        apps = loaded
+        // 老数据把原图存在 JSON 里，启动时会全量解码。这里一次性落成缩略图，
+        // 之后列表/网格只按需读文件，应用多的时候内存差别很明显。
+        let migrated = ContainerManager.migrateIcons(loaded)
+        apps = migrated.apps
+        if migrated.changed {
+            store.write(apps, to: storeKey)
+        }
         if let raw = store.read(String.self, from: sortKey),
            let order = ContainerSortOrder(rawValue: raw) {
             sortOrder = order
         }
+    }
+
+    /// 把 JSON 里的原图迁移成磁盘缩略图。只处理还没迁移过的记录；
+    /// 目录已不存在的记录直接跳过，避免写到别处。
+    private static func migrateIcons(_ list: [ContainerApp]) -> (apps: [ContainerApp], changed: Bool) {
+        var result = list
+        var changed = false
+        for index in result.indices {
+            guard result[index].iconFile == nil, let legacy = result[index].icon else { continue }
+            let directory = AppPaths.container.appendingPathComponent(result[index].folder, isDirectory: true)
+            guard FileManager.default.fileExists(atPath: directory.path),
+                  let name = ContainerIconStore.writeThumbnail(from: legacy, into: directory) else { continue }
+            result[index].iconFile = name
+            result[index].icon = nil
+            changed = true
+        }
+        return (result, changed)
     }
 
     var totalSizeText: String {
@@ -184,6 +210,8 @@ final class ContainerManager: ObservableObject {
                                          targetFolder: replaceTarget?.folder,
                                          progress: progress)
         }.value
+        // 覆盖导入时 folder 不变，必须清掉旧图标缓存，否则列表还显示上一版图标。
+        ContainerIconStore.invalidate(folder: record.folder)
 
         // 覆盖安装不该把「上次打开 / 打开次数 / 自定义排序位置」清零 ——
         // 那些是用户视角的属性，不是这一份应用包的属性。
@@ -512,7 +540,9 @@ final class ContainerManager: ObservableObject {
         // prepareGuest 只在缺值时新建，已有值原样复用 —— 覆盖安装不会换 UUID，
         // 也就不会出现「换了包登录态全丢」。
         let uuid = ensureDataContainer(appBundle: storedApp)
-        let icon = readIcon(appURL: storedApp, info: info)
+        let iconData = readIcon(appURL: storedApp, info: info)
+        // 原图只用来算主色和生成缩略图，不再写进 JSON。
+        let iconFile = iconData.flatMap { ContainerIconStore.writeThumbnail(from: $0, into: destination) }
 
         return ContainerApp(bundleIdentifier: bundleID,
                             name: name,
@@ -520,11 +550,12 @@ final class ContainerManager: ObservableObject {
                             buildVersion: build,
                             executable: executable,
                             folder: folder,
-                            icon: icon,
+                            icon: nil,
+                            iconFile: iconFile,
                             sizeBytes: size,
                             importedAt: Date(),
                             dataUUID: uuid,
-                            tintHex: dominantTintHex(fromIcon: icon))
+                            tintHex: dominantTintHex(fromIcon: iconData))
     }
 
     /// 确保 LCAppInfo.plist 里有一个固定的 LCDataUUID，并建好对应的数据容器目录。
@@ -658,6 +689,8 @@ final class ContainerManager: ObservableObject {
         // 之前用 `|| $0.bundleIdentifier == app.bundleIdentifier` 会把它们一起删光。
         let removingID = app.id
         apps.removeAll { $0.id == removingID || $0.folder == app.folder }
+        // 目录马上要删掉：先清掉内存里的图标，避免同 folder 再导入时命中旧图。
+        ContainerIconStore.invalidate(folder: app.folder)
         save()
         LogStore.shared.info("容器移除：\(app.name)（剩余 \(apps.count) 个），开始清理目录")
 

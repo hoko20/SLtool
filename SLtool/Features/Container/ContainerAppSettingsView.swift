@@ -41,7 +41,7 @@ struct ContainerAppSettingsView: View {
             List {
                 Section {
                     HStack(spacing: 12) {
-                        SLAppIcon(data: app.icon, size: 52)
+                        SLAppIcon(image: ContainerIconStore.image(for: app), size: 52)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(app.name)
                                 .font(.system(size: 16, weight: .semibold))
@@ -380,7 +380,7 @@ struct AddToHomeScreenSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 12) {
-                        SLAppIcon(data: app.icon, size: 52)
+                        SLAppIcon(image: ContainerIconStore.image(for: app), size: 52)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(app.name).font(.system(size: 16, weight: .semibold))
                             Text("用快捷指令做一个桌面图标").font(.system(size: 12)).foregroundStyle(.secondary)

@@ -39,7 +39,7 @@ struct ContainerAppCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            SLAppIcon(data: app.icon, size: 56)
+            SLAppIcon(image: ContainerIconStore.image(for: app), size: 56)
                 .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
 
             VStack(alignment: .leading, spacing: 1) {

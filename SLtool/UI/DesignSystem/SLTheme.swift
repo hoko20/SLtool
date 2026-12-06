@@ -126,13 +126,21 @@ struct SLEmptyState: View {
 }
 
 struct SLAppIcon: View {
-    let data: Data?
+    var data: Data? = nil
+    /// 已经解码好的图标（容器缩略图走这里，避免每次渲染再解一遍 Data）
+    var image: UIImage? = nil
     var size: CGFloat = 52
+
+    private var resolvedImage: UIImage? {
+        if let image { return image }
+        guard let data else { return nil }
+        return UIImage(data: data)
+    }
 
     var body: some View {
         Group {
-            if let data, let image = UIImage(data: data) {
-                Image(uiImage: image)
+            if let resolvedImage = resolvedImage {
+                Image(uiImage: resolvedImage)
                     .resizable()
                     .scaledToFill()
             } else {

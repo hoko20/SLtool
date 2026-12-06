@@ -44,6 +44,14 @@ struct ContainerView: View {
     @State private var multiTaskLaunching: String?
     /// 底部说明卡是否展开（默认收起成一行，只显示数量与占用）
     @AppStorage("container.footerExpanded") private var footerExpanded = false
+    /// 列表 / 网格布局。默认列表，老用户升级后观感不变。
+    @AppStorage("container.layout") private var layout: ContainerLayout = .list
+
+    /// 应用列表的展示方式
+    enum ContainerLayout: String {
+        case list
+        case grid
+    }
 
     struct DuplicateImport: Identifiable {
         let id = UUID()
@@ -92,46 +100,12 @@ struct ContainerView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if manager.apps.isEmpty {
-                    SLEmptyState(icon: "shippingbox",
-                                 title: "容器里还没有应用",
-                                 message: "点右上角 + 选择 IPA，应用会解包后存放在本机")
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                } else if shownApps.isEmpty {
-                    SLEmptyState(icon: "magnifyingglass",
-                                 title: "没有匹配的应用",
-                                 message: "换个关键字试试，可以搜名称或标识")
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+            Group {
+                if layout == .grid, !shownApps.isEmpty {
+                    gridContent
                 } else {
-                    ForEach(shownApps) { app in
-                        card(app)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .swipeActions(edge: .trailing) {
-                                // 绝不能用 Button(role: .destructive)：
-                                // SwiftUI 会把 destructive 的 swipe 动作当成"行已被删除"，
-                                // 先自行把行从 List 移除再执行闭包。这里只是弹确认框、
-                                // 数据源还没动，于是出现「没确认列表就空了 / 取消后行不回来」，
-                                // 再次导入时数据源与 List 行数 mismatch 直接 NSInternalInconsistencyException 崩溃。
-                                // 用普通 Button + tint(.red) 保留红色语义，不触发系统自动删除。
-                                Button {
-                                    presentDelete(app)
-                                } label: {
-                                    Label("卸载", systemImage: "trash")
-                                }
-                                .tint(.red)
-                            }
-                            .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
-                                                    removal: .scale(scale: 0.94).combined(with: .opacity)))
-                    }
+                    listContent
                 }
-
             }
             // 行增删统一交给这里做动画：容器包体积大，解包/删除耗时较长，
             // 没有显式动画时 List 会先移除数据再补画一帧，看起来就是"残影"。
@@ -140,8 +114,7 @@ struct ContainerView: View {
             // 删掉一条看着还留在列表里。
             .animation(.snappy(duration: 0.3), value: manager.apps.map(\.folder))
             .animation(.snappy(duration: 0.28), value: manager.sortOrder)
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            .animation(.snappy(duration: 0.28), value: layout)
             .background(SLTheme.background)
             .navigationTitle("App")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索")
@@ -187,6 +160,21 @@ struct ContainerView: View {
                                               ? "\(order.title)  ✓" : order.title,
                                           systemImage: order.icon)
                                 }
+                            }
+                        }
+                        // 布局切换同样把勾写进标题，避免 iOS 26 系统 Menu 的勾选/裁切问题。
+                        Section {
+                            Button {
+                                layout = .list
+                            } label: {
+                                Label(layout == .list ? "列表布局  ✓" : "列表布局",
+                                      systemImage: "list.bullet")
+                            }
+                            Button {
+                                layout = .grid
+                            } label: {
+                                Label(layout == .grid ? "网格布局  ✓" : "网格布局",
+                                      systemImage: "square.grid.2x2")
                             }
                         }
                     } label: {
@@ -358,6 +346,112 @@ struct ContainerView: View {
         }
     }
 
+    // MARK: - 布局
+
+    /// 列表布局
+    private var listContent: some View {
+        List {
+            if manager.apps.isEmpty {
+                SLEmptyState(icon: "shippingbox",
+                             title: "容器里还没有应用",
+                             message: "点右上角 + 选择 IPA，应用会解包后存放在本机")
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else if shownApps.isEmpty {
+                SLEmptyState(icon: "magnifyingglass",
+                             title: "没有匹配的应用",
+                             message: "换个关键字试试，可以搜名称或标识")
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(shownApps) { app in
+                    card(app)
+                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .swipeActions(edge: .trailing) {
+                            // 绝不能用 Button(role: .destructive)：
+                            // SwiftUI 会把 destructive 的 swipe 动作当成"行已被删除"，
+                            // 先自行把行从 List 移除再执行闭包。这里只是弹确认框、
+                            // 数据源还没动，于是出现「没确认列表就空了 / 取消后行不回来」，
+                            // 再次导入时数据源与 List 行数 mismatch 直接 NSInternalInconsistencyException 崩溃。
+                            // 用普通 Button + tint(.red) 保留红色语义，不触发系统自动删除。
+                            Button {
+                                presentDelete(app)
+                            } label: {
+                                Label("卸载", systemImage: "trash")
+                            }
+                            .tint(.red)
+                        }
+                        .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                                removal: .scale(scale: 0.94).combined(with: .opacity)))
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    /// 网格布局：LazyVGrid 只创建可见的格子，应用再多也不会一次性建满视图。
+    private var gridContent: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 18)],
+                      alignment: .leading,
+                      spacing: 18) {
+                ForEach(shownApps) { app in
+                    gridCell(app)
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
+    }
+
+    /// 一个桌面图标式格子：图标 + 两行名称，长按与卡片共用同一套菜单。
+    private func gridCell(_ app: ContainerApp) -> some View {
+        Button {
+            Task { await launch(app) }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    SLAppIcon(image: ContainerIconStore.image(for: app), size: 64)
+                    if launching == app.id {
+                        RoundedRectangle(cornerRadius: 64 * 0.24, style: .continuous)
+                            .fill(Color.black.opacity(0.35))
+                            .frame(width: 64, height: 64)
+                            .overlay(ProgressView().tint(.white))
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if app.favorite == true {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.yellow)
+                            .padding(3)
+                            .background(Circle().fill(Color(uiColor: .systemBackground).opacity(0.9)))
+                            .offset(x: 5, y: -5)
+                    }
+                }
+
+                Text(app.name)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+            }
+            .opacity(launchBlocked ? 0.6 : 1)
+        }
+        .buttonStyle(.plain)
+        // 只在自己正在启动时禁用；身份不一致仍允许点按，由 launch() 给出修复引导。
+        .disabled(launching == app.id)
+        .contextMenu { menuItems(for: app) }
+    }
+
     // MARK: - 片段
 
     /// 一张应用卡片 + 长按菜单
@@ -368,82 +462,86 @@ struct ContainerView: View {
                          ready: runtimeReady) {
             Task { await launch(app) }
         }
-        .contextMenu {
-            // 多窗口默认关闭（每开一个窗口就是一份常驻 guest 运行时）。
-            // 入口受设置页「容器 - 多窗口」开关控制；默认启动方式选了独立窗口时也算开启。
-            if model.settings.multiTaskEnabled || model.settings.launchMode == .window {
+        .contextMenu { menuItems(for: app) }
+    }
+
+    /// 卡片与网格共用的长按菜单
+    @ViewBuilder
+    private func menuItems(for app: ContainerApp) -> some View {
+        // 多窗口默认关闭（每开一个窗口就是一份常驻 guest 运行时）。
+        // 入口受设置页「容器 - 多窗口」开关控制；默认启动方式选了独立窗口时也算开启。
+        if model.settings.multiTaskEnabled || model.settings.launchMode == .window {
+            Button {
+                openInNewWindow(app)
+            } label: {
+                Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
+            }
+        }
+
+        Button {
+            modulesForApp = app
+        } label: {
+            Label("注入插件", systemImage: "puzzlepiece.extension")
+        }
+
+        Button {
+            manager.toggleFavorite(app)
+        } label: {
+            Label(app.favorite == true ? "取消收藏" : "收藏",
+                  systemImage: app.favorite == true ? "star.slash" : "star")
+        }
+
+        Button {
+            let enabled = !AppTweakStore.isNoTweaks(for: app)
+            if AppTweakStore.setNoTweaks(enabled, for: app) {
+                toast = enabled ? "\(app.name) 已切换为无插件启动" : "\(app.name) 已恢复插件"
+            }
+        } label: {
+            Label(AppTweakStore.isNoTweaks(for: app) ? "恢复插件启动" : "无插件启动",
+                  systemImage: AppTweakStore.isNoTweaks(for: app) ? "bolt.fill" : "bolt.slash")
+        }
+
+        Button {
+            dataBrowserApp = app
+        } label: {
+            Label("打开数据文件夹", systemImage: "folder")
+        }
+
+        Button {
+            homeScreenApp = app
+        } label: {
+            Label("添加到主屏幕", systemImage: "plus.app")
+        }
+
+        if manager.sortOrder.allowsManualMove {
+            Menu {
                 Button {
-                    openInNewWindow(app)
+                    manager.move(app, by: -1)
                 } label: {
-                    Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
+                    Label("上移", systemImage: "arrow.up")
                 }
-            }
-
-            Button {
-                modulesForApp = app
-            } label: {
-                Label("注入插件", systemImage: "puzzlepiece.extension")
-            }
-
-            Button {
-                manager.toggleFavorite(app)
-            } label: {
-                Label(app.favorite == true ? "取消收藏" : "收藏",
-                      systemImage: app.favorite == true ? "star.slash" : "star")
-            }
-
-            Button {
-                let enabled = !AppTweakStore.isNoTweaks(for: app)
-                if AppTweakStore.setNoTweaks(enabled, for: app) {
-                    toast = enabled ? "\(app.name) 已切换为无插件启动" : "\(app.name) 已恢复插件"
-                }
-            } label: {
-                Label(AppTweakStore.isNoTweaks(for: app) ? "恢复插件启动" : "无插件启动",
-                      systemImage: AppTweakStore.isNoTweaks(for: app) ? "bolt.fill" : "bolt.slash")
-            }
-
-            Button {
-                dataBrowserApp = app
-            } label: {
-                Label("打开数据文件夹", systemImage: "folder")
-            }
-
-            Button {
-                homeScreenApp = app
-            } label: {
-                Label("添加到主屏幕", systemImage: "plus.app")
-            }
-
-            if manager.sortOrder.allowsManualMove {
-                Menu {
-                    Button {
-                        manager.move(app, by: -1)
-                    } label: {
-                        Label("上移", systemImage: "arrow.up")
-                    }
-                    Button {
-                        manager.move(app, by: 1)
-                    } label: {
-                        Label("下移", systemImage: "arrow.down")
-                    }
+                Button {
+                    manager.move(app, by: 1)
                 } label: {
-                    Label("调整顺序", systemImage: "arrow.up.arrow.down")
+                    Label("下移", systemImage: "arrow.down")
                 }
-            }
-
-            Button {
-                settingsApp = app
             } label: {
-                Label("设置", systemImage: "gear")
+                Label("调整顺序", systemImage: "arrow.up.arrow.down")
             }
+        }
 
-            Divider()
+        Button {
+            settingsApp = app
+        } label: {
+            Label("设置", systemImage: "gear")
+        }
 
-            Button(role: .destructive) {
-                presentDelete(app)
-            } label: {
-                Label("卸载", systemImage: "trash")
-            }
+        Divider()
+
+        Button(role: .destructive) {
+            presentDelete(app)
+        } label: {
+            Label("卸载", systemImage: "trash")
         }
     }
 
@@ -939,7 +1037,7 @@ struct ContainerView: View {
         withAnimation { multiTaskLaunching = app.name }
         // 和 LiveContainer 一样：点「在新窗口打开」的那一刻就把图标挂到快捷栏，
         // 启动中显示占位（半透明 + 转圈），成功绑定真实进程，失败移除。
-        SLMultitaskDock.shared.addPending(id: app.id, name: app.name, icon: app.icon)
+        SLMultitaskDock.shared.addPending(id: app.id, name: app.name, icon: ContainerIconStore.data(for: app))
         // Swift 会把 ObjC 的 launchGuestAtBundlePath:containerPath:completion:
         // 按 omit-needless-words 规则导入成 launchGuest(atBundlePath:...)
         launcher.launchGuest(atBundlePath: bundle.path,
