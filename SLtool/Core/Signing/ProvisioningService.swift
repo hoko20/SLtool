@@ -168,8 +168,14 @@ final class ProvisioningService {
             guard let profile = try? await portal.downloadProvisioningProfile(profileID: profileID,
                                                                              team: team,
                                                                              session: session) else { continue }
-            let hasCert = profile.certificates.contains { $0.serialNumberHex == certificateSerial }
-            let hasDevice = profile.deviceIDs.contains(udid)
+            let hasCert = profile.certificates.contains {
+                $0.serialNumberHex.caseInsensitiveCompare(certificateSerial) == .orderedSame
+            }
+            // UDID 大小写可能不同（门户常存小写），必须忽略大小写比较，
+            // 否则会误删一份本来可用的描述文件。
+            let hasDevice = profile.deviceIDs.contains {
+                $0.caseInsensitiveCompare(udid) == .orderedSame
+            }
             if hasCert && hasDevice && profile.expirationDate > Date() {
                 LogStore.shared.info("复用描述文件 \(profile.name)")
                 return profile

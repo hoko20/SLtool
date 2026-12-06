@@ -27,6 +27,12 @@
 @property (nonatomic, weak, nullable) UIScene *registeredHostScene;
 /// 上一次强制拉回前台的时刻，避免「写 settings → diff → 再写」的风暴。
 @property (nonatomic) CFTimeInterval lastForegroundReassertTime;
+/// 上一次写给 guest 的尺寸和方向。前后台切换时系统会连续触发布局，
+/// 尺寸相同也重写一遍会产生多余的 settings diff，guest 跟着重排 ——
+/// 视觉上就是窗口底部边缘抖一下。没变化就直接跳过。
+@property (nonatomic) CGSize lastGuestSize;
+@property (nonatomic) UIInterfaceOrientation lastGuestOrientation;
+@property (nonatomic) BOOL hasLastGuestSize;
 - (UIScene *)hostSceneForSettingsDiff;
 - (void)hostDidBecomeActive;
 - (void)updateFrameWithSettingsBlock:(nullable void (^)(id settings))block force:(BOOL)force;
@@ -239,8 +245,15 @@
         if (reasons != 0) needsReassert = YES;
     }
     if (needsReassert) [self assertSceneForeground];
-    // 立即补几何，避免回前台时窗口先出现 50ms 的白边再被内容填满
-    [self updateFrameImmediately];
+    // 前台恢复通知到达时，系统过渡动画可能还没结束，此刻 view 的尺寸未必是最终值。
+    // 等本轮 runloop 结束再补几何；同时清掉缓存，保证这次一定写一遍。
+    self.hasLastGuestSize = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.isAppTerminationCleanUpCalled) return;
+        [UIView performWithoutAnimation:^{
+            [self updateFrameImmediately];
+        }];
+    });
 }
 
 - (void)failWithError:(NSString *)message {
@@ -270,21 +283,32 @@
         // 避免 guest 内容在快照动画里反复重排（底部边缘闪动）。
         // 实时缩放/前台恢复走 force，跳过这个冻结。
         if (!force && UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        UIWindowScene *hostScene = self.view.window.windowScene
+            ?: UIApplication.sharedApplication.keyWindow.windowScene;
+        UIInterfaceOrientation orientation = (UIInterfaceOrientation)hostScene.interfaceOrientation;
+        CGRect frame = self.view.frame;
+        if (!self.hostingController) {
+            frame.size.width /= MAX(self.scaleRatio, 0.01);
+            frame.size.height /= MAX(self.scaleRatio, 0.01);
+        }
+        if (UIInterfaceOrientationIsLandscape(orientation)) {
+            CGSize size = frame.size;
+            frame.size.width = size.height;
+            frame.size.height = size.width;
+        }
+        // 尺寸和方向都没变就不写：相同的值也会走一次 settings diff，
+        // 前后台切换时系统反复布局，重复写入正是底部抖动的来源。
+        if (!force && self.hasLastGuestSize &&
+            CGSizeEqualToSize(self.lastGuestSize, frame.size) &&
+            self.lastGuestOrientation == orientation) {
+            return;
+        }
+        self.hasLastGuestSize = YES;
+        self.lastGuestSize = frame.size;
+        self.lastGuestOrientation = orientation;
         [self updateSettingsWithBlock:^(SLSLApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
-            UIWindowScene *hostScene = self.view.window.windowScene
-                ?: UIApplication.sharedApplication.keyWindow.windowScene;
-            settings.interfaceOrientation = (NSInteger)hostScene.interfaceOrientation;
-            CGRect frame = self.view.frame;
-            if (!self.hostingController) {
-                frame.size.width /= MAX(self.scaleRatio, 0.01);
-                frame.size.height /= MAX(self.scaleRatio, 0.01);
-            }
-            if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)settings.interfaceOrientation)) {
-                CGSize size = frame.size;
-                frame.size.width = size.height;
-                frame.size.height = size.width;
-            }
+            settings.interfaceOrientation = (NSInteger)orientation;
             settings.frame = frame;
             if (block) block(settings);
         }];

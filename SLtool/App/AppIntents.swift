@@ -24,7 +24,10 @@ private enum IntentBridge {
     /// 只读：剩余天数（取描述文件与证书里最早的那个）
     static func remainingDays() -> Int {
         guard let first = SelfRenew.earliest() else { return -1 }
-        return max(-1, Int(first.date.timeIntervalSinceNow / 86400))
+        let seconds = first.date.timeIntervalSinceNow
+        guard seconds > 0 else { return 0 }
+        // 向上取整：刚续签完应显示 7 天，而不是截断成 6 天
+        return Int((seconds / 86_400).rounded(.up))
     }
 
     static func statusText() -> String {
@@ -38,6 +41,11 @@ private enum IntentBridge {
             $0.bundleIdentifier.localizedCaseInsensitiveContains(name)
         }
         guard let target else { return nil }
+        // 自身必须切前台才能重装，这个意图没有前台续接能力，
+        // 后台调用只会卡在 installd 等待进程让位。
+        guard !target.isCurrentApp else {
+            throw SLToolError.deviceUnavailable("续签自身请用「续签 SLtool 自身」快捷指令")
+        }
         try await AppModel.shared.refresh(app: target)
         return target.name
     }

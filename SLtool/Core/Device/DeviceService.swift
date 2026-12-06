@@ -45,6 +45,9 @@ final class DeviceService: ObservableObject {
     private var didStart = false
     /// 当前连接使用的配对内容，换了配对文件必须重建通道
     private var activePairing: String?
+    /// 最近一次成功连接用的配对与设置：注入失败重建通道时直接复用
+    private var lastPairing: PairingFile?
+    private var lastSettings: Settings?
 
     private init() {
         // 上一次连接失败的红字不应该一直挂到下次手动重试：
@@ -66,6 +69,9 @@ final class DeviceService: ObservableObject {
     var isReady: Bool { state == .ready }
 
     func connect(pairing: PairingFile, settings: Settings) async throws -> String {
+        lastPairing = pairing
+        lastSettings = settings
+
         if activePairing != pairing.content {
             LogStore.shared.info("配对文件已变化，重建设备通道")
             didStart = false
@@ -146,8 +152,33 @@ final class DeviceService: ObservableObject {
     /// 这是 Gnoix / SideStore 的经典刷新方式：应用本体和签名都不动。
     func installProvisioningProfile(_ data: Data) async throws {
         LogStore.shared.info("注入描述文件（\(data.count / 1024) KB）")
-        try await Minimuxer.shared.core.installProvisioningProfile(profile: data)
+        do {
+            try await Minimuxer.shared.core.installProvisioningProfile(profile: data)
+        } catch {
+            // iOS 26 上 misagent 的写入会话常常是一次性的：第一次成功后连接还挂着，
+            // 但再次写入会被直接拒绝。把整条隧道停掉重建，多数情况下能恢复。
+            LogStore.shared.warn("描述文件注入被拒绝，重建通道后重试一次：\(error.localizedDescription)")
+            try await reconnectTunnel()
+            try await Minimuxer.shared.core.installProvisioningProfile(profile: data)
+            LogStore.shared.info("重建通道后描述文件注入成功")
+        }
         LogStore.shared.info("描述文件已注入")
+    }
+
+    /// 注入失败后的自愈：停掉通道再按上次的配对/设置重新连接。
+    /// 只重建通道，不改配对文件；仍失败时由调用方回退到覆盖安装。
+    func reconnectTunnel() async throws -> String {
+        guard let pairing = lastPairing, let settings = lastSettings else {
+            throw SLToolError.deviceUnavailable("没有可重连的设备通道")
+        }
+        didStart = false
+        state = .idle
+        udid = nil
+        try? await Minimuxer.shared.core.stop()
+        try? await Minimuxer.shared.emproxy.stop()
+        // 给系统一点时间释放旧的 misagent / RSD 会话，立刻重连容易撞回同一个拒绝。
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        return try await connect(pairing: pairing, settings: settings)
     }
 
     /// 为已安装应用启用 JIT（attach 调试器后由系统放开内存限制）

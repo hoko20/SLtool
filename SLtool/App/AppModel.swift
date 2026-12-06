@@ -1224,9 +1224,11 @@ final class AppModel: ObservableObject {
             return app.daysLeft <= withinDays
         }
         let selfApp = installed.first { $0.isCurrentApp }
-        let renewSelf = includeSelf && selfApp.map {
-            withinDays == nil || $0.daysLeft <= (withinDays ?? 0)
-        } == true
+        let renewSelf: Bool = {
+            guard includeSelf, let selfApp else { return false }
+            guard let withinDays else { return true }
+            return selfApp.daysLeft <= withinDays
+        }()
         guard !targets.isEmpty || renewSelf else {
             banner = "没有需要续签的应用"
             return (0, 0)
@@ -1262,6 +1264,22 @@ final class AppModel: ObservableObject {
 
             for app in targets {
                 do {
+                    // 只换描述文件的前提是：新文件必须包含应用当前签名用的证书。
+                    // 换过团队/证书后，把一张不含原签名证书的描述文件注入进去，
+                    // 应用会在下次启动时校验失败打不开；这种情况直接按覆盖安装处理。
+                    // 老记录没有 profileData 时保持原行为（照常注入）。
+                    let certMismatch: Bool = {
+                        guard app.manualProfile == nil, let data = app.profileData,
+                              let old = try? ProvisioningProfile(data: data) else { return false }
+                        return !old.certificates.contains {
+                            $0.serialNumberHex.caseInsensitiveCompare(certificate.serial) == .orderedSame
+                        }
+                    }()
+                    if certMismatch {
+                        throw NSError(domain: "SLtool", code: -3,
+                                      userInfo: [NSLocalizedDescriptionKey: "应用签名证书与当前证书不一致"])
+                    }
+
                     // 用户手动指定过描述文件时必须优先用它：
                     // 自动申请的新文件不一定包含原来的 App Groups，装上去反而打不开。
                     if let manual = app.manualProfile {

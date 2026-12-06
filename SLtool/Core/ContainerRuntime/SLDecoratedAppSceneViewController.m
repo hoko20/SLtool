@@ -238,22 +238,27 @@
         settings.foreground = YES;
         if (!hostActive) return;
 
-        if (self.isMaximized) {
-            [self updateMaximizedFrameWithSettings:settings];
-        } else {
-            [self updateWindowedFrameWithSettings:settings];
-        }
+        // 窗口几何只在宿主真正活跃时写入，而且不参与系统过渡的隐式动画：
+        // 前台恢复动画期间写的 frame 会被 UIView 动画块带着一起渐变，
+        // 窗口下边就会先拉长再回弹，看起来是抖一下。
+        [UIView performWithoutAnimation:^{
+            if (self.isMaximized) {
+                [self updateMaximizedFrameWithSettings:settings];
+            } else {
+                [self updateWindowedFrameWithSettings:settings];
+            }
 
-        CGFloat navBarHeight = self.navigationBar.frame.size.height / MAX(self.scaleRatio, 0.01);
-        if (navBarHeight <= 0) navBarHeight = 44;
-        CGRect newFrame = CGRectMake(0, 0,
-            self.view.bounds.size.width,
-            self.view.bounds.size.height - navBarHeight);
-        if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)settings.interfaceOrientation)) {
-            settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
-        } else {
-            settings.frame = newFrame;
-        }
+            CGFloat navBarHeight = self.navigationBar.frame.size.height / MAX(self.scaleRatio, 0.01);
+            if (navBarHeight <= 0) navBarHeight = 44;
+            CGRect newFrame = CGRectMake(0, 0,
+                self.view.bounds.size.width,
+                self.view.bounds.size.height - navBarHeight);
+            if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)settings.interfaceOrientation)) {
+                settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
+            } else {
+                settings.frame = newFrame;
+            }
+        }];
     }];
 }
 
@@ -546,7 +551,9 @@
 
 - (void)updateMaximizedFrameWithSettings:(SLSLApplicationSceneSettings *)settings {
     CGRect maxFrame = [self usableMaxFrame];
-    self.view.frame = maxFrame;
+    if (!CGRectEqualToRect(self.view.frame, maxFrame)) {
+        self.view.frame = maxFrame;
+    }
     [self updateMaximizedSafeAreaWithSettings:settings];
 }
 
