@@ -26,6 +26,11 @@ packages:
   AnisetteKit:
     url: https://github.com/mahee96/AnisetteKit.git
     branch: main
+  # LiveContainer 新核心的插件签名链路（Security.framework）用它解析 PKCS#12。
+  # 版本必须与上游锁定的一致：1.6.0 才提供 PKCS12Parser 用到的 BER 解析。
+  SwiftASN1:
+    url: https://github.com/apple/swift-asn1
+    exactVersion: 1.6.0
 
 targets:
   SLtool:
@@ -66,7 +71,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         OTHER_LDFLAGS: "-ObjC"
         SWIFT_OBJC_BRIDGING_HEADER: SLtool/Core/ContainerRuntime/SLtool-Bridging-Header.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Codesign $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime"
 
         STRIP_INSTALLED_PRODUCT: YES
         DEPLOYMENT_POSTPROCESSING: YES
@@ -85,6 +90,11 @@ targets:
         product: ZIPFoundation
       - package: AnisetteKit
         product: AnisetteKit
+      - package: SwiftASN1
+        product: SwiftASN1
+      # 插件签名改用 Security.framework 的 SecCodeSigner（与 LiveContainer 新核心一致），
+      # 不再走 zsign；guest App 本体仍由 ZSign 签名。
+      - sdk: Security.framework
       - target: LiveProcessExtension
         embed: true
 

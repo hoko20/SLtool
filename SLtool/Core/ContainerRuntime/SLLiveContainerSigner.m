@@ -10,11 +10,6 @@
                  cert:(NSData *)key
                  pass:(NSString *)pass
     completionHandler:(void (^)(BOOL success, NSError *error))completionHandler;
-+ (id)signMachOPathArr:(NSArray<NSString *> *)machoPathArr
-              bundleId:(NSString *)bundleId
-                  cert:(NSData *)key
-                  pass:(NSString *)pass
-     completionHandler:(void (^)(BOOL success, NSError *error))completionHandler;
 @end
 
 @implementation SLLiveContainerSigner
@@ -37,24 +32,6 @@
         } else {
             completion(NO, message.length > 0 ? message : @"zsign 签名失败（无详细错误）");
         }
-    }];
-}
-
-+ (void)signMachOPaths:(NSArray<NSString *> *)paths
-              bundleID:(NSString *)bundleID
-                   p12:(NSData *)p12
-              password:(NSString *)password
-            completion:(void (^)(BOOL, NSString * _Nullable))completion {
-    if (!completion) return;
-    if (paths.count == 0) { completion(YES, nil); return; }
-
-    [ZSigner signMachOPathArr:paths
-                     bundleId:bundleID
-                         cert:p12
-                         pass:password
-            completionHandler:^(BOOL success, NSError *error) {
-        NSString *message = error.localizedDescription;
-        completion(success, message.length > 0 ? message : @"zsign 模块签名失败（无详细错误）");
     }];
 }
 

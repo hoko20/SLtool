@@ -32,8 +32,10 @@ private enum ZSignBridge {
 }
 
 /// 给容器模块（Tweak dylib / framework 内二进制）签名。
-/// 与 LiveContainer 的 `LCUtils signFilesWithZSignWithURLs` 同一条链路：
-/// 裸 Mach-O 必须和宿主同证书，dyld 才允许 dlopen 进当前进程。
+/// 与 LiveContainer 新核心的 `LCUtils signFilesWithURLs` 同一条链路：
+/// 用 Security.framework 的 SecCodeSigner 签，裸 Mach-O 必须和宿主同证书，
+/// dyld 才允许 dlopen 进当前进程。旧版 zsign 签出的插件在 iOS 26 上会被
+/// 内核以 "file system sandbox blocked mmap()" 拒绝。
 enum ModuleSigner {
     /// 插件签名记录：文件没变、证书没换就不重复签名。
     /// LiveContainer 用 TweakInfo.plist 做同样的事；SLtool 放在 support 目录，
@@ -44,7 +46,13 @@ enum ModuleSigner {
         var teamID: String
         /// 证书序列号：同团队换了一张证书也要重签。
         var serial: String
+        /// 签名器标识。旧版本是 zsign，iOS 26 上内核不认；升级后必须强制重签一次，
+        /// 所以记录里带上签名器版本，不匹配就不走「签名仍然有效」的跳过分支。
+        var signer: String?
     }
+
+    /// 当前签名器版本：Security.framework（SecCodeSigner）。
+    private static let signerTag = "security1"
 
     private static var recordURL: URL {
         AppPaths.support.appendingPathComponent("TweakSignatures.json", isDirectory: false)
@@ -64,14 +72,15 @@ enum ModuleSigner {
         var records = readRecords()
         for path in paths {
             let url = URL(fileURLWithPath: path)
-            // 重签后换一个新 inode：同一 inode 上二次签名会让内核缓存的签名失效，
-            // dlopen 时报 "file system sandbox blocked mmap()"。
-            refreshInode(at: url)
+            // SecuritySigner 在签名时已用「副本 → rename」换掉 inode，
+            // 内核会丢弃旧签名缓存；这里只补清「文件」App 带进来的隔离属性。
+            clearQuarantine(at: url)
             if let info = fileInfo(of: url) {
                 records[recordKey(for: url)] = SignatureRecord(size: info.size,
                                                                mtime: info.mtime,
                                                                teamID: identity.teamID,
-                                                               serial: identity.serial)
+                                                               serial: identity.serial,
+                                                               signer: signerTag)
             }
         }
         writeRecords(records)
@@ -101,23 +110,29 @@ enum ModuleSigner {
         for url in modules {
             guard let info = fileInfo(of: url) else { continue }
             let key = recordKey(for: url)
-            if let record = records[key],
+            let record = records[key]
+            if let record,
                record.size == info.size,
                record.mtime == info.mtime,
                record.teamID == identity.teamID,
-               record.serial == identity.serial {
+               record.serial == identity.serial,
+               record.signer == signerTag {
                 continue
             }
             // 记录缺失或文件变了：先做结构校验，签名仍然有效就不重签。
-            // 内核比的是 CMS 里那张证书本身，所以还要确认证书一致。
-            if SLCodeSignature.problem(ofExecutable: url.path,
+            // 但旧签名器（zsign）留下的记录不能这样跳过 —— iOS 26 内核只认
+            // Security.framework 的签名形式，升级后必须强制重签一次。
+            let usesCurrentSigner = record?.signer == signerTag
+            if usesCurrentSigner,
+               SLCodeSignature.problem(ofExecutable: url.path,
                                        expectedID: nil,
                                        teamID: identity.teamID) == nil,
                SLCodeSignature.executable(url.path, embedsCertificate: identity.certificateDER) {
                 records[key] = SignatureRecord(size: info.size,
                                                mtime: info.mtime,
                                                teamID: identity.teamID,
-                                               serial: identity.serial)
+                                               serial: identity.serial,
+                                               signer: signerTag)
                 continue
             }
             pending.append(url)
@@ -131,15 +146,16 @@ enum ModuleSigner {
         } catch {
             return (0, pending.map { "\($0.lastPathComponent)：\(error.localizedDescription)" })
         }
-        // zsign 成功即视为签名完成。不再用 SLCodeSignature 复核：它只解析 arm64
+        // 签名成功即视为完成。不再用 SLCodeSignature 复核：它只解析 arm64
         // 切片，arm64e-only 的插件会被误判，导致每次启动都重复重签。
         for url in pending {
-            refreshInode(at: url)
+            clearQuarantine(at: url)
             if let info = fileInfo(of: url) {
                 records[recordKey(for: url)] = SignatureRecord(size: info.size,
                                                                mtime: info.mtime,
                                                                teamID: identity.teamID,
-                                                               serial: identity.serial)
+                                                               serial: identity.serial,
+                                                               signer: signerTag)
             }
         }
         writeRecords(records)
@@ -148,19 +164,26 @@ enum ModuleSigner {
 
     private static func performSign(paths: [String],
                                     identity: ContainerSigner.SigningIdentity) async throws {
+        // arm64e 切片缺少 CPU_SUBTYPE_LIB64 时内核会拒绝加载，签名前先补齐。
+        // LiveContainer 的 signTweaks 也是先 LCPatchAppBundleFixupARM64eSlice 再签。
+        for path in paths {
+            _ = LCPatchMachOFixupARM64eSlice(path)
+        }
         let p12 = try identity.keyStore.exportP12(password: identity.password)
         let password = (identity.keyStore.password?.isEmpty == false)
             ? identity.keyStore.password! : identity.password
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
+        let urls = paths.map { URL(fileURLWithPath: $0) }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            SLLiveContainerSigner.signMachOPaths(paths,
-                                                  bundleID: bundleID,
-                                                  p12: p12,
-                                                  password: password) { success, message in
+            // SecCodeSigner 会先签一份临时副本再 rename 覆盖原文件，
+            // 换掉 inode 后内核不会拿旧签名缓存去拦 dlopen。
+            _ = SecuritySigner.sign(withFileURLs: urls,
+                                    key: p12,
+                                    pass: password) { success, error in
                 if success {
                     continuation.resume()
                 } else {
-                    continuation.resume(throwing: SLToolError.message(message ?? "模块签名失败"))
+                    continuation.resume(throwing: SLToolError.message(
+                        error?.localizedDescription ?? "模块签名失败"))
                 }
             }
         }
@@ -177,23 +200,11 @@ enum ModuleSigner {
         return (size, mtime)
     }
 
-    /// 用「复制 → 删除原文件 → 改名回来」换掉 inode，内容与签名不变。
-    private static func refreshInode(at url: URL) {
-        let fm = FileManager.default
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".sl-sign-\(UUID().uuidString)")
-        do {
-            try fm.copyItem(at: url, to: temp)
-            try fm.removeItem(at: url)
-            try fm.moveItem(at: temp, to: url)
-            // 从「文件」App 导入的插件可能带隔离属性，部分系统版本会因此拒绝
-            // 映射可执行页。这里顺手清掉；清不掉也不影响后续流程。
-            url.path.withCString { path in
-                _ = removexattr(path, "com.apple.quarantine", 0)
-            }
-        } catch {
-            try? fm.removeItem(at: temp)
-            LogStore.shared.warn("刷新插件 inode 失败：\(url.lastPathComponent) \(error.localizedDescription)")
+    /// 清掉「文件」App 导入带来的隔离属性；部分系统版本会因此拒绝映射可执行页。
+    /// inode 已由 SecuritySigner 在签名时换新，这里不再复制文件。
+    private static func clearQuarantine(at url: URL) {
+        url.path.withCString { path in
+            _ = removexattr(path, "com.apple.quarantine", 0)
         }
     }
 

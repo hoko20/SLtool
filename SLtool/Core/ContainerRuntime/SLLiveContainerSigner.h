@@ -14,12 +14,4 @@
              password:(NSString *)password
            completion:(void (^)(BOOL success, NSString * _Nullable error))completion;
 
-/// 给一组裸 Mach-O（Tweak 的 .dylib / .framework 内二进制）批量签名。
-/// 与 LiveContainer 的 `LCUtils signFilesWithZSignWithURLs` 走同一个 ZSigner 入口。
-+ (void)signMachOPaths:(NSArray<NSString *> *)paths
-              bundleID:(NSString *)bundleID
-                   p12:(NSData *)p12
-              password:(NSString *)password
-            completion:(void (^)(BOOL success, NSString * _Nullable error))completion;
-
 @end
