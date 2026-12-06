@@ -12,11 +12,15 @@
 #include <dirent.h>
 #include <copyfile.h>
 #include <unistd.h>
+#include <errno.h>
 #include <notify.h>
 #import "litehook.h"
 #import "LCMachOUtils.h"
 #include "mach_excServer.h"
 #import "utils.h"
+
+// 排障：把 mmap 兜底每一步的结果写进 guest journal，宿主日志页可直接看到
+extern void slGuestJournalWriteInfo(const char *text);
 #import "dyld_bypass_validation.h"
 
 @import Darwin;
@@ -634,6 +638,9 @@ static void sl_mmap_copy_name(const char *path, char *out, size_t outSize) {
 /// 映射副本只保留最近 7 天，避免 appex 容器里每个插件都留一份、越攒越多。
 /// 调用时机在 mmap 之后，当前副本即使被删掉映射仍然有效。
 static void sl_prune_mmap_copies(const char *dir) {
+    // 只清理专用的 .slmmap 缓存目录；guest bundle 根目录里可能有 App 自己的文件
+    const char *last = strrchr(dir, '/');
+    if (!last || strcmp(last, "/.slmmap") != 0) return;
     DIR *handle = opendir(dir);
     if (!handle) return;
     time_t now = time(NULL);
@@ -660,6 +667,8 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     int token = 0;
     notify_register_check("com.hoko20.sltool.lp.diag.mmap", &token);
     uint64_t state = 1ULL;
+    int firstErrno = errno;
+    char diag[1024];
 
     // 方案 A：先把真实文件临时移到可执行目录，rename 同容器零拷贝。
     // 这是 LC 原版验证过的路径，优先用；guest 主程序通常几百 MB，不能走复制，
@@ -690,7 +699,10 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
 
     char movedPath[PATH_MAX];
     snprintf(movedPath, sizeof(movedPath), "%s/%s.dylib", moveDir, key);
-    if (rename(realPath, movedPath) == 0) {
+    errno = 0;
+    int renameRC = rename(realPath, movedPath);
+    int renameErr = errno;
+    if (renameRC == 0) {
         map = __mmap(addr, len, prot, flags, fd, offset);
         rename(movedPath, realPath);
         if (map != MAP_FAILED) {
@@ -700,6 +712,9 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
         // 改道成功但映射仍失败：搬回去，继续尝试后面的方案
         state |= 1ULL << 1;
     }
+    snprintf(diag, sizeof(diag), "mmap rename rc=%d errno=%d lp=%s real=%s",
+             renameRC, renameErr, lpHolder, realPath);
+    slGuestJournalWriteInfo(diag);
 
     // 方案 B：先按可读映射，再 mprotect 补执行位。
     // 沙盒拦的是 mmap(PROT_EXEC) 这一步；mmap(PROT_READ) 允许，随后改权限得到的页面
@@ -723,21 +738,22 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     int isGuestExec = guestExec && guestExec[0] != '\0' && strcmp(realPath, guestExec) == 0;
     if (isGuestExec || src.st_size > 128LL * 1024 * 1024) goto done;
 
-    char candidates[5][PATH_MAX];
+    char candidates[7][PATH_MAX];
     int candidateCount = 0;
-    // 0) guest bundle：主程序从这里映射成功，说明这条路径允许可执行映射
+    // 0) guest bundle 根目录：主程序就在这里映射成功，优先把插件放到同一目录
     const char *guestBundle = getenv("SL_GUEST_BUNDLE_PATH");
     if (guestBundle && guestBundle[0] != '\0') {
+        snprintf(candidates[candidateCount++], PATH_MAX, "%s", guestBundle);
         snprintf(candidates[candidateCount++], PATH_MAX, "%s/.slmmap", guestBundle);
     }
-    // 1) guest 数据容器
+    // 2) guest 数据容器
     const char *guestHome = getenv("SL_GUEST_HOME_PATH");
     if (guestHome && guestHome[0] != '\0') {
         snprintf(candidates[candidateCount++], PATH_MAX, "%s/.slmmap", guestHome);
     }
-    // 2) 宿主 Documents（经典启动）
+    // 3) 宿主 Documents（经典启动）
     snprintf(candidates[candidateCount++], PATH_MAX, "%s/Documents/.slmmap", lpHolder);
-    // 3) App Group 缓存
+    // 4) App Group 缓存
     const char *groupPath = getenv("SL_APP_GROUP_PATH");
     if (groupPath && groupPath[0] != '\0') {
         char groupCaches[PATH_MAX];
@@ -745,7 +761,7 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
         mkdir(groupCaches, 0755);
         snprintf(candidates[candidateCount++], PATH_MAX, "%s/Library/Caches/.slmmap", groupPath);
     }
-    // 4) 临时目录
+    // 5) 临时目录
     char lpTemp[PATH_MAX];
     snprintf(lpTemp, sizeof(lpTemp), "%s/tmp", lpHolder);
     mkdir(lpTemp, 0755);
@@ -755,7 +771,9 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
 
     for (int i = 0; i < candidateCount; i++) {
         const char *dir = candidates[i];
-        mkdir(dir, 0755);
+        errno = 0;
+        int mkdirRC = mkdir(dir, 0755);
+        int mkdirErr = errno;
         char copyPath[PATH_MAX];
         snprintf(copyPath, sizeof(copyPath), "%s/%s.dylib", dir, key);
         struct stat dst;
@@ -763,12 +781,22 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
             && dst.st_size == src.st_size
             && dst.st_mtimespec.tv_sec == src.st_mtimespec.tv_sec
             && dst.st_mtimespec.tv_nsec == src.st_mtimespec.tv_nsec;
+        int copyRC = 0;
+        int copyErr = 0;
         if (!reused) {
             // 先写临时文件再原子替换，避免半份文件被映射
             char tmpCopy[PATH_MAX];
             snprintf(tmpCopy, sizeof(tmpCopy), "%s.tmp.%d", copyPath, getpid());
             unlink(tmpCopy);
-            if (copyfile(realPath, tmpCopy, NULL, COPYFILE_DATA) != 0) continue;
+            errno = 0;
+            copyRC = copyfile(realPath, tmpCopy, NULL, COPYFILE_DATA);
+            copyErr = errno;
+            if (copyRC != 0) {
+                snprintf(diag, sizeof(diag), "mmap copy dir=%s mkdir=%d/%d copy=%d/%d",
+                         dir, mkdirRC, mkdirErr, copyRC, copyErr);
+                slGuestJournalWriteInfo(diag);
+                continue;
+            }
             // 把时间戳对齐源文件，下次才能只靠 size/mtime 判断副本是否仍然有效
             struct timeval times[2];
             times[0].tv_sec = src.st_atimespec.tv_sec;
@@ -781,18 +809,33 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
                 continue;
             }
         }
+        errno = 0;
         int copyFd = open(copyPath, O_RDONLY);
-        if (copyFd < 0) continue;
+        int openErr = errno;
+        if (copyFd < 0) {
+            snprintf(diag, sizeof(diag), "mmap copy dir=%s open=%d/%d", dir, copyFd, openErr);
+            slGuestJournalWriteInfo(diag);
+            continue;
+        }
         map = __mmap(addr, len, prot, flags, copyFd, offset);
+        int mmapErr = errno;
         close(copyFd);
+        snprintf(diag, sizeof(diag), "mmap copy dir=%s reused=%d mkdir=%d copy=%d open=0 mmap=%d",
+                 dir, reused, mkdirRC, copyRC, mmapErr);
+        slGuestJournalWriteInfo(diag);
         if (map != MAP_FAILED) {
             state |= 1ULL << 3;
             sl_prune_mmap_copies(dir);
             goto done;
         }
+        // bundle 根目录只放能映射成功的副本，失败就删掉，别把 guest App 目录弄脏
+        if (i == 0 && guestBundle && guestBundle[0] != '\0') unlink(copyPath);
     }
 
 done:
+    snprintf(diag, sizeof(diag), "mmap done state=%llu firstErrno=%d",
+             (unsigned long long)state, firstErrno);
+    slGuestJournalWriteInfo(diag);
     if (token) {
         notify_set_state(token, state);
         notify_post("com.hoko20.sltool.lp.diag.mmap");
