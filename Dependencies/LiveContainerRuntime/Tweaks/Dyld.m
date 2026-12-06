@@ -673,7 +673,7 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
                 map = readMap;
                 goto done;
             }
-            __munmap(readMap, len);
+            munmap(readMap, len);
         }
     }
 
