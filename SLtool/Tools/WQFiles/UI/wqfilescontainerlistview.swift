@@ -15,7 +15,7 @@ struct WQFilesContainerListView: View {
     @State private var errorText: String?
     @State private var route: ChildRoute?
 
-    private struct ChildRoute: Identifiable {
+    private struct ChildRoute: Identifiable, Hashable {
         let url: URL
         let title: String
         let wifi: Bool

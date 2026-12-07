@@ -51,6 +51,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 用于系统容器父目录的子容器列表（iOS 26 不能直接授权父目录）。
 + (NSDictionary<NSString *, NSString *> *)containerIdentifiers;
 
+/// 确保 LaunchServices 名称库已加载（读磁盘，调用方应放在后台线程）。
++ (void)loadDisplayNamesIfNeeded;
+
 /// LaunchServices 数据库里的 App 显示名。
 + (nullable NSString *)localizedNameForBundleID:(NSString *)bundleID;
 

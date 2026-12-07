@@ -46,13 +46,13 @@ enum WQFilesDisplayName {
     }
 
     private static func lookup(_ id: String) -> String {
-        if let name = SLCrossAppAccess.localizedNameForBundleID(id),
+        if let name = SLCrossAppAccess.localizedName(forBundleID: id),
            !name.isEmpty, name != id {
             return name
         }
         if id.hasPrefix(groupPrefix) {
             let appID = String(id.dropFirst(groupPrefix.count))
-            if let name = SLCrossAppAccess.localizedNameForBundleID(appID),
+            if let name = SLCrossAppAccess.localizedName(forBundleID: appID),
                !name.isEmpty, name != appID {
                 return name
             }
