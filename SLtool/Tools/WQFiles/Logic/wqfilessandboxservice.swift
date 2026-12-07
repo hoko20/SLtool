@@ -68,7 +68,7 @@ enum WQFilesSandboxService {
 
     /// 某个系统容器父目录下的全部容器。
     static func containers(under parent: String) -> [WQFilesContainerEntry] {
-        SLCrossAppAccess.containers(underRoot: normalizePath(parent))
+        SLCrossAppAccess.containersUnderRoot(normalizePath(parent))
             .map { entry(from: $0) }
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
