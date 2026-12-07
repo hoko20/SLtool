@@ -21,6 +21,20 @@ struct WQFilesSystemRoot: Identifiable, Hashable {
     var id: String { path }
 }
 
+/// container manager 直接返回的容器（路径 + 标识符）。
+/// iOS 26 无法授权系统容器父目录，只能靠这份列表逐个进入。
+struct WQFilesContainerEntry: Identifiable, Hashable {
+    let path: String
+    let identifier: String
+
+    var id: String { path }
+
+    var displayName: String {
+        if !identifier.isEmpty { return identifier }
+        return (path as NSString).lastPathComponent
+    }
+}
+
 /// 最近打开的沙盒位置。
 struct WQFilesRecentItem: Codable, Identifiable, Hashable {
     let path: String

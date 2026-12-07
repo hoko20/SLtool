@@ -1,15 +1,17 @@
 import SwiftUI
 import UIKit
+import Darwin
 
-/// WQFiles 首页的顶部状态卡：状态胶囊 + 设备/App Group + 重新检查。
+/// WQFiles 首页的顶部状态卡：与 WQFiles 首页一致的检查卡片。
 struct WQFilesHeroCard: View {
     let health: WQFilesHealth
     let checking: Bool
     let onCheck: () -> Void
     let onReset: () -> Void
+    let onLog: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Circle()
@@ -19,47 +21,88 @@ struct WQFilesHeroCard: View {
                         .font(.system(size: 10.5, weight: .semibold))
                 }
                 .foregroundStyle(tint)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .background(tint.opacity(0.13), in: Capsule())
 
                 Spacer(minLength: 4)
-
-                Button {
-                    onCheck()
-                } label: {
-                    HStack(spacing: 4) {
-                        if checking {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        Text(checking ? "检查中…" : "重新检查")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(SLTheme.accent)
-                }
-                .buttonStyle(.plain)
-                .disabled(checking)
             }
 
-            Text("其他 App 的沙盒，集中在这里。")
-                .font(.system(size: 19, weight: .bold))
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("你的所有容器，尽在一处。")
+                        .font(.system(size: 21, weight: .bold))
+                        .fixedSize(horizontal: false, vertical: true)
 
-            Text(deviceLine)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .truncationMode(.middle)
+                    Text(WQFilesDeviceInfo.summary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+
+                    if let group = health.groupID, !group.isEmpty {
+                        Text(group)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Text("无 App Group")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(SLTheme.danger)
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                statusIcon
+            }
 
             if !checking && (health.level == .failed || health.level == .warning) {
                 Text(health.detail)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if health.level == .failed {
+            }
+
+            HStack(spacing: 14) {
+                Button {
+                    onCheck()
+                } label: {
+                    HStack(spacing: 6) {
+                        if checking {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(checking ? "检查中…" : "快速检查")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(SLTheme.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(SLTheme.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(checking)
+
+                Button {
+                    onLog()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("日志")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 0)
+
+                if !checking && health.level == .failed {
                     Button {
                         onReset()
                     } label: {
@@ -73,7 +116,7 @@ struct WQFilesHeroCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private var tint: Color {
@@ -86,12 +129,54 @@ struct WQFilesHeroCard: View {
         }
     }
 
-    private var deviceLine: String {
-        let version = "iOS " + UIDevice.current.systemVersion
-        guard let group = health.groupID, !group.isEmpty else {
-            return version + " · 无 App Group"
+    private var statusIcon: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(tint.opacity(0.16))
+            if checking {
+                ProgressView()
+            } else {
+                Image(systemName: iconName)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
         }
-        return version + " · " + group
+        .frame(width: 58, height: 58)
+    }
+
+    private var iconName: String {
+        switch health.level {
+        case .checking: return "shield.lefthalf.filled"
+        case .ok: return "checkmark.shield.fill"
+        case .warning: return "exclamationmark.shield.fill"
+        case .failed: return "exclamationmark.shield.fill"
+        }
+    }
+}
+
+/// 设备信息（型号、系统版本、Build）。
+enum WQFilesDeviceInfo {
+    static var summary: String {
+        let version = "iOS " + UIDevice.current.systemVersion
+        let build = buildNumber.map { " (\($0))" } ?? ""
+        return "\(UIDevice.current.model) (\(machineIdentifier)) · \(version)\(build)"
+    }
+
+    private static var machineIdentifier: String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { raw in
+            let bytes = raw.prefix { $0 != 0 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+
+    private static var buildNumber: String? {
+        var size = 0
+        guard sysctlbyname("kern.osversion", nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("kern.osversion", &buffer, &size, nil, 0) == 0 else { return nil }
+        return String(cString: buffer)
     }
 }
 

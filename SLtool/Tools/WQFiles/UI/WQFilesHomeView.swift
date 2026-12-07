@@ -20,15 +20,18 @@ struct WQFilesHomeView: View {
     @State private var errorText: String?
     @State private var showGoToPath = false
     @State private var goToPath = ""
+    @State private var showLog = false
 
     private enum Route: Identifiable {
         case browse(URL, String)
         case wifi(URL, String)
+        case containers(WQFilesSystemRoot)
 
         var id: String {
             switch self {
             case .browse(let url, _): return "browse-\(url.path)"
             case .wifi(let url, _): return "wifi-\(url.path)"
+            case .containers(let root): return "containers-\(root.path)"
             }
         }
     }
@@ -88,8 +91,13 @@ struct WQFilesHomeView: View {
                                 Button("完成") { route = nil }
                             }
                         }
+                case .containers(let root):
+                    WQFilesContainerListView(root: root, onClose: { route = nil })
                 }
             }
+        }
+        .sheet(isPresented: $showLog) {
+            WQFilesLogView()
         }
         .alert("打不开这个位置", isPresented: Binding(get: { errorText != nil },
                                                       set: { if !$0 { errorText = nil } })) {
@@ -106,7 +114,8 @@ struct WQFilesHomeView: View {
             WQFilesHeroCard(health: health,
                             checking: checking,
                             onCheck: { Task { await refresh() } },
-                            onReset: { resetCache() })
+                            onReset: { resetCache() },
+                            onLog: { showLog = true })
                 .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                 .listRowBackground(Color.clear)
         }
@@ -245,7 +254,7 @@ struct WQFilesHomeView: View {
         } header: {
             Text("系统容器")
         } footer: {
-            Text("系统容器受 iOS 沙盒保护，个别目录在部分系统版本上可能无法列出内容。")
+            Text("iOS 26 无法直接授权系统容器父目录；点开后会列出子容器，进入哪一个就单独授权哪一个。")
                 .font(.system(size: 11))
         }
     }
@@ -498,12 +507,21 @@ struct WQFilesHomeView: View {
 
         Task.detached(priority: .userInitiated) {
             let path = WQFilesSandboxService.normalizePath(root.path)
-            guard WQFilesSandboxService.grant(path) else {
-                await finishOpen(error: WQFilesSandboxService.lastError() ?? "无法访问 \(root.title)")
+            if WQFilesSandboxService.grant(path),
+               (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil {
+                await present(path: path, title: root.title, wifi: wifi)
                 return
             }
-            await present(path: path, title: root.title, wifi: wifi)
+            // iOS 26 无法授权系统容器父目录，改为列出子容器，逐个打开。
+            WQFilesAccessLog.add("\(root.title)：父目录无法直接授权，改用容器列表")
+            await presentContainerList(root)
         }
+    }
+
+    @MainActor
+    private func presentContainerList(_ root: WQFilesSystemRoot) {
+        openingID = nil
+        route = .containers(root)
     }
 
     private func openRecent(_ item: WQFilesRecentItem) {
@@ -561,6 +579,7 @@ struct WQFilesHomeView: View {
     @MainActor
     private func finishOpen(error: String) {
         openingID = nil
+        WQFilesAccessLog.add("打开失败：\(error)")
         errorText = error
     }
 }

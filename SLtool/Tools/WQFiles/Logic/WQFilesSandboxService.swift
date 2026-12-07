@@ -16,56 +16,61 @@ enum WQFilesSandboxService {
         SLCrossAppAccess.appGroupIdentifier()
     }
 
-    /// 设备上已安装的 App。优先 LaunchServices，取不到时扫描容器目录兜底。
+    /// 设备上已安装的 App。
+    /// LaunchServices 列表在 iOS 26.5 上可能为空，因此再用 container manager
+    /// 直接枚举数据容器（不需要授权父目录），按 Bundle ID 合并。
     static func scanInstalledApps() -> [WQFilesSandboxApp] {
         let selfBundle = Bundle.main.bundleIdentifier
-        let installed = SLCrossAppAccess.installedApplications().compactMap { item -> WQFilesSandboxApp? in
-            guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty else { return nil }
-            if bundleID == selfBundle { return nil }
+        var byID: [String: WQFilesSandboxApp] = [:]
 
+        for item in SLCrossAppAccess.installedApplications() {
+            guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
+                  bundleID != selfBundle else { continue }
             let name = (item["name"] as? String) ?? bundleID
             let rawPath = item["dataPath"] as? String
             let path = rawPath.flatMap { $0.isEmpty ? nil : normalizePath($0) }
             let system = (item["system"] as? NSNumber)?.boolValue ?? bundleID.hasPrefix("com.apple.")
-            return WQFilesSandboxApp(bundleID: bundleID,
-                                     name: name,
-                                     dataPath: path,
-                                     isSystem: system)
+            byID[bundleID] = WQFilesSandboxApp(bundleID: bundleID,
+                                               name: name,
+                                               dataPath: path,
+                                               isSystem: system)
         }
-        if !installed.isEmpty { return installed }
-        return scanContainerDirectories(excluding: selfBundle)
+
+        for entry in containers(under: "/private/var/mobile/Containers/Data/Application") {
+            let bundleID = entry.identifier.isEmpty
+                ? (entry.path as NSString).lastPathComponent
+                : entry.identifier
+            guard bundleID != selfBundle else { continue }
+            if let existing = byID[bundleID], existing.dataPath != nil { continue }
+
+            let fallback = byID[bundleID]?.name ?? bundleID
+            let name = fallback == bundleID
+                ? (SLCrossAppAccess.localizedName(forBundleID: bundleID) ?? bundleID)
+                : fallback
+            byID[bundleID] = WQFilesSandboxApp(bundleID: bundleID,
+                                               name: name,
+                                               dataPath: entry.path,
+                                               isSystem: bundleID.hasPrefix("com.apple."))
+        }
+
+        return byID.values.sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
-    /// LaunchServices 不可用时的兜底：授权根目录后逐个读取容器元数据。
-    private static func scanContainerDirectories(excluding selfBundle: String?) -> [WQFilesSandboxApp] {
-        let root = "/private/var/mobile/Containers/Data/Application"
-        guard grant(root),
-              let names = try? FileManager.default.contentsOfDirectory(atPath: root) else {
-            return []
+    /// container manager 的完整容器表（路径 + 标识符）。
+    static func containerEntries() -> [WQFilesContainerEntry] {
+        SLCrossAppAccess.containerIdentifiers().map {
+            WQFilesContainerEntry(path: normalizePath($0.key), identifier: $0.value)
         }
-        var list: [WQFilesSandboxApp] = []
-        list.reserveCapacity(names.count)
-        for name in names {
-            autoreleasepool {
-                let path = root + "/" + name
-                guard let bundleID = bundleIdentifier(inContainer: path), bundleID != selfBundle else { return }
-                list.append(WQFilesSandboxApp(bundleID: bundleID,
-                                              name: bundleID,
-                                              dataPath: path,
-                                              isSystem: bundleID.hasPrefix("com.apple.")))
-            }
-        }
-        return list
     }
 
-    /// 容器里的元数据 plist 记录着真实 Bundle ID。
-    private static func bundleIdentifier(inContainer path: String) -> String? {
-        let metadata = path + "/.com.apple.mobile_container_manager.metadata.plist"
-        guard let data = FileManager.default.contents(atPath: metadata),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            return nil
-        }
-        return plist["MCMMetadataIdentifier"] as? String
+    /// 某个系统容器父目录下的全部容器。
+    static func containers(under parent: String) -> [WQFilesContainerEntry] {
+        let root = normalizePath(parent)
+        return containerEntries()
+            .filter { ($0.path as NSString).deletingLastPathComponent == root }
+            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
     /// 数据容器路径：先用枚举结果，缺失时向 containermanager 再查一次。
@@ -91,14 +96,20 @@ enum WQFilesSandboxService {
     /// 重置访问缓存；成功返回 nil，失败返回原因。
     @discardableResult
     static func resetAccessCache() -> String? {
-        if SLCrossAppAccess.resetAccessCache() { return nil }
-        return SLCrossAppAccess.lastError() ?? "重置访问缓存失败"
+        if SLCrossAppAccess.resetAccessCache() {
+            WQFilesAccessLog.add("重置访问缓存：成功")
+            return nil
+        }
+        let reason = SLCrossAppAccess.lastError() ?? "重置访问缓存失败"
+        WQFilesAccessLog.add("重置访问缓存：失败 · \(reason)")
+        return reason
     }
 
     /// 首次进入的访问检查：抽样真实的 App 容器，能打开才算通过。
     static func healthCheck(using apps: [WQFilesSandboxApp]? = nil, sampleLimit: Int = 8) -> WQFilesHealth {
         let group = groupIdentifier
         guard let group else {
+            WQFilesAccessLog.add("检查：缺少 App Group")
             return WQFilesHealth(level: .failed,
                                  title: "缺少 App Group",
                                  detail: "当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。",
@@ -108,6 +119,7 @@ enum WQFilesSandboxService {
                                  sampled: 0)
         }
         if let reason = unavailableReason() {
+            WQFilesAccessLog.add("检查失败：\(reason) · group=\(group)")
             return WQFilesHealth(level: .failed,
                                  title: "访问检查失败",
                                  detail: reason,
@@ -120,9 +132,10 @@ enum WQFilesSandboxService {
         let list = apps ?? scanInstalledApps()
         let containers = list.compactMap { dataPath(for: $0) }.filter { !$0.isEmpty }
         guard !containers.isEmpty else {
+            WQFilesAccessLog.add("检查失败：没有可访问的 App 容器 · group=\(group)")
             return WQFilesHealth(level: .failed,
                                  title: "没有找到其他 App 的容器",
-                                 detail: "LaunchServices 与容器目录都没有返回可访问的 App。可以点「重置访问缓存」后重新检查。",
+                                 detail: "LaunchServices 与容器管理器都没有返回可访问的 App。可以点「重置访问缓存」后重新检查。",
                                  groupID: group,
                                  appCount: list.count,
                                  opened: 0,
@@ -137,6 +150,7 @@ enum WQFilesSandboxService {
                 opened += 1
             }
         }
+        WQFilesAccessLog.add("检查：应用 \(list.count) 个 · 抽样 \(sample.count) · 成功 \(opened) · group=\(group)")
 
         if opened == 0 {
             return WQFilesHealth(level: .failed,

@@ -77,6 +77,23 @@ static NSString *SLErrnoText(void) {
     return [NSString stringWithUTF8String:strerror(errno)] ?: @"未知错误";
 }
 
+/// 把 worse_query 的错误码翻译成能看懂的原因，界面直接展示。
+static NSString *SLTokenErrorText(int64_t code) {
+    switch (code) {
+        case -1: return @"没有 App Group 或找不到容器目录";
+        case -2: return @"系统容器管理器接口不可用";
+        case -3: return @"无法创建容器查询";
+        case -4: return @"访问缓存或锁不可用";
+        case -5: return @"访问现场异常，已尝试自动修复";
+        case -6: return @"容器管理器没有签发 token";
+        case -7: return @"签发的 token 无法生效";
+        case -8: return @"token 已签发但目标仍然打不开";
+        case -9: return @"token 查询异常";
+        case -10: return @"无法创建 App Group 标识";
+        default: return @"申请访问权限失败";
+    }
+}
+
 #pragma mark - 路径
 
 /// 只处理 Apple 文档里的 /var 别名，避免把 '..' 之类提前标准化后绕过校验。
@@ -147,6 +164,7 @@ typedef void *(*SLCQResult)(void *);
 typedef void (*SLCQFree)(void *);
 typedef char *(*SLCQCopyToken)(void *);
 typedef const char *(*SLCOGetPath)(void *);
+typedef const char *(*SLCOGetId)(void *);
 typedef void (*SLCQIterate)(void *, bool (^)(void *));
 typedef int64_t (*SLSandboxConsume)(const char *);
 typedef int (*SLSandboxRelease)(int64_t);
@@ -163,6 +181,7 @@ typedef struct {
     SLCQFree freeQuery;
     SLCQCopyToken copyToken;
     SLCOGetPath getPath;
+    SLCOGetId getIdentifier;
     SLCQIterate iterate;
     SLSandboxConsume consume;
     SLSandboxRelease release;
@@ -186,6 +205,10 @@ static SLCQAPI *SLContainerAPI(void) {
             api.freeQuery = (SLCQFree)dlsym(api.handle, "container_query_free");
             api.copyToken = (SLCQCopyToken)dlsym(api.handle, "container_copy_sandbox_token");
             api.getPath = (SLCOGetPath)dlsym(api.handle, "container_object_get_path");
+            api.getIdentifier = (SLCOGetId)dlsym(api.handle, "container_object_get_identifier");
+            if (!api.getIdentifier) {
+                api.getIdentifier = (SLCOGetId)dlsym(api.handle, "container_result_get_identifier");
+            }
             api.iterate = (SLCQIterate)dlsym(api.handle, "container_query_iterate_results_sync");
         }
         api.consume = (SLSandboxConsume)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
@@ -904,7 +927,7 @@ static int64_t SLGrantQuery(NSString *path, BOOL altFlags, NSString **errorOut) 
             return YES;
         }
 
-        SLSetError(@"%@（错误码 %lld）", error ?: @"申请访问权限失败", (long long)handle);
+        SLSetError(@"%@（错误码 %lld）", error ?: SLTokenErrorText(handle), (long long)handle);
         return NO;
     } @finally {
         [SLLock() unlock];
@@ -1087,6 +1110,63 @@ static int64_t SLGrantQuery(NSString *path, BOOL altFlags, NSString **errorOut) 
         return [a[@"name"] localizedStandardCompare:b[@"name"]];
     }];
     return result;
+}
+
++ (nullable NSString *)localizedNameForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return nil;
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+    SEL factory = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    if (!proxyClass || ![proxyClass respondsToSelector:factory]) return nil;
+    id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyClass, factory, bundleID);
+    if (!proxy) return nil;
+    @try {
+        id name = [proxy valueForKey:@"localizedName"];
+        if ([name isKindOfClass:NSString.class] && [(NSString *)name length]) return name;
+    } @catch (NSException *exception) {
+        // 这个版本没有该属性。
+    }
+    return nil;
+}
+
++ (NSDictionary<NSString *, NSString *> *)containerIdentifiers {
+    static NSDictionary *cached = nil;
+    static CFAbsoluteTime cachedAt = 0;
+    @synchronized (self) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (cached && now - cachedAt < 30) return cached;
+
+        NSMutableDictionary *map = [NSMutableDictionary dictionary];
+        SLCQAPI *api = SLContainerAPI();
+        if (api && api->iterate && api->getPath) {
+            // 与 WQFiles 相同：遍历 1~14 类容器（App、插件、守护进程、App Group、应用包等）。
+            for (uint64_t cls = 1; cls <= 14; cls++) {
+                void *query = api->create();
+                if (!query) continue;
+                @try {
+                    api->setClass(query, cls);
+                    api->iterate(query, ^bool(void *object) {
+                        if (!object) return true;
+                        const char *rawPath = api->getPath(object);
+                        const char *rawID = api->getIdentifier ? api->getIdentifier(object) : NULL;
+                        if (!rawPath || !rawPath[0]) return true;
+                        NSString *path = SLNormalize([NSString stringWithUTF8String:rawPath] ?: @"");
+                        if (!path.length) return true;
+                        NSString *identifier = (rawID && rawID[0])
+                            ? ([NSString stringWithUTF8String:rawID] ?: @"")
+                            : @"";
+                        if (!map[path]) map[path] = identifier;
+                        return true;
+                    });
+                } @finally {
+                    api->freeQuery(query);
+                }
+            }
+        }
+
+        cached = map.copy;
+        cachedAt = now;
+        return cached;
+    }
 }
 
 @end

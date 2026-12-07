@@ -37,6 +37,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// 拿不到列表时返回空数组，界面应回退到扫描容器目录。
 + (NSArray<NSDictionary<NSString *, id> *> *)installedApplications;
 
+/// 用 container manager 直接列出所有容器（路径 → 标识符）。
+/// iOS 26 上父目录无法授权，必须靠这份列表才能看到其他 App 的容器。
++ (NSDictionary<NSString *, NSString *> *)containerIdentifiers;
+
+/// 通过 LaunchServices 取单个 App 的显示名（列表接口失效时的补充）。
++ (nullable NSString *)localizedNameForBundleID:(NSString *)bundleID;
+
 /// 为目标路径申请 sandbox token。成功返回 YES，之后 NSFileManager 可直接访问。
 + (BOOL)grantAccessToPath:(NSString *)path;
 
