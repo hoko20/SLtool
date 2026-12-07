@@ -514,8 +514,8 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
         }
     }
     [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        NSString *an = a[@"name"].length ? a[@"name"] : a[@"path"].lastPathComponent;
-        NSString *bn = b[@"name"].length ? b[@"name"] : b[@"path"].lastPathComponent;
+        NSString *an = ((NSString *)a[@"name"]).length ? (NSString *)a[@"name"] : ((NSString *)a[@"path"]).lastPathComponent;
+        NSString *bn = ((NSString *)b[@"name"]).length ? (NSString *)b[@"name"] : ((NSString *)b[@"path"]).lastPathComponent;
         return [an localizedStandardCompare:bn];
     }];
     SLPersistNameCache();
