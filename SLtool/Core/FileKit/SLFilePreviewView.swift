@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVKit
+import ImageIO
 import QuickLook
 import SQLite3
 import UniformTypeIdentifiers
@@ -138,11 +139,13 @@ struct SLFilePreviewView: View {
     // MARK: - 图片
 
     @State private var zoom: CGFloat = 1
+    @State private var previewImage: UIImage?
+    @State private var imageFailed = false
 
     private var imageView: some View {
         ScrollView([.horizontal, .vertical]) {
-            if let image = UIImage(contentsOfFile: url.path) {
-                Image(uiImage: image)
+            if let previewImage {
+                Image(uiImage: previewImage)
                     .resizable()
                     .scaledToFit()
                     .scaleEffect(zoom)
@@ -153,10 +156,33 @@ struct SLFilePreviewView: View {
                         withAnimation { zoom = zoom > 1 ? 1 : 2.5 }
                     }
                     .padding(12)
-            } else {
+            } else if imageFailed {
                 SLEmptyState(icon: "photo", title: "无法解码", message: "这张图片可能已损坏")
+            } else {
+                ProgressView().padding(40)
             }
         }
+        .task(id: url) {
+            let loaded = await Self.downsample(url)
+            previewImage = loaded
+            imageFailed = loaded == nil
+        }
+    }
+
+    /// 按最长边 4096 像素解码，避免超大照片整份读进内存。
+    private static func downsample(_ url: URL) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 4096
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return nil
+            }
+            return UIImage(cgImage: cgImage)
+        }.value
     }
 
     // MARK: - 读取
@@ -164,55 +190,101 @@ struct SLFilePreviewView: View {
     private func load() {
         guard !loaded else { return }
         loaded = true
+        let target = url
+        // 磁盘读取和 plist 解析都放到后台：大文件在主线程解析会直接卡死界面。
+        Task.detached(priority: .userInitiated) {
+            let inspected = Self.inspect(target)
+            await MainActor.run { self.apply(inspected) }
+        }
+    }
+
+    private struct Inspected {
+        var kind: Kind
+        var text = ""
+        var large = false
+    }
+
+    private func apply(_ inspected: Inspected) {
+        kind = inspected.kind
+        text = inspected.text
+        originalText = inspected.text
+        largeText = inspected.large
+    }
+
+    private static func inspect(_ url: URL) -> Inspected {
         let ext = url.pathExtension.lowercased()
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
 
         if ["png", "jpg", "jpeg", "heic", "gif", "webp", "tiff"].contains(ext) {
-            kind = .image
-            return
+            return Inspected(kind: .image)
         }
         if ["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aac", "flac"].contains(ext) {
-            kind = .media
-            return
+            return Inspected(kind: .media)
         }
         if ["sqlite", "db", "sqlite3"].contains(ext) || hasSQLiteHeader(url) {
-            kind = .sqlite
-            return
+            return Inspected(kind: .sqlite)
         }
+
         if ext == "plist" {
             if hasBinaryPlistHeader(url) {
-                kind = .plistBinary
-                let data = (try? Data(contentsOf: url)) ?? Data()
-                if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
-                   let xml = try? PropertyListSerialization.data(fromPropertyList: plist,
-                                                                 format: .xml,
-                                                                 options: 0) {
-                    text = String(decoding: xml, as: UTF8.self)
-                } else {
-                    text = "无法解析这个 plist"
+                // 二进制 plist 会整份展开成 XML，体积可能放大几十倍。
+                guard size <= 1_000_000 else {
+                    return Inspected(kind: .plistBinary,
+                                     text: "这个 plist 有 \(sizeText(size))，已跳过解析以避免卡死。",
+                                     large: true)
                 }
-            } else {
-                kind = .text
-                text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-                originalText = text
-                largeText = text.utf8.count > 2_000_000
+                let data = (try? Data(contentsOf: url)) ?? Data()
+                guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+                      let xml = try? PropertyListSerialization.data(fromPropertyList: plist,
+                                                                    format: .xml,
+                                                                    options: 0) else {
+                    return Inspected(kind: .plistBinary, text: "无法解析这个 plist", large: true)
+                }
+                let converted = String(decoding: xml, as: UTF8.self)
+                return Inspected(kind: .plistBinary,
+                                 text: limited(converted, limit: 512 * 1024),
+                                 large: converted.utf8.count > 512 * 1024)
             }
-            return
+            let (text, truncated) = loadText(url, size: size)
+            return Inspected(kind: .text, text: text, large: truncated)
         }
 
-        let isText = isLikelyText(url, size: size)
-        if isText {
-            kind = .text
-            text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            originalText = text
-            largeText = text.utf8.count > 2_000_000
-        } else {
-            kind = .binary
+        if isLikelyText(url) {
+            let (text, truncated) = loadText(url, size: size)
+            return Inspected(kind: .text, text: text, large: truncated)
         }
+        return Inspected(kind: .binary)
     }
 
-    private func isLikelyText(_ url: URL, size: Int64) -> Bool {
+    private static let textPreviewLimit = 256 * 1024
+    private static let textFullLimit: Int64 = 2_000_000
+
+    /// 小文件整份读取；大文件只读前 256KB，避免把几 MB 文本塞进 TextEditor。
+    private static func loadText(_ url: URL, size: Int64) -> (String, Bool) {
+        guard size > textFullLimit else {
+            return ((try? String(contentsOf: url, encoding: .utf8)) ?? "", false)
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return ("", true)
+        }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: textPreviewLimit)) ?? Data()
+        var text = String(decoding: data, as: UTF8.self)
+        text += "\n\n… 文件较大（\(sizeText(size))），只显示前 256 KB。"
+        return (text, true)
+    }
+
+    private static func limited(_ text: String, limit: Int) -> String {
+        guard text.utf8.count > limit else { return text }
+        return String(text.prefix(limit / 2)) + "\n\n… 内容较大，已截断显示。"
+    }
+
+    private static func sizeText(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private static func isLikelyText(_ url: URL) -> Bool {
         let textExtensions = ["txt", "log", "md", "json", "xml", "yml", "yaml", "html", "css",
                               "js", "ts", "swift", "m", "mm", "h", "c", "cpp", "sh", "py",
                               "conf", "ini", "csv", "strings", "entitlements"]
@@ -225,14 +297,14 @@ struct SLFilePreviewView: View {
         return String(data: data, encoding: .utf8) != nil
     }
 
-    private func hasSQLiteHeader(_ url: URL) -> Bool {
+    private static func hasSQLiteHeader(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         let data = (try? handle.read(upToCount: 16)) ?? Data()
         return data.starts(with: Data("SQLite format 3".utf8))
     }
 
-    private func hasBinaryPlistHeader(_ url: URL) -> Bool {
+    private static func hasBinaryPlistHeader(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         let data = (try? handle.read(upToCount: 8)) ?? Data()

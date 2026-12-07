@@ -22,8 +22,8 @@ struct SLFileBrowserView: View {
     @State private var query = ""
     @State private var searchResults: [SLFileEntry] = []
     @State private var searching = false
-    @State private var sort: SLFileSort = .name
-    @State private var ascending = true
+    @State private var sort: SLFileSort = .date
+    @State private var ascending = false
     @State private var showHidden = false
     @State private var selectMode = false
     @State private var selection: Set<URL> = []
@@ -171,11 +171,10 @@ struct SLFileBrowserView: View {
             Button("保存") { rename() }
             Button("取消", role: .cancel) { renameTarget = nil }
         }
-        .confirmationDialog("删除选中的 \(selection.count) 项？",
-                            isPresented: $confirmDelete,
-                            titleVisibility: .visible) {
-            Button(trash == nil ? "删除" : "移到回收站", role: .destructive) { deleteSelection() }
+        .alert(trash == nil ? "删除选中的 \(selection.count) 项？" : "移到回收站？",
+               isPresented: $confirmDelete) {
             Button("取消", role: .cancel) {}
+            Button(trash == nil ? "删除" : "移到回收站", role: .destructive) { deleteSelection() }
         } message: {
             Text(trash == nil ? "删除后无法恢复。" : "文件会移到回收站，7 天后自动清理。")
         }
@@ -420,20 +419,20 @@ struct SLFileBrowserView: View {
                     }
 
                     Menu {
-                        ForEach(SLFileSort.allCases) { item in
-                            Button {
-                                sort = item
-                                reload()
-                            } label: {
-                                Label(sort == item ? "\(item.title)  ✓" : item.title,
-                                      systemImage: "arrow.up.arrow.down")
+                        // 用 Picker 代替手写 ✓，避免菜单里同时出现两个勾选状态。
+                        Picker("排序方式", selection: $sort) {
+                            ForEach(SLFileSort.allCases) { item in
+                                Text(item.title).tag(item)
                             }
                         }
+                        .pickerStyle(.inline)
+
                         Button {
                             ascending.toggle()
                             reload()
                         } label: {
-                            Label(ascending ? "升序  ✓" : "降序", systemImage: ascending ? "arrow.up" : "arrow.down")
+                            Label(ascending ? "改为降序" : "改为升序",
+                                  systemImage: ascending ? "arrow.down" : "arrow.up")
                         }
                     } label: {
                         Label("排序", systemImage: "arrow.up.arrow.down")

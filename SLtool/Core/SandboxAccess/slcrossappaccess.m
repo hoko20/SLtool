@@ -65,6 +65,21 @@ static NSString *SLDisplayName(NSString *identifier) {
         } @catch (__unused NSException *exception) {
         }
     }
+
+    // 名称库不可用时，直接读 App 包里的 Info.plist。
+    NSString *bundlePath = wq_bundle_path_for_id(identifier);
+    if (!bundlePath.length && [identifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+        bundlePath = NSBundle.mainBundle.bundlePath;
+    }
+    if (bundlePath.length) {
+        NSString *infoPath = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
+        NSString *display = info[@"CFBundleDisplayName"];
+        if (![display isKindOfClass:NSString.class] || !display.length) {
+            display = info[@"CFBundleName"];
+        }
+        if ([display isKindOfClass:NSString.class] && display.length) return display;
+    }
     return name.length ? name : identifier;
 }
 
@@ -74,7 +89,7 @@ static BOOL SLConfirmFullScan(NSString *what, int64_t ids, double seconds) {
     return YES;
 }
 
-static void SLForwardScanProgress(int64_t done, int64_t total, BOOL finished) {
+static void SLForwardScanProgress(int64_t done, int64_t total, NSUInteger found, BOOL finished) {
     double fraction = total > 0
         ? MIN(1.0, MAX(0.0, (double)done / (double)total))
         : (finished ? 1.0 : 0.0);
@@ -82,15 +97,21 @@ static void SLForwardScanProgress(int64_t done, int64_t total, BOOL finished) {
     [gProgressLock lock];
     block = gProgressBlock;
     [gProgressLock unlock];
-    if (block) block(fraction, 0);
+    if (block) block(fraction, found);
+}
+
+static void SLScanProgressHook(int64_t done, int64_t total, BOOL finished) {
+    SLForwardScanProgress(done, total, 0, finished);
 }
 
 __attribute__((constructor))
 static void SLCrossAppAccessBootstrap(void) {
     (void)SLStateLock();
+    // 和 WQtool 一样打开 Assets.car 图标解析，否则只有系统 App 能显示图标。
+    XCTSetCatalogIconsEnabled(YES);
     wq_set_container_label_resolver(wq_bundle_id_for_container);
     wq_set_container_list_provider(wq_ls_container_paths);
-    wq_set_full_scan_ui(SLConfirmFullScan, SLForwardScanProgress);
+    wq_set_full_scan_ui(SLConfirmFullScan, SLScanProgressHook);
 }
 
 @implementation SLCrossAppAccess
@@ -169,7 +190,7 @@ static void SLCrossAppAccessBootstrap(void) {
                                                   0,
                                                   nil,
                                                   ^(int64_t done, int64_t total, NSUInteger found) {
-            SLForwardScanProgress(done, total, NO);
+            SLForwardScanProgress(done, total, found, NO);
         });
 
         [SLStateLock() lock];

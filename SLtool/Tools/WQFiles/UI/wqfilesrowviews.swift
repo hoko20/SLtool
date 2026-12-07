@@ -368,40 +368,6 @@ struct WQFilesFavoriteRow: View {
     }
 }
 
-/// 缓存清理列表行：真实图标、应用名、缓存与临时文件占用、选中状态。
-struct WQFilesCacheRow: View {
-    let item: WQFilesCacheItem
-    let selected: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            WQFilesAppIcon(bundleID: item.bundleID, size: 38)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.name)
-                    .font(.system(size: 14, weight: .medium))
-                    .lineLimit(1)
-                Text("缓存 \(WQFilesPathText.size(item.cacheBytes)) · 临时 \(WQFilesPathText.size(item.tempBytes))")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 6)
-
-            Text(WQFilesPathText.size(item.totalBytes))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(selected ? SLTheme.accent : Color.secondary)
-
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 19))
-                .foregroundStyle(selected ? SLTheme.accent : Color(uiColor: .tertiaryLabel))
-        }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-    }
-}
-
 /// 路径 / 体积的展示格式。
 enum WQFilesPathText {
     static func short(_ path: String) -> String {
