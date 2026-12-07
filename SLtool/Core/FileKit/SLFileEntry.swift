@@ -16,6 +16,18 @@ struct SLFileEntry: Identifiable, Hashable {
         isDirectory ? "文件夹" : ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
+    /// 列表副标题：大小 + 修改时间。日期格式化器只建一次，滚动时不重复分配。
+    private static let detailDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
+    var detailText: String {
+        guard let modified else { return sizeText }
+        return "\(sizeText) · \(Self.detailDateFormatter.string(from: modified))"
+    }
+
     var icon: String {
         if isDirectory { return "folder.fill" }
         switch url.pathExtension.lowercased() {

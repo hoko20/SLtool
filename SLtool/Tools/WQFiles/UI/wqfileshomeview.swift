@@ -77,7 +77,8 @@ struct WQFilesHomeView: View {
                                       WQFilesRecentStore.add(path: opened.path,
                                                              title: opened.lastPathComponent)
                                       recents = WQFilesRecentStore.items
-                                  })
+                                  },
+                                  enablesFavorite: true)
             case .wifi(let url, let title):
                 SLWiFiShareView(root: url)
                     .navigationTitle(title)

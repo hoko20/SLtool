@@ -2485,6 +2485,35 @@ static void wq_discover_ls_store_in_background(fsid_t fsid)
     });
 }
 
+// 名称库只认记住的数据库路径；后台发现是异步的，签名环境下经常来不及完成。
+// 冷启动时同步定位一次（同一套有界 inode 搜索，最多 20 秒），成功后第三方 App
+// 的真实名称、Bundle 路径与图标立即可用。失败沿用 24 小时冷却，避免反复重扫。
+BOOL wq_ensure_ls_store_for_names(void)
+{
+    if (!gContainerListProvider) return NO;
+    if (gContainerListProvider(nil).count >= 2) return YES;
+
+    NSDate *missed = [NSUserDefaults.standardUserDefaults objectForKey:kWQStoreDiscoveryMissKey];
+    if ([missed isKindOfClass:NSDate.class] && fabs(missed.timeIntervalSinceNow) < 24 * 60 * 60) return NO;
+
+    struct statfs sfs;
+    if (statfs("/private/var/mobile", &sfs) != 0) return NO;
+    fsid_t fsid = sfs.f_fsid;
+    int64_t probe = 0;
+    int64_t maxInode = wq_volume_max_inode(fsid, &probe);
+    if (maxInode <= 0) return NO;
+
+    NSString *store = wq_scan_for_ls_store(fsid, maxInode, QOS_CLASS_USER_INITIATED, nil);
+    NSUInteger listed = store ? gContainerListProvider(store).count : 0;
+    if (listed < 2) {
+        [NSUserDefaults.standardUserDefaults setObject:NSDate.date forKey:kWQStoreDiscoveryMissKey];
+        wq_log(@"names: LaunchServices database not found synchronously");
+        return NO;
+    }
+    wq_log(@"names: LaunchServices database ready by id (%lu containers)", (unsigned long)listed);
+    return YES;
+}
+
 // The LaunchServices database keeps containers of earlier installs that no
 // longer exist. Drop those (lstat says ENOENT even without access); keep
 // anything that exists or can't be checked.

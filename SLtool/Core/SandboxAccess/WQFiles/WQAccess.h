@@ -240,6 +240,10 @@ void wq_full_scan_stop(void);
 BOOL wq_full_scan_was_declined(void);
 void wq_set_container_list_provider(NSArray<NSString *> *_Nullable (*_Nullable provider)(NSString *_Nullable storeHint));
 void wq_set_container_label_resolver(NSString *_Nullable (*_Nullable resolver)(NSString *path));
+// 同步定位 LaunchServices 名称数据库（复用后台发现同一套 inode 搜索，最多 20 秒）。
+// 名称库只认记住的数据库路径；后台发现是异步且会失败的，冷启动后调用一次可让
+// 第三方 App 的真实名称立即可用。失败后沿用原有的 24 小时冷却，不重复耗时搜索。
+BOOL wq_ensure_ls_store_for_names(void);
 
 // Backups of overwritten or deleted files, mirrored by original path.
 NSString *wq_backup_root(void);

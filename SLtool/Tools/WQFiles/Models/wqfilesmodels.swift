@@ -37,6 +37,11 @@ struct WQFilesContainerEntry: Identifiable, Hashable {
         if !identifier.isEmpty { return identifier }
         return (path as NSString).lastPathComponent
     }
+
+    /// 系统 App / 系统 App Group 归到「系统」，其余算第三方。
+    var isSystemApp: Bool {
+        identifier.hasPrefix("com.apple.") || identifier.hasPrefix("group.com.apple.")
+    }
 }
 
 /// 最近打开的沙盒位置。

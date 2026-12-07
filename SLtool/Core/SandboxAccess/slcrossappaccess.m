@@ -300,6 +300,11 @@ static void SLCrossAppAccessBootstrap(void) {
             SLForwardScanProgress(done, total, found, NO);
         });
 
+        // 名称库只认记住的 LaunchServices 数据库路径；后台发现是异步的，签名环境下
+        // 经常来不及完成，第三方 App 就只剩 Bundle ID。在扫描线程同步补一次定位，
+        // 成功一次后路径会持久化，之后进页面零额外开销。
+        (void)wq_ensure_ls_store_for_names();
+
         [SLStateLock() lock];
         gScannedPaths = [paths copy] ?: @[];
         [SLStateLock() unlock];
@@ -551,11 +556,26 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     return ok;
 }
 
+/// 对齐 WQtool 的 forgetLaunchServicesStore：清掉记住的数据库位置与各类冷却，
+/// 让下一次扫描重新定位名称库。名字缓存也一起清空，避免重置后仍显示旧解析结果。
++ (void)forgetLaunchServicesStore {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:@"WQLaunchServicesStore"];
+    [defaults removeObjectForKey:@"WQLaunchServicesStoreMissedAt"];
+    wq_display_names_reset_miss();
+    wq_enumerate_invalidate();
+    [SLStateLock() lock];
+    [gNameCache removeAllObjects];
+    [SLStateLock() unlock];
+    SLPersistNameCache();
+    [self clearContainerRootCache];
+}
+
 + (BOOL)resetAccessCache {
     NSString *reason = nil;
     if (wq_reset_access_cache(&reason)) {
         SLSetLastError(nil);
-        [self clearContainerRootCache];
+        [self forgetLaunchServicesStore];
         return YES;
     }
     SLSetLastError(reason ?: @"重置访问缓存失败");

@@ -59,6 +59,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 清空系统容器列表缓存（重置访问缓存后调用）。
 + (void)clearContainerRootCache;
 
+/// 清除记住的 LaunchServices 数据库位置与名称缓存，下次扫描重新定位（对齐 WQtool）。
++ (void)forgetLaunchServicesStore;
+
 /// 确保 LaunchServices 名称库已加载（读磁盘，调用方应放在后台线程）。
 + (void)loadDisplayNamesIfNeeded;
 

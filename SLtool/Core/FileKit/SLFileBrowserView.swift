@@ -16,6 +16,8 @@ struct SLFileBrowserView: View {
     var onOpen: ((URL) -> Void)?
     /// 以 sheet 形式使用时传关闭动作，顶部会显示「完成」。
     var onClose: (() -> Void)?
+    /// WQFiles 传 true：长按文件/文件夹可收藏到首页，便于快速定位应用数据路径。
+    var enablesFavorite: Bool = false
 
     @State private var currentURL: URL
     @State private var entries: [SLFileEntry] = []
@@ -59,7 +61,8 @@ struct SLFileBrowserView: View {
          trash: URL? = nil,
          initialURL: URL? = nil,
          onOpen: ((URL) -> Void)? = nil,
-         onClose: (() -> Void)? = nil) {
+         onClose: (() -> Void)? = nil,
+         enablesFavorite: Bool = false) {
         self.root = root
         self.title = title
         self.allowsEditing = allowsEditing
@@ -67,6 +70,7 @@ struct SLFileBrowserView: View {
         self.initialURL = initialURL
         self.onOpen = onOpen
         self.onClose = onClose
+        self.enablesFavorite = enablesFavorite
         _currentURL = State(initialValue: initialURL ?? root)
     }
 
@@ -268,7 +272,7 @@ struct SLFileBrowserView: View {
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
                     if query.isEmpty {
-                        Text(entry.sizeText)
+                        Text(entry.detailText)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
                     } else {
@@ -305,6 +309,17 @@ struct SLFileBrowserView: View {
 
     @ViewBuilder
     private func contextMenu(_ entry: SLFileEntry) -> some View {
+        if enablesFavorite {
+            Button {
+                let added = WQFilesFavoriteStore.toggle(path: entry.url.path, title: entry.name)
+                show(added ? "已收藏，可在 WQFiles 首页快速打开" : "已取消收藏")
+            } label: {
+                Label(WQFilesFavoriteStore.contains(entry.url.path) ? "取消收藏" : "收藏路径",
+                      systemImage: WQFilesFavoriteStore.contains(entry.url.path) ? "star.slash" : "star")
+            }
+            Divider()
+        }
+
         Button {
             info = entry
         } label: {

@@ -14,6 +14,14 @@ struct WQFilesContainerListView: View {
     @State private var openingID: String?
     @State private var errorText: String?
     @State private var route: ChildRoute?
+    /// 应用数据页的第三方 / 系统分类，其它系统容器入口不显示分段。
+    @State private var category: Category = .all
+
+    private enum Category: String, CaseIterable {
+        case all = "全部"
+        case thirdParty = "第三方"
+        case system = "系统"
+    }
 
     private struct ChildRoute: Identifiable, Hashable {
         let url: URL
@@ -25,6 +33,15 @@ struct WQFilesContainerListView: View {
 
     var body: some View {
         List {
+            if isAppDataRoot {
+                Section {
+                    Picker("分类", selection: $category) {
+                        ForEach(Category.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+
             if loading {
                 Section {
                     HStack(spacing: 8) {
@@ -101,7 +118,8 @@ struct WQFilesContainerListView: View {
                                   onOpen: { opened in
                                       WQFilesRecentStore.add(path: opened.path,
                                                              title: opened.lastPathComponent)
-                                  })
+                                  },
+                                  enablesFavorite: true)
             }
         }
         .alert("打不开这个容器", isPresented: Binding(get: { errorText != nil },
@@ -112,9 +130,21 @@ struct WQFilesContainerListView: View {
         }
     }
 
+    private var isAppDataRoot: Bool {
+        root.path.contains("/Data/Application")
+    }
+
     private var filtered: [WQFilesContainerEntry] {
-        guard !query.isEmpty else { return entries }
-        return entries.filter {
+        var result = entries
+        if isAppDataRoot {
+            switch category {
+            case .thirdParty: result = result.filter { !$0.isSystemApp }
+            case .system: result = result.filter { $0.isSystemApp }
+            case .all: break
+            }
+        }
+        guard !query.isEmpty else { return result }
+        return result.filter {
             $0.displayName.localizedCaseInsensitiveContains(query) ||
             $0.path.localizedCaseInsensitiveContains(query)
         }
