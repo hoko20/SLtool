@@ -416,7 +416,7 @@ static NSString *SLContainerManagerGroupPath(NSString *group) {
 static NSString *const SLSwapMarker = @".sl-caches-swap.plist";
 static NSString *const SLSwapMarkerTemp = @".sl-caches-swap.plist.tmp";
 static NSString *const SLSwapSaved = @".sl-caches-preserved";
-static NSString *const SLSwapLock = ".sl-caches-lock";
+static NSString *const SLSwapLock = @".sl-caches-lock";
 
 /// 读取并校验交换标记；损坏或字段缺失返回 nil。
 static NSDictionary *SLReadMarker(NSString *path) {
