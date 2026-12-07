@@ -120,7 +120,13 @@ struct WQFilesCacheView: View {
     private struct SmallAction: View {
         let system: String
         let title: String
-        var action: () -> Void
+        let action: () -> Void
+
+        init(system: String, title: String, action: @escaping () -> Void) {
+            self.system = system
+            self.title = title
+            self.action = action
+        }
 
         var body: some View {
             Button(action: action) {
