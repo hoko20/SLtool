@@ -3,8 +3,14 @@
 //  SLtool
 //
 //  worse_query 的精简移植（原始技术：Taj C / forcequitOS，GPL-3.0-or-later）。
-//  只保留本 App 需要的部分：App Group 定位、Caches 交换与恢复、token 查询、
-//  以及按 Bundle ID 查数据容器路径。
+//
+//  与 WQFiles 对齐的关键点：
+//   1. App Group 根目录以「token 实际覆盖的路径」为准（LiveContainer 下
+//      NSFileManager 返回的目录只是替身，交换它不会生效）。
+//   2. 交换现场（marker + 保留目录 + 符号链接）记录设备号和 inode，
+//      恢复时严格校验；中途被杀也能在下次启动修复。
+//   3. 现场被其他进程弄乱时自动重置一次再重试，避免「一次失败永久失败」。
+//   4. token 签发后用 open 验证真的能打开，否则换一组 flags 重试。
 //
 
 #import "SLCrossAppAccess.h"
@@ -13,12 +19,26 @@
 #import <objc/message.h>
 #import <stdarg.h>
 #import <string.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <limits.h>
 #import <sys/file.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
-// libxpc 在 iOS SDK 里没有独立的 tbd（属于 libSystem），
-// 这里全部用 dlsym 调用，避免链接期依赖。
+typedef struct __SecTask *SecTaskRef;
+extern SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator);
+extern CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef task,
+                                                CFStringRef entitlement,
+                                                CFErrorRef *error);
+
+@interface SLCrossAppAccess ()
++ (nullable NSString *)groupRootPath;
++ (BOOL)resetAccessCacheInternal:(NSString **)errorOut;
+@end
+
+#pragma mark - libxpc（全部 dlsym，避免链接期依赖）
+
 typedef void *(*SLXPCStringCreate)(const char *);
 
 static void *SLNewXPCString(NSString *value) {
@@ -31,18 +51,9 @@ static void *SLNewXPCString(NSString *value) {
             ? (SLXPCStringCreate)dlsym(handle, "xpc_string_create")
             : (SLXPCStringCreate)dlsym(RTLD_DEFAULT, "xpc_string_create");
     });
-    // 这些字符串对象在查询完成后由系统侧持有；参照原实现不主动释放，
-    // 每次授权只泄漏几十字节，换来更稳的兼容性。
+    // 这些字符串对象由系统侧持有；参照原实现不主动释放，每次授权只占几十字节。
     return create ? create(value.UTF8String) : NULL;
 }
-
-#pragma mark - SecTask
-
-typedef struct __SecTask *SecTaskRef;
-extern SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator);
-extern CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef task,
-                                                CFStringRef entitlement,
-                                                CFErrorRef *error);
 
 #pragma mark - 状态
 
@@ -66,169 +77,65 @@ static NSString *SLErrnoText(void) {
     return [NSString stringWithUTF8String:strerror(errno)] ?: @"未知错误";
 }
 
-#pragma mark - App Group
+#pragma mark - 路径
 
-@implementation SLCrossAppAccess
-
-+ (nullable NSString *)appGroupIdentifier {
-    static NSString *cached = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSArray *groups = nil;
-        SecTaskRef task = SecTaskCreateFromSelf(NULL);
-        if (task) {
-            CFTypeRef value = SecTaskCopyValueForEntitlement(task,
-                CFSTR("com.apple.security.application-groups"), NULL);
-            if (value) groups = (__bridge_transfer NSArray *)value;
-            CFRelease(task);
-        }
-        for (id candidate in groups) {
-            if (![candidate isKindOfClass:NSString.class]) continue;
-            NSURL *url = [NSFileManager.defaultManager
-                containerURLForSecurityApplicationGroupIdentifier:candidate];
-            if (url) { cached = candidate; break; }
-        }
-        if (!cached) {
-            // 签名工具偶尔会重写组名；固定组作为兜底，仍以容器 URL 是否可用为准。
-            NSString *fallback = @"group.com.hoko20.SLtool";
-            if ([NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:fallback]) {
-                cached = fallback;
-            }
-        }
-    });
-    return cached;
-}
-
-+ (BOOL)hasAppGroup {
-    return [self appGroupIdentifier] != nil;
-}
-
-+ (nullable NSString *)lastError {
-    @synchronized (self) {
-        return gLastError;
+/// 只处理 Apple 文档里的 /var 别名，避免把 '..' 之类提前标准化后绕过校验。
+static NSString *SLNormalize(NSString *path) {
+    if (!path.length) return path;
+    if ([path isEqualToString:@"/var"] || [path hasPrefix:@"/var/"]) {
+        return [@"/private" stringByAppendingString:path];
     }
+    return path;
 }
 
-+ (nullable NSString *)groupRootPath {
-    NSString *group = [self appGroupIdentifier];
-    if (!group) return nil;
-    NSURL *url = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
-    return url.path;
-}
-
-#pragma mark - Caches 交换
-
-static NSString *const SLSwapMarker = @".sl-caches-swap.plist";
-static NSString *const SLSwapSaved = @".sl-caches-preserved";
-static NSString *const SLSwapLock = @".sl-caches-lock";
-
-static BOOL SLPathExists(NSString *path, struct stat *out) {
+static BOOL SLExists(NSString *path, struct stat *out) {
     struct stat st;
     if (lstat(path.fileSystemRepresentation, &st) != 0) return NO;
     if (out) *out = st;
     return YES;
 }
 
-static BOOL SLIsSymlink(NSString *path) {
+static BOOL SLIsDir(NSString *path) {
     struct stat st;
-    return SLPathExists(path, &st) && S_ISLNK(st.st_mode);
+    return SLExists(path, &st) && S_ISDIR(st.st_mode);
 }
 
-static BOOL SLIsDirectory(NSString *path) {
+static BOOL SLIsSymlink(NSString *path) {
     struct stat st;
-    return SLPathExists(path, &st) && S_ISDIR(st.st_mode);
+    return SLExists(path, &st) && S_ISLNK(st.st_mode);
 }
 
 static void SLFlushDirectory(NSString *path) {
     int fd = open(path.fileSystemRepresentation, O_RDONLY);
-    if (fd >= 0) {
-        fsync(fd);
-        close(fd);
-    }
+    if (fd >= 0) { fsync(fd); close(fd); }
 }
 
-/// 把 Caches 恢复成交换前的真实目录。可重复调用。
-static BOOL SLRecoverSwap(NSString *library, NSString **errorOut) {
-    NSString *caches = [library stringByAppendingPathComponent:@"Caches"];
-    NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
-    NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
-
-    BOOL hasMarker = SLPathExists(marker, NULL);
-    BOOL hasSaved = SLPathExists(saved, NULL);
-    if (!hasMarker && !hasSaved) return YES;
-
-    if (SLIsSymlink(caches)) {
-        if (unlink(caches.fileSystemRepresentation) != 0) {
-            if (errorOut) *errorOut = [NSString stringWithFormat:@"移除临时 Caches 链接失败：%@", SLErrnoText()];
-            return NO;
-        }
-    }
-
-    if (hasSaved) {
-        if (SLPathExists(caches, NULL)) {
-            if (errorOut) *errorOut = @"App Group 的 Caches 位置被其他内容占用，已保留现场";
-            return NO;
-        }
-        if (rename(saved.fileSystemRepresentation, caches.fileSystemRepresentation) != 0) {
-            if (errorOut) *errorOut = [NSString stringWithFormat:@"恢复 Caches 失败：%@", SLErrnoText()];
-            return NO;
-        }
-    }
-
-    if (hasMarker) unlink(marker.fileSystemRepresentation);
-    SLFlushDirectory(library);
-    return YES;
+static void SLFlushFile(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd >= 0) { fsync(fd); close(fd); }
 }
 
-/// 开始交换。失败时尽力回滚，并留下 marker 让下次启动恢复。
-static BOOL SLBeginSwap(NSString *library, NSString *target, NSString **errorOut) {
-    if (!SLRecoverSwap(library, errorOut)) return NO;
+/// LiveContainer 下 NSFileManager 返回的是替身目录，token 却签在真实组目录上。
+static NSString *SLGroupRootForPath(NSString *path) {
+    if (!path.length) return nil;
+    NSRange range = [path rangeOfString:@"/LiveContainer/Data/AppGroup/"];
+    if (range.location == NSNotFound) return path;
+    NSString *real = [path substringToIndex:range.location];
+    NSString *parent = SLNormalize([real stringByDeletingLastPathComponent]);
+    if (![parent isEqualToString:@"/private/var/mobile/Containers/Shared/AppGroup"]) return path;
+    return real;
+}
 
-    NSString *caches = [library stringByAppendingPathComponent:@"Caches"];
-    NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
-    NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
-
-    struct stat st;
-    if (!SLPathExists(caches, &st)) {
-        if (errno != ENOENT) {
-            if (errorOut) *errorOut = [NSString stringWithFormat:@"读取 Caches 失败：%@", SLErrnoText()];
-            return NO;
-        }
-        if (mkdir(caches.fileSystemRepresentation, 0755) != 0) {
-            if (errorOut) *errorOut = [NSString stringWithFormat:@"创建 Caches 失败：%@", SLErrnoText()];
-            return NO;
-        }
-    } else if (!S_ISDIR(st.st_mode)) {
-        if (errorOut) *errorOut = @"App Group 的 Caches 不是普通目录";
-        return NO;
-    }
-
-    NSDictionary *record = @{ @"Format": @1, @"Target": target };
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
-                                                              format:NSPropertyListXMLFormat_v1_0
-                                                             options:0
-                                                               error:nil];
-    if (!data || ![data writeToFile:marker atomically:YES]) {
-        if (errorOut) *errorOut = @"写入访问标记失败";
-        return NO;
-    }
-    SLFlushDirectory(library);
-
-    if (rename(caches.fileSystemRepresentation, saved.fileSystemRepresentation) != 0) {
-        unlink(marker.fileSystemRepresentation);
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"暂存 Caches 失败：%@", SLErrnoText()];
-        return NO;
-    }
-
-    if (symlink(target.fileSystemRepresentation, caches.fileSystemRepresentation) != 0) {
-        int code = errno;
-        rename(saved.fileSystemRepresentation, caches.fileSystemRepresentation);
-        unlink(marker.fileSystemRepresentation);
-        errno = code;
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"创建访问链接失败：%@", SLErrnoText()];
-        return NO;
-    }
-    return YES;
+/// 从 token 覆盖路径（.../AppGroup/<UUID>/Library/Caches）推出 App Group 根目录。
+static NSString *SLGroupRootFromTokenPath(NSString *path) {
+    if (!path.length) return nil;
+    NSString *p = SLNormalize(path);
+    if (![p hasSuffix:@"/Library/Caches"]) return nil;
+    NSString *root = [p substringToIndex:p.length - @"/Library/Caches".length];
+    if (![[root stringByDeletingLastPathComponent] isEqualToString:@"/private/var/mobile/Containers/Shared/AppGroup"]) return nil;
+    NSString *name = root.lastPathComponent;
+    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return nil;
+    return root;
 }
 
 #pragma mark - 容器管理器
@@ -240,6 +147,7 @@ typedef void *(*SLCQResult)(void *);
 typedef void (*SLCQFree)(void *);
 typedef char *(*SLCQCopyToken)(void *);
 typedef const char *(*SLCOGetPath)(void *);
+typedef void (*SLCQIterate)(void *, bool (^)(void *));
 typedef int64_t (*SLSandboxConsume)(const char *);
 typedef int (*SLSandboxRelease)(int64_t);
 
@@ -255,6 +163,7 @@ typedef struct {
     SLCQFree freeQuery;
     SLCQCopyToken copyToken;
     SLCOGetPath getPath;
+    SLCQIterate iterate;
     SLSandboxConsume consume;
     SLSandboxRelease release;
 } SLCQAPI;
@@ -277,6 +186,7 @@ static SLCQAPI *SLContainerAPI(void) {
             api.freeQuery = (SLCQFree)dlsym(api.handle, "container_query_free");
             api.copyToken = (SLCQCopyToken)dlsym(api.handle, "container_copy_sandbox_token");
             api.getPath = (SLCOGetPath)dlsym(api.handle, "container_object_get_path");
+            api.iterate = (SLCQIterate)dlsym(api.handle, "container_query_iterate_results_sync");
         }
         api.consume = (SLSandboxConsume)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
         api.release = (SLSandboxRelease)dlsym(RTLD_DEFAULT, "sandbox_extension_release");
@@ -287,31 +197,69 @@ static SLCQAPI *SLContainerAPI(void) {
     return loaded ? &api : NULL;
 }
 
-/// 让 containermanager 为 App Group 的 Library/Caches 签发 token，并 consume。
+/// iOS 26 需要另一组 flags；调用方先试更可能命中的那组。
+static const uint64_t SLStandardFlags = 0x0000008000000000ULL;
+static const uint64_t SLAltFlags = 0x0000000800000000ULL;
+
+/// 不 consume，只把 token 字符串复制出来（调用方负责 free）。
+static char *SLCopyRawToken(NSString *group, BOOL altFlags) {
+    SLCQAPI *api = SLContainerAPI();
+    if (!api) return NULL;
+    void *query = api->create();
+    if (!query) return NULL;
+    char *token = NULL;
+    @try {
+        api->setClass(query, 7);
+        void *identifier = SLNewXPCString(group);
+        if (!identifier) return NULL;
+        api->setGroups(query, identifier);
+        api->setPart(query, 3);
+        api->setFlags(query, altFlags ? SLAltFlags : SLStandardFlags);
+        void *result = api->single(query);
+        token = result ? api->copyToken(result) : NULL;
+    } @finally {
+        api->freeQuery(query);
+    }
+    return token;
+}
+
+/// token 字符串最后一段就是它覆盖的路径。
+static NSString *SLTokenCoveredPath(NSString *group, BOOL altFlags) {
+    char *token = SLCopyRawToken(group, altFlags);
+    if (!token) return nil;
+    NSString *text = @(token) ?: @"";
+    free(token);
+    NSRange last = [text rangeOfString:@";" options:NSBackwardsSearch];
+    if (last.location == NSNotFound) return nil;
+    NSString *covered = [text substringFromIndex:NSMaxRange(last)];
+    return covered.length ? covered : nil;
+}
+
+/// 为 App Group 的 Library/Caches 签发 token 并 consume。
 static int64_t SLQueryToken(NSString *group, BOOL altFlags) {
     SLCQAPI *api = SLContainerAPI();
     if (!api) return -2;
-
     void *query = api->create();
     if (!query) return -3;
 
-    int64_t handle = -1;
+    int64_t handle = -4;
     char *token = NULL;
     @try {
-        api->setClass(query, 7);  // App Group 容器
+        api->setClass(query, 7);
         void *identifier = SLNewXPCString(group);
         if (!identifier) return -10;
         api->setGroups(query, identifier);
-        api->setPart(query, 3);   // Library/Caches
-        // iOS 26 需要另一组 flags；调用方会先试更可能命中的那组。
-        api->setFlags(query, altFlags ? 0x0000000800000000ULL : 0x0000008000000000ULL);
+        api->setPart(query, 3);
+        api->setFlags(query, altFlags ? SLAltFlags : SLStandardFlags);
         void *result = api->single(query);
         token = result ? api->copyToken(result) : NULL;
-        if (token) {
+        if (!result) {
+            handle = -5;
+        } else if (!token) {
+            handle = -6;
+        } else {
             handle = api->consume(token);
             if (handle < 0) handle = -7;
-        } else {
-            handle = result ? -6 : -5;
         }
     } @catch (NSException *exception) {
         SLSetError(@"token 查询异常：%@", exception.reason ?: @"未知");
@@ -323,12 +271,457 @@ static int64_t SLQueryToken(NSString *group, BOOL altFlags) {
     return handle;
 }
 
-/// token 是否真的能打开目标。EPERM = 沙盒仍然拦截；EACCES 只是 Unix 权限，
-/// token 也改变不了，按「不是 token 的问题」处理。
-static BOOL SLOpensPath(NSString *path) {
-    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd >= 0) { close(fd); return YES; }
-    return errno != EPERM;
+/// 容器管理器眼中的 App Group 根目录。
+static NSString *SLContainerManagerGroupPath(NSString *group) {
+    SLCQAPI *api = SLContainerAPI();
+    if (!api || !api->iterate || !api->getPath) return nil;
+    void *query = api->create();
+    if (!query) return nil;
+    __block NSString *found = nil;
+    @try {
+        api->setClass(query, 7);
+        void *identifier = SLNewXPCString(group);
+        if (!identifier) return nil;
+        api->setGroups(query, identifier);
+        api->iterate(query, ^bool(void *object) {
+            const char *path = object ? api->getPath(object) : NULL;
+            if (path && path[0]) { found = [NSString stringWithUTF8String:path]; return false; }
+            return true;
+        });
+    } @finally {
+        api->freeQuery(query);
+    }
+    return found.length ? found : nil;
+}
+
+#pragma mark - App Group
+
+@implementation SLCrossAppAccess
+
++ (NSArray<NSString *> *)entitledGroups {
+    NSMutableArray *groups = [NSMutableArray array];
+    SecTaskRef task = SecTaskCreateFromSelf(NULL);
+    if (task) {
+        CFTypeRef value = SecTaskCopyValueForEntitlement(task,
+            CFSTR("com.apple.security.application-groups"), NULL);
+        if (value) {
+            NSArray *list = (__bridge_transfer NSArray *)value;
+            for (id candidate in list) {
+                if ([candidate isKindOfClass:NSString.class]) [groups addObject:candidate];
+            }
+        }
+        CFRelease(task);
+    }
+    return groups;
+}
+
++ (nullable NSString *)appGroupIdentifier {
+    static NSString *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray<NSString *> *groups = [self entitledGroups];
+        NSString *agreed = nil;   // token 覆盖路径与 NSFileManager 路径一致
+        NSString *tokenOnly = nil; // token 可签发，但路径不一致
+        NSString *fileManagerOnly = nil;
+
+        for (NSString *candidate in groups) {
+            NSURL *url = [NSFileManager.defaultManager
+                containerURLForSecurityApplicationGroupIdentifier:candidate];
+            NSString *fm = url.path;
+
+            NSString *tokenRoot = nil;
+            for (int alt = 0; alt < 2 && !tokenRoot; alt++) {
+                tokenRoot = SLGroupRootFromTokenPath(SLTokenCoveredPath(candidate, alt == 1));
+            }
+
+            if (tokenRoot && SLIsDir(tokenRoot)) {
+                if (!tokenOnly) tokenOnly = candidate;
+                if (fm.length && [tokenRoot isEqualToString:SLNormalize(fm)]) { agreed = candidate; break; }
+            } else if (!fileManagerOnly && fm.length) {
+                fileManagerOnly = candidate;
+            }
+        }
+
+        cached = agreed ?: tokenOnly ?: fileManagerOnly;
+        if (!cached) {
+            // 签名工具偶尔会改写组名；固定组作为兜底，仍以容器 URL 是否可用为准。
+            NSString *fallback = @"group.com.hoko20.SLtool";
+            if ([NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:fallback]) {
+                cached = fallback;
+            }
+        }
+    });
+    return cached;
+}
+
++ (BOOL)hasAppGroup {
+    return [self appGroupIdentifier] != nil;
+}
+
++ (nullable NSString *)lastError {
+    @synchronized (self) {
+        return gLastError;
+    }
+}
+
++ (nullable NSString *)groupRootPath {
+    static NSString *cached = nil;
+    @synchronized (self) {
+        if (cached) return cached;
+        NSString *group = [self appGroupIdentifier];
+        if (!group) return nil;
+
+        NSString *root = nil;
+        // 1. token 实际覆盖的目录最可靠（LiveContainer 下 NSFileManager 只是替身）。
+        for (int alt = 0; alt < 2 && !root; alt++) {
+            NSString *candidate = SLGroupRootFromTokenPath(SLTokenCoveredPath(group, alt == 1));
+            if (candidate && SLIsDir(candidate)) root = candidate;
+        }
+        // 2. 容器管理器给出的组目录。
+        if (!root) {
+            NSString *managed = SLContainerManagerGroupPath(group);
+            if (managed) {
+                managed = SLNormalize(managed);
+                if (SLIsDir(managed)) root = managed;
+            }
+        }
+        // 3. NSFileManager 的答案（必要时映射出 LiveContainer 替身）。
+        if (!root) {
+            NSString *fm = [NSFileManager.defaultManager
+                containerURLForSecurityApplicationGroupIdentifier:group].path;
+            NSString *candidate = SLGroupRootForPath(fm);
+            if (SLIsDir(candidate)) root = candidate;
+        }
+        // 只缓存成功结果：失败时下次调用还能重新探测，避免永久卡死。
+        if (root) cached = root;
+        return root;
+    }
+}
+
++ (nullable NSString *)unavailableReason {
+    if (![self hasAppGroup]) {
+        return @"当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。";
+    }
+    if (![self groupRootPath]) {
+        return @"找不到 App Group 容器目录。可以点「重置访问缓存」后重试。";
+    }
+    if (!SLContainerAPI()) {
+        return @"系统容器管理器接口不可用，无法申请跨 App 访问权限。";
+    }
+    return nil;
+}
+
+#pragma mark - Caches 交换
+
+static NSString *const SLSwapMarker = @".sl-caches-swap.plist";
+static NSString *const SLSwapMarkerTemp = @".sl-caches-swap.plist.tmp";
+static NSString *const SLSwapSaved = @".sl-caches-preserved";
+static NSString *const SLSwapLock = ".sl-caches-lock";
+
+/// 读取并校验交换标记；损坏或字段缺失返回 nil。
+static NSDictionary *SLReadMarker(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length || data.length > 65536) return nil;
+    id record = [NSPropertyListSerialization propertyListWithData:data
+                                                          options:0
+                                                           format:NULL
+                                                            error:nil];
+    if (![record isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *dict = record;
+    if (![dict[@"Format"] isEqual:@1]) return nil;
+    if (![dict[@"Device"] isKindOfClass:NSNumber.class]) return nil;
+    if (![dict[@"Inode"] isKindOfClass:NSNumber.class]) return nil;
+    if (![dict[@"Target"] isKindOfClass:NSString.class]) return nil;
+    return dict;
+}
+
+/// 标记损坏时，只有「没有保留目录、Caches 仍是普通目录」才允许直接丢弃。
+static BOOL SLInvalidMarkerCanBeDiscarded(NSString *library) {
+    NSString *caches = [library stringByAppendingPathComponent:@"Caches"];
+    NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
+    NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
+
+    struct stat st;
+    BOOL hasSaved = SLExists(saved, &st);
+    int savedErr = hasSaved ? 0 : errno;
+    if (savedErr != ENOENT) return NO;
+    if (!SLExists(caches, &st)) return NO;
+    if (!S_ISDIR(st.st_mode)) return NO;
+    if (unlink(marker.fileSystemRepresentation) != 0) return NO;
+    int fd = open(library.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    BOOL ok = fsync(fd) == 0;
+    close(fd);
+    return ok;
+}
+
+/// 把 Caches 恢复到交换前的真实目录。可重复调用。
+static BOOL SLRecoverSwapAt(NSString *library, NSString **errorOut) {
+    NSString *caches = [library stringByAppendingPathComponent:@"Caches"];
+    NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
+    NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
+
+    struct stat markerStat;
+    BOOL hasMarkerFile = SLExists(marker, &markerStat);
+    int markerErr = hasMarkerFile ? 0 : errno;
+    if (hasMarkerFile && !S_ISREG(markerStat.st_mode)) {
+        if (errorOut) *errorOut = @"访问标记不是普通文件，需重置访问缓存";
+        return NO;
+    }
+    if (!hasMarkerFile && markerErr != ENOENT) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"读取访问标记失败：%@", SLErrnoText()];
+        return NO;
+    }
+
+    struct stat savedStat;
+    BOOL hasSaved = SLExists(saved, &savedStat);
+    int savedErr = hasSaved ? 0 : errno;
+    if (!hasSaved && savedErr != ENOENT) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"读取保留目录失败：%@", SLErrnoText()];
+        return NO;
+    }
+
+    if (!hasMarkerFile && !hasSaved) return YES;
+
+    NSDictionary *record = hasMarkerFile ? SLReadMarker(marker) : nil;
+    if (hasMarkerFile && !record) {
+        if (SLInvalidMarkerCanBeDiscarded(library)) return YES;
+        if (errorOut) *errorOut = @"访问标记损坏且现场无法安全恢复";
+        return NO;
+    }
+
+    if (!hasSaved) {
+        // 标记还在但保留目录不见了：只有 Caches 仍是原始 inode 才算恢复完成。
+        struct stat st;
+        if (record && SLExists(caches, &st) && S_ISDIR(st.st_mode)) {
+            dev_t expectedDev = (dev_t)[record[@"Device"] intValue];
+            ino_t expectedIno = (ino_t)[record[@"Inode"] unsignedLongLongValue];
+            if (st.st_dev == expectedDev && st.st_ino == expectedIno) {
+                if (unlink(marker.fileSystemRepresentation) == 0) return YES;
+            }
+        }
+        if (errorOut) *errorOut = @"访问现场不完整，需重置访问缓存";
+        return NO;
+    }
+
+    if (!S_ISDIR(savedStat.st_mode)) {
+        if (errorOut) *errorOut = @"保留的 Caches 不是普通目录";
+        return NO;
+    }
+    if (record) {
+        dev_t expectedDev = (dev_t)[record[@"Device"] intValue];
+        ino_t expectedIno = (ino_t)[record[@"Inode"] unsignedLongLongValue];
+        if (savedStat.st_dev != expectedDev || savedStat.st_ino != expectedIno) {
+            if (errorOut) *errorOut = @"保留的 Caches 已被替换，需重置访问缓存";
+            return NO;
+        }
+    }
+
+    struct stat cachesStat;
+    BOOL hasCaches = SLExists(caches, &cachesStat);
+    if (hasCaches) {
+        if (!S_ISLNK(cachesStat.st_mode)) {
+            if (errorOut) *errorOut = @"App Group 的 Caches 位置被其他内容占用";
+            return NO;
+        }
+        char link[PATH_MAX] = {0};
+        ssize_t count = readlink(caches.fileSystemRepresentation, link, sizeof(link) - 1);
+        if (count < 0) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"读取临时链接失败：%@", SLErrnoText()];
+            return NO;
+        }
+        link[count] = 0;
+        NSString *recorded = record[@"Target"];
+        BOOL ours = recorded.length &&
+            (strcmp(link, recorded.fileSystemRepresentation) == 0 ||
+             [recorded isEqualToString:[NSString stringWithUTF8String:link] ?: @""]);
+        if (!ours) {
+            if (errorOut) *errorOut = @"Caches 上还留着其他程序的链接，需重置访问缓存";
+            return NO;
+        }
+        if (unlink(caches.fileSystemRepresentation) != 0) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"移除临时链接失败：%@", SLErrnoText()];
+            return NO;
+        }
+    }
+
+    if (rename(saved.fileSystemRepresentation, caches.fileSystemRepresentation) != 0) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"恢复 Caches 失败：%@", SLErrnoText()];
+        return NO;
+    }
+    if (hasMarkerFile) unlink(marker.fileSystemRepresentation);
+    SLFlushDirectory(library);
+    return YES;
+}
+
+/// 开始交换：先写标记，再把 Caches 改名为保留目录，最后建符号链接。
+static BOOL SLBeginSwap(NSString *library, NSString *target, NSString **errorOut) {
+    if (!SLRecoverSwapAt(library, errorOut)) return NO;
+
+    NSString *caches = [library stringByAppendingPathComponent:@"Caches"];
+    NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
+    NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
+    NSString *temp = [library stringByAppendingPathComponent:SLSwapMarkerTemp];
+
+    struct stat st;
+    if (!SLExists(caches, &st)) {
+        if (errno != ENOENT) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"读取 Caches 失败：%@", SLErrnoText()];
+            return NO;
+        }
+        if (mkdir(caches.fileSystemRepresentation, 0755) != 0) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"创建 Caches 失败：%@", SLErrnoText()];
+            return NO;
+        }
+        if (!SLExists(caches, &st)) {
+            if (errorOut) *errorOut = @"创建 Caches 后仍无法读取";
+            return NO;
+        }
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (errorOut) *errorOut = @"App Group 的 Caches 不是普通目录，需重置访问缓存";
+        return NO;
+    }
+
+    NSDictionary *record = @{ @"Format": @1,
+                              @"Device": @(st.st_dev),
+                              @"Inode": @(st.st_ino),
+                              @"Target": target };
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0
+                                                               error:nil];
+    if (!data) {
+        if (errorOut) *errorOut = @"生成访问标记失败";
+        return NO;
+    }
+
+    unlink(temp.fileSystemRepresentation);
+    if (![data writeToFile:temp atomically:NO]) {
+        unlink(temp.fileSystemRepresentation);
+        if (errorOut) *errorOut = @"写入访问标记失败";
+        return NO;
+    }
+    SLFlushFile(temp);
+    if (rename(temp.fileSystemRepresentation, marker.fileSystemRepresentation) != 0) {
+        unlink(temp.fileSystemRepresentation);
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"保存访问标记失败：%@", SLErrnoText()];
+        return NO;
+    }
+    SLFlushDirectory(library);
+
+    if (rename(caches.fileSystemRepresentation, saved.fileSystemRepresentation) != 0) {
+        unlink(marker.fileSystemRepresentation);
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"暂存 Caches 失败：%@", SLErrnoText()];
+        return NO;
+    }
+
+    if (symlink(target.fileSystemRepresentation, caches.fileSystemRepresentation) != 0) {
+        int code = errno;
+        rename(saved.fileSystemRepresentation, caches.fileSystemRepresentation);
+        unlink(marker.fileSystemRepresentation);
+        errno = code;
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"创建访问链接失败：%@", SLErrnoText()];
+        return NO;
+    }
+    return YES;
+}
+
+/// 把 Library/Caches 无条件恢复成普通目录；挡路的东西改名保留，绝不删除内容。
+static BOOL SLResetSwapAt(NSString *library, NSMutableArray<NSString *> *done, NSString **errorOut) {
+    NSString *caches = [library stringByAppendingPathComponent:@"Caches"];
+    NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
+    NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
+    NSString *temp = [library stringByAppendingPathComponent:SLSwapMarkerTemp];
+
+    if (unlink(temp.fileSystemRepresentation) == 0) {
+        if (done) [done addObject:@"移除临时标记"];
+    }
+    NSString *(^asideName)(void) = ^NSString *{
+        return [@".sl-caches-reset-" stringByAppendingString:[NSUUID UUID].UUIDString];
+    };
+
+    struct stat st;
+    if (SLExists(caches, &st)) {
+        if (S_ISLNK(st.st_mode)) {
+            if (unlink(caches.fileSystemRepresentation) != 0) {
+                if (errorOut) *errorOut = [NSString stringWithFormat:@"移除 Caches 链接失败：%@", SLErrnoText()];
+                return NO;
+            }
+            if (done) [done addObject:@"移除 Caches 链接"];
+        } else if (!S_ISDIR(st.st_mode)) {
+            NSString *name = asideName();
+            NSString *dest = [library stringByAppendingPathComponent:name];
+            if (rename(caches.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) {
+                if (errorOut) *errorOut = [NSString stringWithFormat:@"移走异常 Caches 失败：%@", SLErrnoText()];
+                return NO;
+            }
+            if (done) [done addObject:@"移走异常 Caches"];
+        }
+    } else if (errno != ENOENT) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"检查 Caches 失败：%@", SLErrnoText()];
+        return NO;
+    }
+
+    if (SLExists(saved, &st)) {
+        struct stat cachesStat;
+        BOOL cachesFree = !SLExists(caches, &cachesStat) && errno == ENOENT;
+        if (cachesFree) {
+            if (rename(saved.fileSystemRepresentation, caches.fileSystemRepresentation) != 0) {
+                if (errorOut) *errorOut = [NSString stringWithFormat:@"恢复保留 Caches 失败：%@", SLErrnoText()];
+                return NO;
+            }
+            if (done) [done addObject:@"恢复原本的 Caches"];
+        } else {
+            NSString *name = asideName();
+            NSString *dest = [library stringByAppendingPathComponent:name];
+            if (rename(saved.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) {
+                if (errorOut) *errorOut = [NSString stringWithFormat:@"移走保留 Caches 失败：%@", SLErrnoText()];
+                return NO;
+            }
+            if (done) [done addObject:@"移走保留 Caches"];
+        }
+    } else if (errno != ENOENT) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"检查保留目录失败：%@", SLErrnoText()];
+        return NO;
+    }
+
+    if (unlink(marker.fileSystemRepresentation) == 0) {
+        if (done) [done addObject:@"移除交换标记"];
+    } else if (errno != ENOENT) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"移除交换标记失败：%@", SLErrnoText()];
+        return NO;
+    }
+
+    struct stat cachesStat;
+    if (!SLExists(caches, &cachesStat)) {
+        if (errno != ENOENT || mkdir(caches.fileSystemRepresentation, 0755) != 0) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"重建 Caches 失败：%@", SLErrnoText()];
+            return NO;
+        }
+        if (done) [done addObject:@"新建 Caches"];
+    } else if (!S_ISDIR(cachesStat.st_mode)) {
+        if (errorOut) *errorOut = @"Caches 仍不是普通目录";
+        return NO;
+    }
+    SLFlushDirectory(library);
+    return YES;
+}
+
+/// 打开（必要时隔离）跨进程锁文件。
+static int SLOpenLockForRepair(NSString *library, NSMutableArray<NSString *> *done) {
+    NSString *lockPath = [library stringByAppendingPathComponent:SLSwapLock];
+    int fd = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
+    if (fd >= 0) return fd;
+
+    struct stat st;
+    if (lstat(lockPath.fileSystemRepresentation, &st) != 0) return -1;
+    if (S_ISREG(st.st_mode)) return -1;   // 普通文件却打不开：交给调用方报错
+    NSString *name = [@".sl-caches-lock-quarantine-" stringByAppendingString:[NSUUID UUID].UUIDString];
+    NSString *dest = [library stringByAppendingPathComponent:name];
+    if (rename(lockPath.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) return -1;
+    if (done) [done addObject:@"隔离异常锁文件"];
+    return open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_EXCL, 0600);
 }
 
 #pragma mark - token 缓存
@@ -336,6 +729,11 @@ static BOOL SLOpensPath(NSString *path) {
 static NSMutableDictionary<NSString *, NSNumber *> *gHandles = nil;
 static NSMutableArray<NSString *> *gOrder = nil;
 static const NSUInteger SLMaxHandles = 96;
+
+static void SLReleaseHandle(int64_t handle) {
+    SLCQAPI *api = SLContainerAPI();
+    if (api && api->release && handle >= 0) api->release(handle);
+}
 
 static void SLRememberHandle(NSString *path, int64_t handle) {
     if (!gHandles) {
@@ -350,40 +748,249 @@ static void SLRememberHandle(NSString *path, int64_t handle) {
         [gOrder removeObjectAtIndex:0];
         NSNumber *value = gHandles[oldest];
         [gHandles removeObjectForKey:oldest];
-        SLCQAPI *api = SLContainerAPI();
-        if (value && api && api->release) api->release(value.longLongValue);
+        if (value) SLReleaseHandle(value.longLongValue);
     }
 }
 
-#pragma mark - 实现
+/// token 是否真的能打开目标。EPERM = 沙盒仍拦截；EACCES 只是 Unix 权限，token 改变不了。
+static BOOL SLOpensPath(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) { close(fd); return YES; }
+    return errno != EPERM;
+}
+
+#pragma mark - 申请访问
+
+/// 一次完整的「交换 → 查询 → 恢复」。失败码与 WQFiles 对齐：
+/// -5 现场无法开始查询（可以自动重置），-8 拿到 token 但打不开。
+static int64_t SLGrantQuery(NSString *path, BOOL altFlags, NSString **errorOut) {
+    NSString *group = [SLCrossAppAccess appGroupIdentifier];
+    if (!group) {
+        if (errorOut) *errorOut = @"当前签名没有 App Group";
+        return -1;
+    }
+    NSString *root = [SLCrossAppAccess groupRootPath];
+    if (!root) {
+        if (errorOut) *errorOut = @"找不到 App Group 容器";
+        return -1;
+    }
+    NSString *library = [root stringByAppendingPathComponent:@"Library"];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:library
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil]) {
+        if (errorOut) *errorOut = @"无法创建 App Group 的 Library 目录";
+        return -4;
+    }
+
+    [SLLock() lock];
+    @try {
+        NSString *lockPath = [library stringByAppendingPathComponent:SLSwapLock];
+        int lockFD = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
+        if (lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0) {
+            int code = errno;
+            if (lockFD >= 0) close(lockFD);
+            if (lockFD < 0 && (code == EINVAL || code == ELOOP || code == EISDIR)) {
+                if (errorOut) *errorOut = @"访问缓存锁不是普通文件，需重置访问缓存";
+                return -5;
+            }
+            if (errorOut) *errorOut = @"另一个进程正在使用跨 App 访问，请稍后重试";
+            return -4;
+        }
+
+        int64_t handle = -4;
+        NSString *swapError = nil;
+        @try {
+            if (!SLBeginSwap(library, path, &swapError)) {
+                if (errorOut) *errorOut = swapError ?: @"准备访问链接失败";
+                handle = -5;
+            } else {
+                handle = SLQueryToken(group, altFlags);
+            }
+        } @finally {
+            NSString *recoverError = nil;
+            if (!SLRecoverSwapAt(library, &recoverError)) {
+                NSLog(@"[SLCrossAppAccess] 恢复 Caches 失败：%@", recoverError ?: @"未知");
+                if (handle >= 0) {
+                    SLReleaseHandle(handle);
+                    handle = -8;
+                } else if (handle != -5) {
+                    handle = -8;
+                }
+                if (recoverError && errorOut) *errorOut = recoverError;
+            }
+            flock(lockFD, LOCK_UN);
+            close(lockFD);
+        }
+        return handle;
+    } @finally {
+        [SLLock() unlock];
+    }
+}
+
++ (BOOL)grantAccessToPath:(NSString *)path {
+    if (!path.length) {
+        SLSetError(@"目标路径为空");
+        return NO;
+    }
+    NSString *key = SLNormalize(path);
+    if (![self appGroupIdentifier]) {
+        SLSetError(@"当前签名没有 App Group");
+        return NO;
+    }
+
+    [SLLock() lock];
+    @try {
+        if (gHandles[key]) return YES;
+
+        struct stat st;
+        if (lstat(key.fileSystemRepresentation, &st) != 0) {
+            SLSetError(@"目标不存在：%@", key);
+            return NO;
+        }
+
+        // 这次运行里成功过的 flags 直接优先；iOS 26 默认先用另一组。
+        static int preferAlt = -1;
+        BOOL altFirst = preferAlt >= 0
+            ? (preferAlt == 1)
+            : (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27);
+
+        NSString *error = nil;
+        int64_t handle = SLGrantQuery(key, altFirst, &error);
+
+        // 现场被弄乱时自动修复一次（每分钟最多一次），再重试。
+        if (handle == -5) {
+            static CFAbsoluteTime lastRepair;
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - lastRepair > 60) {
+                lastRepair = now;
+                NSString *resetError = nil;
+                if ([self resetAccessCacheInternal:&resetError]) {
+                    error = nil;
+                    handle = SLGrantQuery(key, altFirst, &error);
+                } else if (resetError) {
+                    error = resetError;
+                }
+            }
+        }
+
+        BOOL usedAlt = altFirst;
+        if (handle >= 0 && !SLOpensPath(key)) {
+            SLReleaseHandle(handle);
+            handle = -8;
+            error = @"token 已签发但目标仍然打不开";
+        }
+
+        if (handle < 0 && handle != -1 && handle != -2) {
+            NSString *altError = nil;
+            int64_t alt = SLGrantQuery(key, !altFirst, &altError);
+            if (alt >= 0 && !SLOpensPath(key)) {
+                SLReleaseHandle(alt);
+                alt = -8;
+                altError = @"token 已签发但目标仍然打不开";
+            }
+            if (alt >= 0) {
+                handle = alt;
+                usedAlt = !altFirst;
+                error = nil;
+            } else if (!error) {
+                error = altError;
+            }
+        }
+
+        if (handle >= 0) {
+            if (preferAlt < 0) preferAlt = usedAlt ? 1 : 0;
+            SLRememberHandle(key, handle);
+            return YES;
+        }
+
+        SLSetError(@"%@（错误码 %lld）", error ?: @"申请访问权限失败", (long long)handle);
+        return NO;
+    } @finally {
+        [SLLock() unlock];
+    }
+}
+
++ (BOOL)resetAccessCacheInternal:(NSString **)errorOut {
+    NSString *root = [self groupRootPath];
+    if (!root) {
+        if (errorOut) *errorOut = @"找不到 App Group 容器";
+        return NO;
+    }
+    NSString *library = [root stringByAppendingPathComponent:@"Library"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:library
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+
+    [SLLock() lock];
+    @try {
+        NSMutableArray<NSString *> *done = [NSMutableArray array];
+        int lockFD = SLOpenLockForRepair(library, done);
+        if (lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0) {
+            int code = errno;
+            if (lockFD >= 0) close(lockFD);
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"重置时无法取得锁：%@", strerror(code)];
+            return NO;
+        }
+        NSString *resetError = nil;
+        BOOL ok = SLResetSwapAt(library, done, &resetError);
+        flock(lockFD, LOCK_UN);
+        close(lockFD);
+        if (!ok) {
+            if (errorOut) *errorOut = resetError ?: @"重置访问缓存失败";
+            return NO;
+        }
+        NSLog(@"[SLCrossAppAccess] 访问缓存已重置：%@",
+              done.count ? [done componentsJoinedByString:@"、"] : @"无需处理");
+        return YES;
+    } @finally {
+        [SLLock() unlock];
+    }
+}
+
++ (BOOL)resetAccessCache {
+    NSString *error = nil;
+    BOOL ok = [self resetAccessCacheInternal:&error];
+    if (!ok) SLSetError(@"%@", error ?: @"重置访问缓存失败");
+    return ok;
+}
 
 + (void)prepare {
     @autoreleasepool {
         NSString *root = [self groupRootPath];
         if (!root) return;
         NSString *library = [root stringByAppendingPathComponent:@"Library"];
-        if (!SLPathExists(library, NULL)) return;
+        NSString *marker = [library stringByAppendingPathComponent:SLSwapMarker];
+        NSString *saved = [library stringByAppendingPathComponent:SLSwapSaved];
+        if (!SLExists(marker, NULL) && !SLExists(saved, NULL)) return;
+
         [SLLock() lock];
         @try {
-            NSString *error = nil;
-            if (!SLRecoverSwap(library, &error) && error.length) {
-                NSLog(@"[SLCrossAppAccess] 恢复 Caches 失败：%@", error);
+            NSString *lockPath = [library stringByAppendingPathComponent:SLSwapLock];
+            int lockFD = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
+            if (lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) == 0) {
+                NSString *error = nil;
+                if (!SLRecoverSwapAt(library, &error)) {
+                    NSMutableArray<NSString *> *done = [NSMutableArray array];
+                    NSString *resetError = nil;
+                    if (SLResetSwapAt(library, done, &resetError)) {
+                        NSLog(@"[SLCrossAppAccess] 启动时自动重置访问缓存：%@",
+                              done.count ? [done componentsJoinedByString:@"、"] : @"无需处理");
+                    } else {
+                        NSLog(@"[SLCrossAppAccess] 启动时恢复失败：%@", resetError ?: error);
+                    }
+                }
+                flock(lockFD, LOCK_UN);
             }
+            if (lockFD >= 0) close(lockFD);
         } @finally {
             [SLLock() unlock];
         }
     }
 }
 
-+ (nullable NSString *)unavailableReason {
-    if (![self hasAppGroup]) {
-        return @"当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。";
-    }
-    if (!SLContainerAPI()) {
-        return @"系统容器管理器接口不可用，无法申请跨 App 访问权限。";
-    }
-    return nil;
-}
+#pragma mark - 查询
 
 + (nullable NSString *)dataContainerPathForBundleID:(NSString *)bundleID {
     if (bundleID.length == 0) return nil;
@@ -480,89 +1087,6 @@ static void SLRememberHandle(NSString *path, int64_t handle) {
         return [a[@"name"] localizedStandardCompare:b[@"name"]];
     }];
     return result;
-}
-
-+ (BOOL)grantAccessToPath:(NSString *)path {
-    if (path.length == 0) {
-        SLSetError(@"目标路径为空");
-        return NO;
-    }
-    NSString *group = [self appGroupIdentifier];
-    if (!group) {
-        SLSetError(@"当前签名没有 App Group");
-        return NO;
-    }
-    NSString *root = [self groupRootPath];
-    if (!root) {
-        SLSetError(@"找不到 App Group 容器");
-        return NO;
-    }
-    NSString *library = [root stringByAppendingPathComponent:@"Library"];
-    if (![NSFileManager.defaultManager createDirectoryAtPath:library
-                                 withIntermediateDirectories:YES
-                                                  attributes:nil
-                                                       error:nil]) {
-        SLSetError(@"无法创建 App Group 的 Library 目录");
-        return NO;
-    }
-
-    [SLLock() lock];
-    @try {
-        if (gHandles[path]) return YES;
-
-        // 同一时刻只允许一个交换；App Group 里再放一把文件锁，
-        // 防止宿主与 appex 同时操作 Caches。
-        NSString *lockPath = [library stringByAppendingPathComponent:SLSwapLock];
-        int lockFD = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
-        if (lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) != 0) {
-            close(lockFD);
-            SLSetError(@"另一个进程正在使用跨 App 访问，请稍后重试");
-            return NO;
-        }
-
-        BOOL ok = NO;
-        @try {
-            NSString *swapError = nil;
-            if (!SLBeginSwap(library, path, &swapError)) {
-                SLSetError(@"%@", swapError ?: @"准备访问链接失败");
-                return NO;
-            }
-
-            // iOS 26 用另一组 flags 命中率更高；失败后再试标准组。
-            BOOL altFirst = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27;
-            int64_t handle = -1;
-            for (int attempt = 0; attempt < 2 && handle < 0; attempt++) {
-                BOOL alt = (attempt == 0) ? altFirst : !altFirst;
-                int64_t candidate = SLQueryToken(group, alt);
-                if (candidate >= 0 && !SLOpensPath(path)) {
-                    SLCQAPI *api = SLContainerAPI();
-                    if (api && api->release) api->release(candidate);
-                    candidate = -8;
-                }
-                if (candidate >= 0) handle = candidate;
-            }
-
-            if (handle >= 0) {
-                SLRememberHandle(path, handle);
-                ok = YES;
-            } else {
-                SLSetError(@"申请访问权限失败（错误码 %lld）。可能是签名缺少 App Group，或系统已修复该漏洞。",
-                           (long long)handle);
-            }
-        } @finally {
-            NSString *recoverError = nil;
-            if (!SLRecoverSwap(library, &recoverError) && recoverError.length) {
-                NSLog(@"[SLCrossAppAccess] 恢复 Caches 失败：%@", recoverError);
-            }
-            if (lockFD >= 0) {
-                flock(lockFD, LOCK_UN);
-                close(lockFD);
-            }
-        }
-        return ok;
-    } @finally {
-        [SLLock() unlock];
-    }
 }
 
 @end

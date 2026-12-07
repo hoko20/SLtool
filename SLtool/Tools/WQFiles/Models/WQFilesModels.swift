@@ -29,3 +29,51 @@ struct WQFilesRecentItem: Codable, Identifiable, Hashable {
 
     var id: String { path }
 }
+
+/// 收藏的目录。
+struct WQFilesFavorite: Codable, Identifiable, Hashable {
+    let path: String
+    var title: String
+
+    var id: String { path }
+}
+
+/// 首次进入的访问检查结果。
+struct WQFilesHealth: Equatable {
+    enum Level {
+        case checking, ok, warning, failed
+    }
+
+    var level: Level
+    var title: String
+    var detail: String
+    var groupID: String?
+    var appCount: Int
+    var opened: Int
+    var sampled: Int
+
+    static var checking: WQFilesHealth {
+        WQFilesHealth(level: .checking,
+                      title: "正在检查访问…",
+                      detail: "",
+                      groupID: nil,
+                      appCount: 0,
+                      opened: 0,
+                      sampled: 0)
+    }
+}
+
+/// 缓存清理里的一条（一个 App 的 Library/Caches + tmp）。
+struct WQFilesCacheItem: Identifiable, Hashable {
+    let bundleID: String
+    let name: String
+    let containerPath: String
+    let cacheBytes: Int64
+    let tempBytes: Int64
+    /// 扫描时的容器身份，清理前重新核对，避免卸载重装后误删。
+    let containerDevice: UInt64
+    let containerInode: UInt64
+
+    var id: String { containerPath }
+    var totalBytes: Int64 { cacheBytes + tempBytes }
+}

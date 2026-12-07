@@ -1,16 +1,20 @@
 import SwiftUI
+import UIKit
 
-/// WQFiles 首页：单页展示「应用 / 系统容器 / 工具 / 最近打开」。
+/// WQFiles 首页：单页展示「访问状态 / 应用 / 系统容器 / 工具 / 收藏夹 / 最近打开」。
 ///
 /// 只依赖工具自己的 Logic 和 Core/FileKit 的共享能力，
 /// 不引用宿主的 AppModel、ContainerManager 或宿主目录。
 struct WQFilesHomeView: View {
+    @State private var health = WQFilesHealth.checking
+    @State private var checking = true
     @State private var apps: [WQFilesSandboxApp] = []
     @State private var loadingApps = true
     @State private var showSystemApps = false
     @State private var showAllApps = false
     @State private var query = ""
     @State private var recents: [WQFilesRecentItem] = []
+    @State private var favorites: [WQFilesFavorite] = []
     @State private var openingID: String?
     @State private var route: Route?
     @State private var errorText: String?
@@ -31,10 +35,11 @@ struct WQFilesHomeView: View {
 
     var body: some View {
         List {
-            statusSection
+            heroSection
             appsSection
             containersSection
             toolsSection
+            favoritesSection
             recentsSection
             warningSection
         }
@@ -49,16 +54,17 @@ struct WQFilesHomeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    Task { await reloadApps() }
+                    Task { await refresh() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .disabled(loadingApps)
+                .disabled(checking)
             }
         }
         .task {
             recents = WQFilesRecentStore.items
-            await reloadApps()
+            favorites = WQFilesFavoriteStore.items
+            await refresh()
         }
         .sheet(item: $route) { activeRoute in
             NavigationStack {
@@ -93,39 +99,16 @@ struct WQFilesHomeView: View {
         }
     }
 
-    // MARK: - 状态
+    // MARK: - 顶部状态
 
-    @ViewBuilder
-    private var statusSection: some View {
-        if let reason = WQFilesSandboxService.unavailableReason() {
-            Section {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(SLTheme.warning)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("沙盒访问受限")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(reason)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        } else {
-            Section {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(SLTheme.success)
-                        .frame(width: 7, height: 7)
-                    Text("沙盒访问已就绪")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer(minLength: 4)
-                    Text("App Group 已授权")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
+    private var heroSection: some View {
+        Section {
+            WQFilesHeroCard(health: health,
+                            checking: checking,
+                            onCheck: { Task { await refresh() } },
+                            onReset: { resetCache() })
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                .listRowBackground(Color.clear)
         }
     }
 
@@ -136,7 +119,7 @@ struct WQFilesHomeView: View {
             if loadingApps {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在读取应用列表…")
+                    Text("正在扫描应用…")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -165,6 +148,19 @@ struct WQFilesHomeView: View {
                         } label: {
                             Label("Wi-Fi 共享", systemImage: "wifi")
                         }
+                        if let path = WQFilesSandboxService.dataPath(for: app) {
+                            Button {
+                                toggleFavorite(path: path, title: app.name)
+                            } label: {
+                                Label(WQFilesFavoriteStore.contains(path) ? "取消收藏" : "收藏目录",
+                                      systemImage: WQFilesFavoriteStore.contains(path) ? "star.slash" : "star")
+                            }
+                            Button {
+                                UIPasteboard.general.string = path
+                            } label: {
+                                Label("复制路径", systemImage: "doc.on.doc")
+                            }
+                        }
                     }
                 }
 
@@ -186,7 +182,7 @@ struct WQFilesHomeView: View {
         } header: {
             Text("应用")
         } footer: {
-            Text("点开后会申请该 App 数据容器的访问权限；长按可以直接用 Wi-Fi 共享。")
+            Text("点开后会申请该 App 数据容器的访问权限；长按可以收藏、复制路径或直接 Wi-Fi 共享。")
                 .font(.system(size: 11))
         }
     }
@@ -233,6 +229,17 @@ struct WQFilesHomeView: View {
                     } label: {
                         Label("Wi-Fi 共享", systemImage: "wifi")
                     }
+                    Button {
+                        toggleFavorite(path: root.path, title: root.title)
+                    } label: {
+                        Label(WQFilesFavoriteStore.contains(root.path) ? "取消收藏" : "收藏目录",
+                              systemImage: WQFilesFavoriteStore.contains(root.path) ? "star.slash" : "star")
+                    }
+                    Button {
+                        UIPasteboard.general.string = root.path
+                    } label: {
+                        Label("复制路径", systemImage: "doc.on.doc")
+                    }
                 }
             }
         } header: {
@@ -247,6 +254,14 @@ struct WQFilesHomeView: View {
 
     private var toolsSection: some View {
         Section {
+            NavigationLink {
+                WQFilesCacheView()
+            } label: {
+                WQFilesToolRow(title: "缓存清理",
+                               subtitle: "扫描并清理其他 App 的 Library/Caches 与 tmp",
+                               icon: "sparkles")
+            }
+
             Button {
                 showGoToPath = true
             } label: {
@@ -260,7 +275,7 @@ struct WQFilesHomeView: View {
                 Button("打开") {
                     let value = goToPath
                     goToPath = ""
-                    openPath(value)
+                    openPath(value, title: "")
                 }
                 Button("取消", role: .cancel) { goToPath = "" }
             } message: {
@@ -295,6 +310,61 @@ struct WQFilesHomeView: View {
         }
     }
 
+    // MARK: - 收藏夹
+
+    @ViewBuilder
+    private var favoritesSection: some View {
+        Section {
+            if favorites.isEmpty {
+                Text("在应用或容器的长按菜单里点「收藏目录」即可加入。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(favorites) { item in
+                    Button {
+                        openPath(item.path, title: item.title)
+                    } label: {
+                        WQFilesFavoriteRow(item: item)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(openingID != nil)
+                    .contextMenu {
+                        Button {
+                            openPath(item.path, title: item.title)
+                        } label: {
+                            Label("浏览", systemImage: "folder")
+                        }
+                        Button {
+                            openPath(item.path, title: item.title, wifi: true)
+                        } label: {
+                            Label("Wi-Fi 共享", systemImage: "wifi")
+                        }
+                        Button(role: .destructive) {
+                            removeFavorite(item)
+                        } label: {
+                            Label("取消收藏", systemImage: "star.slash")
+                        }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            removeFavorite(item)
+                        } label: {
+                            Label("取消收藏", systemImage: "star.slash")
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("收藏夹")
+        } footer: {
+            if !favorites.isEmpty {
+                Text("收藏只记录目录路径，不会复制其中的文件。")
+                    .font(.system(size: 11))
+            }
+        }
+    }
+
     // MARK: - 最近打开
 
     @ViewBuilder
@@ -308,6 +378,26 @@ struct WQFilesHomeView: View {
                         WQFilesRecentRow(item: item)
                     }
                     .buttonStyle(.plain)
+                    .disabled(openingID != nil)
+                    .contextMenu {
+                        Button {
+                            openRecent(item)
+                        } label: {
+                            Label("浏览", systemImage: "folder")
+                        }
+                        Button {
+                            toggleFavorite(path: item.path, title: item.title)
+                        } label: {
+                            Label(WQFilesFavoriteStore.contains(item.path) ? "取消收藏" : "收藏目录",
+                                  systemImage: WQFilesFavoriteStore.contains(item.path) ? "star.slash" : "star")
+                        }
+                        Button(role: .destructive) {
+                            WQFilesRecentStore.remove(item)
+                            recents = WQFilesRecentStore.items
+                        } label: {
+                            Label("删除记录", systemImage: "trash")
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             WQFilesRecentStore.remove(item)
@@ -341,16 +431,49 @@ struct WQFilesHomeView: View {
         }
     }
 
-    // MARK: - 打开
+    // MARK: - 数据
 
-    private func reloadApps() async {
+    private func refresh() async {
+        checking = true
         loadingApps = true
-        let scanned = await Task.detached(priority: .userInitiated) {
-            WQFilesSandboxService.scanInstalledApps()
+        health = .checking
+
+        let result = await Task.detached(priority: .userInitiated) {
+            let list = WQFilesSandboxService.scanInstalledApps()
+            let health = WQFilesSandboxService.healthCheck(using: list)
+            return (list, health)
         }.value
-        apps = scanned
+
+        apps = result.0
+        health = result.1
         loadingApps = false
+        checking = false
     }
+
+    private func resetCache() {
+        Task {
+            let error = await Task.detached(priority: .userInitiated) {
+                WQFilesSandboxService.resetAccessCache()
+            }.value
+            if let error {
+                errorText = error
+            } else {
+                await refresh()
+            }
+        }
+    }
+
+    private func toggleFavorite(path: String, title: String) {
+        WQFilesFavoriteStore.toggle(path: path, title: title)
+        favorites = WQFilesFavoriteStore.items
+    }
+
+    private func removeFavorite(_ item: WQFilesFavorite) {
+        WQFilesFavoriteStore.remove(item)
+        favorites = WQFilesFavoriteStore.items
+    }
+
+    // MARK: - 打开
 
     private func open(_ app: WQFilesSandboxApp, wifi: Bool = false) {
         guard openingID == nil else { return }
@@ -384,19 +507,10 @@ struct WQFilesHomeView: View {
     }
 
     private func openRecent(_ item: WQFilesRecentItem) {
-        guard openingID == nil else { return }
-        openingID = item.id
-
-        Task.detached(priority: .userInitiated) {
-            guard WQFilesSandboxService.grant(item.path) else {
-                await finishOpen(error: WQFilesSandboxService.lastError() ?? "这个位置已经无法访问")
-                return
-            }
-            await present(path: item.path, title: item.title, wifi: false)
-        }
+        openPath(item.path, title: item.title)
     }
 
-    private func openPath(_ raw: String) {
+    private func openPath(_ raw: String, title: String, wifi: Bool = false) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard openingID == nil else { return }
@@ -415,9 +529,21 @@ struct WQFilesHomeView: View {
                 await finishOpen(error: "路径不存在：\(path)")
                 return
             }
-            let target = isDirectory.boolValue ? path : (path as NSString).deletingLastPathComponent
-            let title = (target as NSString).lastPathComponent
-            await present(path: target, title: title.isEmpty ? "自定义路径" : title, wifi: false)
+            let target: String
+            if isDirectory.boolValue {
+                target = path
+            } else {
+                // 文件本身：先给所在目录授权，浏览器才能列出内容。
+                let parent = (path as NSString).deletingLastPathComponent
+                guard WQFilesSandboxService.grant(parent) else {
+                    await finishOpen(error: WQFilesSandboxService.lastError() ?? "无法访问文件所在目录")
+                    return
+                }
+                target = parent
+            }
+            let name = (target as NSString).lastPathComponent
+            let resolvedTitle = title.isEmpty ? (name.isEmpty ? "自定义路径" : name) : title
+            await present(path: target, title: resolvedTitle, wifi: wifi)
         }
     }
 

@@ -34,11 +34,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 枚举设备上已安装的 App（LaunchServices）。
 /// 每项包含：bundleID、name、dataPath（可能为空）、system（NSNumber）。
-/// 拿不到列表时返回空数组，界面应回退到宿主自己的安装记录。
+/// 拿不到列表时返回空数组，界面应回退到扫描容器目录。
 + (NSArray<NSDictionary<NSString *, id> *> *)installedApplications;
 
 /// 为目标路径申请 sandbox token。成功返回 YES，之后 NSFileManager 可直接访问。
 + (BOOL)grantAccessToPath:(NSString *)path;
+
+/// 把 App Group 的 Library/Caches 恢复到普通目录（不删除文件，冲突项改名保留）。
+/// 访问缓存被其他进程弄乱导致所有 token 都失败时调用；成功后应重新尝试。
++ (BOOL)resetAccessCache;
 
 @end
 

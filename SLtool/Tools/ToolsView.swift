@@ -135,7 +135,7 @@ private struct WQFilesToolCard: View {
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }
-                    Text("读取 App 沙盒 · 查看编辑 · Wi-Fi 共享")
+                    Text("读取 App 沙盒 · 缓存清理 · 查看编辑 · Wi-Fi 共享")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
