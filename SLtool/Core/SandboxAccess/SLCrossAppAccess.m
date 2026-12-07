@@ -164,8 +164,8 @@ static void SLCrossAppAccessBootstrap(void) {
 
         if (!wq_display_names_loaded()) wq_load_display_names();
 
-        NSMutableArray<NSDictionary<NSString *, id> *> *result = [NSMutableArray array];
-        result.reserveCapacity(paths.count);
+        NSMutableArray<NSDictionary<NSString *, id> *> *result =
+            [NSMutableArray arrayWithCapacity:paths.count];
         for (NSString *rawPath in paths) {
             @autoreleasepool {
                 NSString *path = SLNormalizePath(rawPath);
