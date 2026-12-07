@@ -133,7 +133,7 @@ struct SLFileBrowserView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(SLTheme.background)
+        .background(WQPalette.background)
         .navigationTitle(query.isEmpty ? currentTitle : "搜索")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索文件")
@@ -254,46 +254,65 @@ struct SLFileBrowserView: View {
     @ViewBuilder
     private func row(_ entry: SLFileEntry) -> some View {
         Button { tap(entry) } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 if selectMode {
                     Image(systemName: selection.contains(entry.url) ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 17))
-                        .foregroundStyle(selection.contains(entry.url) ? SLTheme.accent : Color.secondary.opacity(0.5))
+                        .foregroundStyle(selection.contains(entry.url) ? SLTheme.accent : WQPalette.tertiary)
                         .frame(width: 20)
                 }
 
-                Image(systemName: entry.icon)
-                    .font(.system(size: 15))
-                    .foregroundStyle(entry.isDirectory ? SLTheme.accent : Color.secondary)
-                    .frame(width: 22)
+                // 与 WQtool 的 EntryCard 一致：圆角方块包住类型图标。
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(entry.isDirectory ? WQPalette.selected : WQPalette.placeholder)
+                    Image(systemName: entry.icon)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(entry.isDirectory ? WQPalette.ink : WQPalette.secondary)
+                }
+                .frame(width: 34, height: 34)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(entry.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(WQPalette.ink)
+                        .lineLimit(2)
                     if query.isEmpty {
                         Text(entry.detailText)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(WQPalette.tertiary)
+                            .lineLimit(1)
                     } else {
                         Text(relativeParent(of: entry.url))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(WQPalette.tertiary)
                             .lineLimit(1)
                     }
                 }
 
                 Spacer(minLength: 6)
 
+                if !entry.isDirectory {
+                    Text(entry.sizeText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(WQPalette.secondary)
+                        .lineLimit(1)
+                }
                 if entry.isDirectory && !selectMode {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.quaternary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(WQPalette.tertiary)
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+        .listRowBackground(Color.clear)
         .contextMenu { contextMenu(entry) }
         .swipeActions(edge: .trailing) {
             if allowsEditing {

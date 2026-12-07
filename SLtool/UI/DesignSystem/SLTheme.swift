@@ -13,6 +13,21 @@ enum SLTheme {
     static var tertiary: Color { Color(uiColor: .tertiaryLabel) }
 }
 
+/// WQtool-main 的单色卡片视觉语言：浅灰底 / 白卡片 / 黑字。
+/// 只用于应用列表、文件夹列表、缓存清理列表，不改全局 SLTheme，避免影响宿主其它页面。
+enum WQPalette {
+    static let background = Color(hex: "#F2F2F6")
+    static let card = Color.white
+    static let ink = Color(hex: "#121216")
+    static let secondary = Color(hex: "#8A8A90")
+    static let tertiary = Color(hex: "#B7B7BE")
+    static let selected = Color(hex: "#E8E8ED")
+    static let placeholder = Color(hex: "#EEEFF2")
+    static let separator = Color(hex: "#E9E9EE")
+    static let warning = Color(hex: "#B4692C")
+    static let danger = Color(hex: "#C0453B")
+}
+
 extension Color {
     /// "#RRGGBB" / "RRGGBB" → Color。解析失败时回退到 accent，
     /// 避免旧记录里的脏值把整张卡片画成透明。

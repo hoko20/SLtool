@@ -32,75 +32,88 @@ struct WQFilesContainerListView: View {
     }
 
     var body: some View {
-        List {
-            if isAppDataRoot {
-                Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if isAppDataRoot {
                     Picker("分类", selection: $category) {
                         ForEach(Category.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 }
-            }
 
-            if loading {
-                Section {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
+                if loading {
+                    HStack(spacing: 10) {
+                        ProgressView()
                         Text("正在读取容器列表…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(WQPalette.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 30)
+                } else if filtered.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(WQPalette.tertiary)
+                        Text("没有可显示的容器")
+                            .font(.system(size: 14))
+                            .foregroundStyle(WQPalette.secondary)
+                        Text("这个系统容器可能只在更高版本开放，或当前签名无法枚举。")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WQPalette.tertiary)
+                            .multilineTextAlignment(.center)
                     }
-                }
-            } else if filtered.isEmpty {
-                Section {
-                    SLEmptyState(icon: "tray",
-                                 title: "没有可显示的容器",
-                                 message: "这个系统容器可能只在更高版本开放，或当前签名无法枚举。")
-                        .listRowBackground(Color.clear)
-                }
-            } else {
-                Section {
-                    ForEach(filtered) { entry in
-                        Button {
-                            open(entry, wifi: initialWiFi)
-                        } label: {
-                            row(entry)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(openingID != nil)
-                        .contextMenu {
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 34)
+                    .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                } else {
+                    LazyVStack(spacing: 12) {
+                        ForEach(filtered) { entry in
                             Button {
-                                open(entry, wifi: false)
+                                open(entry, wifi: initialWiFi)
                             } label: {
-                                Label("浏览", systemImage: "folder")
+                                row(entry)
                             }
-                            Button {
-                                open(entry, wifi: true)
-                            } label: {
-                                Label("Wi-Fi 共享", systemImage: "wifi")
-                            }
-                            Button {
-                                toggleFavorite(entry)
-                            } label: {
-                                Label(WQFilesFavoriteStore.contains(entry.path) ? "取消收藏" : "收藏目录",
-                                      systemImage: WQFilesFavoriteStore.contains(entry.path) ? "star.slash" : "star")
-                            }
-                            Button {
-                                UIPasteboard.general.string = entry.path
-                            } label: {
-                                Label("复制路径", systemImage: "doc.on.doc")
+                            .buttonStyle(.plain)
+                            .disabled(openingID != nil)
+                            .contextMenu {
+                                Button {
+                                    open(entry, wifi: false)
+                                } label: {
+                                    Label("浏览", systemImage: "folder")
+                                }
+                                Button {
+                                    open(entry, wifi: true)
+                                } label: {
+                                    Label("Wi-Fi 共享", systemImage: "wifi")
+                                }
+                                Button {
+                                    toggleFavorite(entry)
+                                } label: {
+                                    Label(WQFilesFavoriteStore.contains(entry.path) ? "取消收藏" : "收藏目录",
+                                          systemImage: WQFilesFavoriteStore.contains(entry.path) ? "star.slash" : "star")
+                                }
+                                Button {
+                                    UIPasteboard.general.string = entry.path
+                                } label: {
+                                    Label("复制路径", systemImage: "doc.on.doc")
+                                }
                             }
                         }
                     }
-                } footer: {
+
                     Text("iOS 26 无法直接授权系统容器父目录，这里按容器逐个授权；点开后即可读写。")
                         .font(.system(size: 11))
+                        .foregroundStyle(WQPalette.tertiary)
+                        .padding(.top, 2)
                 }
+
+                Spacer(minLength: 60)
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(SLTheme.background)
+        .background(WQPalette.background)
         .navigationTitle(root.title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "搜索应用或容器")
@@ -151,35 +164,33 @@ struct WQFilesContainerListView: View {
     }
 
     private func row(_ entry: WQFilesContainerEntry) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "shippingbox")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SLTheme.accent)
-                .frame(width: 34, height: 34)
-                .background(SLTheme.accent.opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        HStack(spacing: 14) {
+            WQFilesAppIcon(bundleID: WQFilesDisplayName.bundleID(for: entry.identifier), size: 50)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(entry.displayName)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(WQPalette.ink)
                     .lineLimit(1)
-                Text(WQFilesPathText.short(entry.path))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                Text(entry.identifier)
+                    .font(.system(size: 12))
+                    .foregroundStyle(WQPalette.secondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
             if openingID == entry.id {
                 ProgressView().controlSize(.small)
             }
             Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.quaternary)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(WQPalette.tertiary)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.035), radius: 10, x: 0, y: 3)
         .contentShape(Rectangle())
     }
 

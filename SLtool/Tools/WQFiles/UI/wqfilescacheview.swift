@@ -41,7 +41,7 @@ struct WQFilesCacheView: View {
             }
             .padding(16)
         }
-        .background(SLTheme.background)
+        .background(WQPalette.background)
         .navigationTitle("缓存清理")
         .navigationBarTitleDisplayMode(.large)
         .task {
@@ -74,66 +74,67 @@ struct WQFilesCacheView: View {
 
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("可释放空间")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            if scanning {
-                Text("扫描中")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                Text(scanFraction <= 0
-                     ? "正在扫描容器…"
-                     : "正在扫描 \(Int(scanFraction * 100))% · 已找到 \(scanFound) 个容器")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(WQFilesPathText.size(totalBytes))
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                Text("\(items.count) 个 App 有可清理的缓存")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+            HStack {
+                Text("应用数量")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(WQPalette.secondary)
+                Spacer()
+                Text(scanning ? "扫描中…" : "\(items.count) 个应用")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(WQPalette.secondary)
             }
 
+            Text(scanning ? "…" : WQFilesPathText.size(totalBytes))
+                .font(.system(size: 46, weight: .bold, design: .rounded))
+                .foregroundStyle(WQPalette.ink)
+                .padding(.top, 10)
+
+            Rectangle().fill(WQPalette.separator).frame(height: 1).padding(.vertical, 16)
+
+            Text(scanning
+                 ? (scanFraction <= 0 ? "正在扫描容器…" : "正在扫描 \(Int(scanFraction * 100))% · 已找到 \(scanFound) 个容器")
+                 : "\(items.count) 个 App 有可清理的缓存")
+                .font(.system(size: 14))
+                .foregroundStyle(WQPalette.secondary)
+                .lineLimit(1)
+
             HStack(spacing: 10) {
-                actionCapsule("重新扫描", icon: "arrow.clockwise",
-                              color: SLTheme.accent,
-                              background: SLTheme.accent.opacity(0.12)) {
+                SmallAction(system: "arrow.clockwise", title: "重新扫描") {
                     Task { await scan(force: true) }
                 }
                 .disabled(scanning || cleaning)
 
-                actionCapsule("全部清理", icon: "trash",
-                              color: SLTheme.danger,
-                              background: SLTheme.danger.opacity(0.10)) {
+                SmallAction(system: "trash", title: "全部清理") {
                     askClean(items)
                 }
                 .disabled(scanning || cleaning || items.isEmpty)
             }
             .padding(.top, 2)
         }
-        .padding(16)
+        .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color.black.opacity(0.035), radius: 14, x: 0, y: 5)
     }
 
-    private func actionCapsule(_ title: String,
-                               icon: String,
-                               color: Color,
-                               background: Color,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
+    private struct SmallAction: View {
+        let system: String
+        let title: String
+        var action: () -> Void
+
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: 5) {
+                    Image(systemName: system).font(.system(size: 12, weight: .semibold))
+                    Text(title).font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(WQPalette.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(WQPalette.placeholder, in: Capsule())
             }
-            .foregroundStyle(color)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(background, in: Capsule())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 列表
@@ -165,39 +166,40 @@ struct WQFilesCacheView: View {
     }
 
     private func row(_ item: WQFilesCacheItem) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Button {
                 open(item)
             } label: {
-                HStack(spacing: 12) {
-                    WQFilesAppIcon(bundleID: item.bundleID, size: 44)
+                HStack(spacing: 14) {
+                    WQFilesAppIcon(bundleID: item.bundleID, size: 50)
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(WQFilesDisplayName.resolve(item.bundleID))
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(WQPalette.ink)
                             .lineLimit(1)
                         Text("缓存 \(WQFilesPathText.size(item.cacheBytes)) · 临时文件 \(WQFilesPathText.size(item.tempBytes))")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(WQPalette.secondary)
                             .lineLimit(1)
                         Text(item.containerPath + "/Library/Caches")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(WQPalette.tertiary)
                             .truncationMode(.middle)
                             .lineLimit(1)
                     }
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 8)
 
-                    VStack(alignment: .trailing, spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 5) {
                         Text(WQFilesPathText.size(item.totalBytes))
-                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(WQPalette.ink)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.quaternary)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(WQPalette.tertiary)
                     }
                 }
                 .contentShape(Rectangle())
@@ -210,15 +212,17 @@ struct WQFilesCacheView: View {
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(SLTheme.danger)
-                    .frame(width: 34, height: 34)
-                    .background(SLTheme.danger.opacity(0.10), in: Circle())
+                    .foregroundStyle(WQPalette.danger)
+                    .frame(width: 36, height: 36)
+                    .background(WQPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(cleaning)
         }
-        .padding(12)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.035), radius: 10, x: 0, y: 3)
     }
 
     private var footer: some View {

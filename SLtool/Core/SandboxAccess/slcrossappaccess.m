@@ -287,11 +287,11 @@ static void SLCrossAppAccessBootstrap(void) {
             return @[];
         }
 
-        // WQ Files 的顺序：先 invalidate 再 enumerate，最后才加载名称库。
-        if (refresh) {
-            wq_display_names_reset_miss();
-            wq_enumerate_invalidate();
-        }
+        // 与 WQtool 完全一致：每次扫描都先 reset miss + invalidate，再 enumerate，
+        // 最后才加载名称库。只在 refresh 时做会让名称库一次定位失败后进入 24 小时
+        // 冷却，第三方 App 就永远只剩 Bundle ID。
+        wq_display_names_reset_miss();
+        wq_enumerate_invalidate();
 
         NSArray<NSString *> *paths = wq_enumerate(@"/private/var/mobile/Containers/Data/Application",
                                                   0,
@@ -299,11 +299,6 @@ static void SLCrossAppAccessBootstrap(void) {
                                                   ^(int64_t done, int64_t total, NSUInteger found) {
             SLForwardScanProgress(done, total, found, NO);
         });
-
-        // 名称库只认记住的 LaunchServices 数据库路径；后台发现是异步的，签名环境下
-        // 经常来不及完成，第三方 App 就只剩 Bundle ID。在扫描线程同步补一次定位，
-        // 成功一次后路径会持久化，之后进页面零额外开销。
-        (void)wq_ensure_ls_store_for_names();
 
         [SLStateLock() lock];
         gScannedPaths = [paths copy] ?: @[];
@@ -318,24 +313,8 @@ static void SLCrossAppAccessBootstrap(void) {
         }
 
         if (!wq_display_names_loaded()) wq_load_display_names();
-
-        // 名称库若在上次错误时机加载失败过，第一次扫描时强制重试一次。
-        static BOOL nameRepairTried = NO;
-        if (!nameRepairTried) {
-            nameRepairTried = YES;
-            NSString *sample = nil;
-            for (NSString *rawPath in paths) {
-                NSString *identifier = wq_container_label(SLNormalizePath(rawPath));
-                if (identifier.length && ![identifier hasPrefix:@"com.apple."]) {
-                    sample = identifier;
-                    break;
-                }
-            }
-            if (sample.length && !wq_display_name(sample).length) {
-                wq_display_names_reset_miss();
-                wq_load_display_names();
-            }
-        }
+        // WQtool 路径走完后名称库仍为空时，才同步定位一次作为兜底（最多 20 秒）。
+        if (!wq_display_names_loaded()) (void)wq_ensure_ls_store_for_names();
 
         NSMutableArray<NSDictionary<NSString *, id> *> *result =
             [NSMutableArray arrayWithCapacity:paths.count];
