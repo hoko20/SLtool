@@ -5,6 +5,9 @@ import Foundation
 /// 只依赖 `SLCrossAppAccess` 和共享文件能力，不读取宿主的 AppModel、
 /// ContainerManager 或任何 SLtool 自己的目录，保证工具之间互不干扰。
 enum WQFilesSandboxService {
+    /// 一次进程内的扫描结果。返回首页、进缓存页都复用，避免反复触发容器枚举。
+    private static var cachedApps: [WQFilesSandboxApp]?
+
     /// `/var/...` 统一成 `/private/var/...`，避免 token 查询与 lstat 命中不同路径。
     static func normalizePath(_ raw: String) -> String {
         if raw == "/var" { return "/private/var" }
@@ -21,11 +24,13 @@ enum WQFilesSandboxService {
     /// LaunchServices 数据库 / inode 扫描（首次较慢，之后增量）。
     static func scanInstalledApps(refresh: Bool = false,
                                   progress: ((Double, Int) -> Void)? = nil) -> [WQFilesSandboxApp] {
+        if !refresh, let cachedApps { return cachedApps }
+        if refresh { SLCrossAppAccess.clearContainerRootCache() }
         let selfBundle = Bundle.main.bundleIdentifier
         let raw = SLCrossAppAccess.scanApplications(withRefresh: refresh) { fraction, found in
             progress?(fraction, Int(found))
         }
-        return raw.compactMap { item -> WQFilesSandboxApp? in
+        let result: [WQFilesSandboxApp] = raw.compactMap { item -> WQFilesSandboxApp? in
             guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
                   bundleID != selfBundle else { return nil }
             let scannedName = (item["name"] as? String) ?? ""
@@ -42,24 +47,29 @@ enum WQFilesSandboxService {
                                      isSystem: system)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        cachedApps = result
+        return result
     }
 
-    /// container manager 的完整容器表（路径 + 标识符 + 真实应用名）。
+    /// 把原生层返回的容器行转成展示模型；名称解析统一走同一层缓存。
+    private static func entry(from row: [String: String]) -> WQFilesContainerEntry {
+        let path = normalizePath(row["path"] ?? "")
+        let identifier = row["identifier"] ?? ""
+        let resolved = row["name"].flatMap { $0.isEmpty ? nil : $0 }
+        return WQFilesContainerEntry(path: path,
+                                     identifier: identifier,
+                                     name: resolved ?? WQFilesDisplayName.resolve(identifier))
+    }
+
+    /// 所有系统容器入口的总表；原生层按父目录缓存，重复调用没有枚举开销。
     static func containerEntries() -> [WQFilesContainerEntry] {
-        // 名称库没加载时 wq_display_name 拿不到真实名字；容器列表先补一次加载。
-        SLCrossAppAccess.loadDisplayNamesIfNeeded()
-        return SLCrossAppAccess.containerIdentifiers().map { item in
-            WQFilesContainerEntry(path: normalizePath(item.key),
-                                  identifier: item.value,
-                                  name: WQFilesDisplayName.resolve(item.value))
-        }
+        systemRoots.flatMap { containers(under: $0.path) }
     }
 
     /// 某个系统容器父目录下的全部容器。
     static func containers(under parent: String) -> [WQFilesContainerEntry] {
-        let root = normalizePath(parent)
-        return containerEntries()
-            .filter { ($0.path as NSString).deletingLastPathComponent == root }
+        SLCrossAppAccess.containers(underRoot: normalizePath(parent))
+            .map { entry(from: $0) }
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
@@ -87,6 +97,8 @@ enum WQFilesSandboxService {
     @discardableResult
     static func resetAccessCache() -> String? {
         if SLCrossAppAccess.resetAccessCache() {
+            cachedApps = nil
+            WQFilesCacheService.invalidateCache()
             WQFilesDisplayName.clearCache()
             WQFilesAccessLog.add("重置访问缓存：成功")
             return nil

@@ -98,7 +98,7 @@ struct WQFilesCacheView: View {
                 actionCapsule("重新扫描", icon: "arrow.clockwise",
                               color: SLTheme.accent,
                               background: SLTheme.accent.opacity(0.12)) {
-                    Task { await scan() }
+                    Task { await scan(force: true) }
                 }
                 .disabled(scanning || cleaning)
 
@@ -173,7 +173,7 @@ struct WQFilesCacheView: View {
                     WQFilesAppIcon(bundleID: item.bundleID, size: 44)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.name)
+                        Text(WQFilesDisplayName.resolve(item.bundleID))
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -255,7 +255,7 @@ struct WQFilesCacheView: View {
         confirmClean = true
     }
 
-    private func scan() async {
+    private func scan(force: Bool = false) async {
         scanning = true
         scanned = true
         resultText = nil
@@ -264,14 +264,14 @@ struct WQFilesCacheView: View {
         items = []
 
         let list = await Task.detached(priority: .userInitiated) {
-            let apps = WQFilesSandboxService.scanInstalledApps { fraction, found in
+            let apps = WQFilesSandboxService.scanInstalledApps(refresh: force) { fraction, found in
                 Task { @MainActor in
                     scanFraction = fraction
                     scanFound = max(scanFound, found)
                 }
             }
             // 边统计边插入列表，扫描过程中就能看到已发现的 App。
-            return WQFilesCacheService.scan(apps: apps) { item in
+            return WQFilesCacheService.scan(apps: apps, force: force) { item in
                 Task { @MainActor in
                     if !items.contains(where: { $0.id == item.id }) {
                         items.append(item)
@@ -304,7 +304,7 @@ struct WQFilesCacheView: View {
             }
 
             cleaning = false
-            await scan()
+            await scan(force: true)
             resultText = text
         }
     }

@@ -51,6 +51,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// 用于系统容器父目录的子容器列表（iOS 26 不能直接授权父目录）。
 + (NSDictionary<NSString *, NSString *> *)containerIdentifiers;
 
+/// 某个系统容器父目录下的直接子容器（path / identifier / name）。
+/// 由 WQAccess 的廉价来源提供：共享扫描缓存、App Group 的 LaunchServices 列表、
+/// Bundle 容器表；不会为单个父目录触发分钟级全盘扫描。结果按父目录缓存。
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRoot:(NSString *)root;
+
+/// 清空系统容器列表缓存（重置访问缓存后调用）。
++ (void)clearContainerRootCache;
+
 /// 确保 LaunchServices 名称库已加载（读磁盘，调用方应放在后台线程）。
 + (void)loadDisplayNamesIfNeeded;
 

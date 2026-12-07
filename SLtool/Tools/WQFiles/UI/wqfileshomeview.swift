@@ -17,6 +17,8 @@ struct WQFilesHomeView: View {
     @State private var goToPath = ""
     @State private var showLog = false
     @State private var scanProgress: Double?
+    /// 返回本页时 SwiftUI 会再次触发 .task；只在首次进入时做访问检查。
+    @State private var didInitialLoad = false
 
     private enum Route: Identifiable, Hashable {
         case browse(URL, String)
@@ -59,6 +61,8 @@ struct WQFilesHomeView: View {
         .task {
             recents = WQFilesRecentStore.items
             favorites = WQFilesFavoriteStore.items
+            guard !didInitialLoad else { return }
+            didInitialLoad = true
             await refresh()
         }
         // 统一走导航推入：系统容器页、文件浏览、Wi-Fi 共享都是「进去」而不是弹窗，
@@ -73,8 +77,7 @@ struct WQFilesHomeView: View {
                                       WQFilesRecentStore.add(path: opened.path,
                                                              title: opened.lastPathComponent)
                                       recents = WQFilesRecentStore.items
-                                  },
-                                  onClose: { route = nil })
+                                  })
             case .wifi(let url, let title):
                 SLWiFiShareView(root: url)
                     .navigationTitle(title)

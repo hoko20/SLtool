@@ -8,6 +8,8 @@ import Foundation
 ///   4. 小于 64KB 的条目不出现在列表里。
 enum WQFilesCacheService {
     private static let minimumBytes: Int64 = 64 * 1024
+    /// 同一进程内复用上次结果；页面返回不重新扫，点「重新扫描」才强制刷新。
+    private static var cachedItems: [WQFilesCacheItem]?
 
     struct PurgeResult {
         var freed: Int64
@@ -17,7 +19,12 @@ enum WQFilesCacheService {
     /// 扫描缓存占用；调用方应放在后台线程。
     /// onItem 每找到一项就回调一次，界面据此实时插入列表。
     static func scan(apps: [WQFilesSandboxApp],
+                     force: Bool = false,
                      onItem: ((WQFilesCacheItem) -> Void)? = nil) -> [WQFilesCacheItem] {
+        if !force, let cachedItems {
+            cachedItems.forEach { onItem?($0) }
+            return cachedItems
+        }
         var result: [WQFilesCacheItem] = []
         result.reserveCapacity(apps.count)
         for app in apps {
@@ -44,8 +51,12 @@ enum WQFilesCacheService {
                 onItem?(item)
             }
         }
-        return result.sorted { $0.totalBytes > $1.totalBytes }
+        let sorted = result.sorted { $0.totalBytes > $1.totalBytes }
+        cachedItems = sorted
+        return sorted
     }
+
+    static func invalidateCache() { cachedItems = nil }
 
     /// 清理选中的条目；只删除 Caches 与 tmp 里的内容。
     static func clean(_ items: [WQFilesCacheItem]) -> PurgeResult {

@@ -20,6 +20,7 @@
 static NSString *gLastError = nil;
 static NSArray<NSString *> *gScannedPaths = nil;
 static NSMutableDictionary<NSString *, NSString *> *gNameCache = nil;
+static NSMutableDictionary<NSString *, NSArray<NSDictionary<NSString *, NSString *> *> *> *gRootContainers = nil;
 static NSLock *gStateLock = nil;
 static NSLock *gProgressLock = nil;
 static void (^gProgressBlock)(double fraction, NSUInteger found) = nil;
@@ -34,6 +35,7 @@ static NSLock *SLStateLock(void) {
         gScannedPaths = @[];
         NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kNameCacheKey];
         gNameCache = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+        gRootContainers = [NSMutableDictionary dictionary];
     });
     return gStateLock;
 }
@@ -111,10 +113,18 @@ static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(void) {
                     NSString *bid = send(proxy, idSel);
                     if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
                     NSString *name = nil;
-                    // 不同系统版本开放的键不一样，逐个尝试，取到第一个非空值。
+                    // 直接用消息发送而不是 KVC：iOS 26 的私有 proxy 对部分键的
+                    // valueForKey: 会抛异常，消息发送能覆盖更多系统版本。
                     for (NSString *key in @[@"localizedDisplayName", @"localizedName", @"name"]) {
-                        @try { name = [proxy valueForKey:key]; }
-                        @catch (__unused NSException *exception) { name = nil; }
+                        SEL nameSel = NSSelectorFromString(key);
+                        @try {
+                            id (*nameSend)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+                            name = nameSend(proxy, nameSel);
+                        } @catch (__unused NSException *exception) { name = nil; }
+                        if (![name isKindOfClass:NSString.class] || !name.length) {
+                            @try { name = [proxy valueForKey:key]; }
+                            @catch (__unused NSException *exception) { name = nil; }
+                        }
                         if ([name isKindOfClass:NSString.class] && name.length) break;
                         name = nil;
                     }
@@ -425,6 +435,104 @@ static void SLCrossAppAccessBootstrap(void) {
     return nil;
 }
 
+#pragma mark - 系统容器根目录
+
+/// 容器身份：LaunchServices 映射 → 容器元数据里的 MCMMetadataIdentifier。
+/// App Group 容器不属于某个 App，数据库不会映射 owner，只有元数据里有 group id。
+static NSString *SLContainerIdentifier(NSString *path) {
+    NSString *label = wq_container_label(path);
+    if (label.length) return label;
+    label = wq_bundle_id_for_container(path);
+    if (label.length) return label;
+
+    NSString *meta = [path stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+    wq_grant(path);
+    NSData *data = wq_read(meta, 0, nil);
+    if (!data.length) return nil;
+    id info = [NSPropertyListSerialization propertyListWithData:data
+                                                       options:NSPropertyListImmutable
+                                                        format:NULL
+                                                         error:NULL];
+    if (![info isKindOfClass:NSDictionary.class]) return nil;
+    NSString *identifier = ((NSDictionary *)info)[@"MCMMetadataIdentifier"];
+    return [identifier isKindOfClass:NSString.class] ? identifier : nil;
+}
+
+/// 只走 WQAccess 的廉价来源：共享扫描缓存、App Group 的 LS 列表、Bundle 容器表。
+/// 绝不在这里对 Bundle/System 目录做分钟级 inode 扫描。
+static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
+    static NSString *const bundleRoot = @"/private/var/containers/Bundle/Application";
+    static NSString *const appGroupRoot = @"/private/var/mobile/Containers/Shared/AppGroup";
+    static NSString *const dataRoot = @"/private/var/mobile/Containers/Data/Application";
+    static NSString *const pluginRoot = @"/private/var/mobile/Containers/Data/PluginKitPlugin";
+    static NSString *const daemonRoot = @"/private/var/mobile/Containers/Data/InternalDaemon";
+
+    if ([root isEqualToString:bundleRoot]) {
+        return wq_ls_bundle_containers() ?: @[];
+    }
+    BOOL cheap = [root isEqualToString:appGroupRoot] || [root isEqualToString:dataRoot] ||
+                 [root isEqualToString:pluginRoot] || [root isEqualToString:daemonRoot];
+    if (cheap) {
+        return wq_enumerate(root, 0, nil, nil) ?: @[];
+    }
+    // System Data 等其它路径：从已知列表里筛，避免触发全盘扫描。
+    NSMutableArray<NSString *> *known = [NSMutableArray array];
+    NSArray<NSString *> *listed = wq_ls_container_paths(nil);
+    if (listed.count) [known addObjectsFromArray:listed];
+    [SLStateLock() lock];
+    NSArray<NSString *> *scanned = gScannedPaths;
+    [SLStateLock() unlock];
+    if (scanned.count) [known addObjectsFromArray:scanned];
+    return [known filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id path, NSDictionary *__unused bindings) {
+        return [SLNormalizePath((NSString *)path).stringByDeletingLastPathComponent isEqualToString:root];
+    }]];
+}
+
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRoot:(NSString *)root {
+    NSString *base = SLNormalizePath(root);
+    if (!base.length) return @[];
+
+    [SLStateLock() lock];
+    NSArray *cached = gRootContainers[base];
+    [SLStateLock() unlock];
+    if (cached) return cached;
+
+    if (!wq_display_names_loaded()) wq_load_display_names();
+
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *raw in SLPathsUnderRoot(base)) {
+        @autoreleasepool {
+            NSString *path = SLNormalizePath(raw);
+            if (!path.length || [seen containsObject:path]) continue;
+            if (![path.stringByDeletingLastPathComponent isEqualToString:base]) continue;
+            [seen addObject:path];
+            NSString *identifier = SLContainerIdentifier(path) ?: @"";
+            NSString *name = identifier.length ? SLDisplayName(identifier) : @"";
+            if (!name.length || [name isEqualToString:identifier]) name = @"";
+            [rows addObject:@{ @"path": path, @"identifier": identifier, @"name": name }];
+        }
+    }
+    [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSString *an = a[@"name"].length ? a[@"name"] : a[@"path"].lastPathComponent;
+        NSString *bn = b[@"name"].length ? b[@"name"] : b[@"path"].lastPathComponent;
+        return [an localizedStandardCompare:bn];
+    }];
+    SLPersistNameCache();
+
+    NSArray *result = [rows copy];
+    [SLStateLock() lock];
+    gRootContainers[base] = result;
+    [SLStateLock() unlock];
+    return result;
+}
+
++ (void)clearContainerRootCache {
+    [SLStateLock() lock];
+    [gRootContainers removeAllObjects];
+    [SLStateLock() unlock];
+}
+
 #pragma mark - 访问
 
 + (BOOL)grantAccessToPath:(NSString *)path {
@@ -447,6 +555,7 @@ static void SLCrossAppAccessBootstrap(void) {
     NSString *reason = nil;
     if (wq_reset_access_cache(&reason)) {
         SLSetLastError(nil);
+        [self clearContainerRootCache];
         return YES;
     }
     SLSetLastError(reason ?: @"重置访问缓存失败");

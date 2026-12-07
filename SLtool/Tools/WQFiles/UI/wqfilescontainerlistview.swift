@@ -101,8 +101,7 @@ struct WQFilesContainerListView: View {
                                   onOpen: { opened in
                                       WQFilesRecentStore.add(path: opened.path,
                                                              title: opened.lastPathComponent)
-                                  },
-                                  onClose: { route = nil })
+                                  })
             }
         }
         .alert("打不开这个容器", isPresented: Binding(get: { errorText != nil },
