@@ -6,6 +6,7 @@ import Darwin
 struct WQFilesHeroCard: View {
     let health: WQFilesHealth
     let checking: Bool
+    let scanProgress: Double?
     let onCheck: () -> Void
     let onReset: () -> Void
     let onLog: () -> Void
@@ -17,7 +18,7 @@ struct WQFilesHeroCard: View {
                     Circle()
                         .fill(tint)
                         .frame(width: 6, height: 6)
-                    Text(checking ? "正在检查访问…" : health.title)
+                    Text(statusText)
                         .font(.system(size: 10.5, weight: .semibold))
                 }
                 .foregroundStyle(tint)
@@ -117,6 +118,14 @@ struct WQFilesHeroCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var statusText: String {
+        if !checking { return health.title }
+        if let scanProgress {
+            return "正在扫描容器 \(Int(scanProgress * 100))%"
+        }
+        return "正在检查访问…"
     }
 
     private var tint: Color {

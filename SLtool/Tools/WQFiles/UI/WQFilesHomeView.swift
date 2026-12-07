@@ -21,6 +21,8 @@ struct WQFilesHomeView: View {
     @State private var showGoToPath = false
     @State private var goToPath = ""
     @State private var showLog = false
+    @State private var scanProgress: Double?
+    @State private var scanFound = 0
 
     private enum Route: Identifiable {
         case browse(URL, String)
@@ -57,7 +59,7 @@ struct WQFilesHomeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    Task { await refresh() }
+                    Task { await refresh(forceScan: true) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -113,6 +115,7 @@ struct WQFilesHomeView: View {
         Section {
             WQFilesHeroCard(health: health,
                             checking: checking,
+                            scanProgress: scanProgress,
                             onCheck: { Task { await refresh() } },
                             onReset: { resetCache() },
                             onLog: { showLog = true })
@@ -128,9 +131,15 @@ struct WQFilesHomeView: View {
             if loadingApps {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在扫描应用…")
+                    Text(scanProgress.map { "正在扫描容器 \(Int($0 * 100))%…" } ?? "正在扫描应用…")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    if scanFound > 0 {
+                        Text("已找到 \(scanFound) 个")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             } else if visibleApps.isEmpty {
                 Text(query.isEmpty ? "没有找到可浏览的应用。" : "没有匹配的应用。")
@@ -188,10 +197,20 @@ struct WQFilesHomeView: View {
 
             Toggle("显示系统应用", isOn: $showSystemApps)
                 .font(.system(size: 13))
+
+            Button {
+                Task { await refresh(forceScan: true) }
+            } label: {
+                Label("重新扫描应用列表", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(SLTheme.accent)
+            }
+            .buttonStyle(.plain)
+            .disabled(checking)
         } header: {
             Text("应用")
         } footer: {
-            Text("点开后会申请该 App 数据容器的访问权限；长按可以收藏、复制路径或直接 Wi-Fi 共享。")
+            Text("首次进入需要扫描文件 ID，可能较慢；之后走增量扫描，很快。点开后会申请该 App 数据容器的访问权限。")
                 .font(.system(size: 11))
         }
     }
@@ -268,7 +287,8 @@ struct WQFilesHomeView: View {
             } label: {
                 WQFilesToolRow(title: "缓存清理",
                                subtitle: "扫描并清理其他 App 的 Library/Caches 与 tmp",
-                               icon: "sparkles")
+                               icon: "sparkles",
+                               showsChevron: false)
             }
 
             Button {
@@ -442,13 +462,20 @@ struct WQFilesHomeView: View {
 
     // MARK: - 数据
 
-    private func refresh() async {
+    private func refresh(forceScan: Bool = false) async {
         checking = true
         loadingApps = true
         health = .checking
+        scanProgress = nil
+        scanFound = 0
 
         let result = await Task.detached(priority: .userInitiated) {
-            let list = WQFilesSandboxService.scanInstalledApps()
+            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, found in
+                Task { @MainActor in
+                    scanProgress = fraction
+                    scanFound = found
+                }
+            }
             let health = WQFilesSandboxService.healthCheck(using: list)
             return (list, health)
         }.value
@@ -457,6 +484,8 @@ struct WQFilesHomeView: View {
         health = result.1
         loadingApps = false
         checking = false
+        scanProgress = nil
+        scanFound = 0
     }
 
     private func resetCache() {

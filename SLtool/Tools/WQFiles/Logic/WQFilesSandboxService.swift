@@ -16,46 +16,27 @@ enum WQFilesSandboxService {
         SLCrossAppAccess.appGroupIdentifier()
     }
 
-    /// 设备上已安装的 App。
-    /// LaunchServices 列表在 iOS 26.5 上可能为空，因此再用 container manager
-    /// 直接枚举数据容器（不需要授权父目录），按 Bundle ID 合并。
-    static func scanInstalledApps() -> [WQFilesSandboxApp] {
+    /// 扫描设备上已安装的 App。
+    /// iOS 26 上 LaunchServices 列表接口不可用，必须走 WQAccess 的
+    /// LaunchServices 数据库 / inode 扫描（首次较慢，之后增量）。
+    static func scanInstalledApps(refresh: Bool = false,
+                                  progress: ((Double, Int) -> Void)? = nil) -> [WQFilesSandboxApp] {
         let selfBundle = Bundle.main.bundleIdentifier
-        var byID: [String: WQFilesSandboxApp] = [:]
-
-        for item in SLCrossAppAccess.installedApplications() {
+        let raw = SLCrossAppAccess.scanApplications(withRefresh: refresh) { fraction, found in
+            progress?(fraction, Int(found))
+        }
+        return raw.compactMap { item -> WQFilesSandboxApp? in
             guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
-                  bundleID != selfBundle else { continue }
+                  bundleID != selfBundle else { return nil }
             let name = (item["name"] as? String) ?? bundleID
-            let rawPath = item["dataPath"] as? String
-            let path = rawPath.flatMap { $0.isEmpty ? nil : normalizePath($0) }
+            let path = (item["dataPath"] as? String).map { normalizePath($0) }
             let system = (item["system"] as? NSNumber)?.boolValue ?? bundleID.hasPrefix("com.apple.")
-            byID[bundleID] = WQFilesSandboxApp(bundleID: bundleID,
-                                               name: name,
-                                               dataPath: path,
-                                               isSystem: system)
+            return WQFilesSandboxApp(bundleID: bundleID,
+                                     name: name,
+                                     dataPath: path,
+                                     isSystem: system)
         }
-
-        for entry in containers(under: "/private/var/mobile/Containers/Data/Application") {
-            let bundleID = entry.identifier.isEmpty
-                ? (entry.path as NSString).lastPathComponent
-                : entry.identifier
-            guard bundleID != selfBundle else { continue }
-            if let existing = byID[bundleID], existing.dataPath != nil { continue }
-
-            let fallback = byID[bundleID]?.name ?? bundleID
-            let name = fallback == bundleID
-                ? (SLCrossAppAccess.localizedName(forBundleID: bundleID) ?? bundleID)
-                : fallback
-            byID[bundleID] = WQFilesSandboxApp(bundleID: bundleID,
-                                               name: name,
-                                               dataPath: entry.path,
-                                               isSystem: bundleID.hasPrefix("com.apple."))
-        }
-
-        return byID.values.sorted {
-            $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// container manager 的完整容器表（路径 + 标识符）。
