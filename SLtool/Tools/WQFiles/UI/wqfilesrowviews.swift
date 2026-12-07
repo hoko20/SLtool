@@ -66,7 +66,7 @@ struct WQFilesHeroCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Button {
                     onCheck()
                 } label: {
@@ -78,12 +78,30 @@ struct WQFilesHeroCard: View {
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         Text(checking ? "检查中…" : "快速检查")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(SLTheme.accent)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 8)
                     .background(SLTheme.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(checking)
+
+                // 检测区常驻重置入口：访问异常时优先级最高，平时也能手动清理缓存状态。
+                Button {
+                    onReset()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("重置缓存")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(resetTint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(resetTint.opacity(0.10), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(checking)
@@ -95,24 +113,13 @@ struct WQFilesHeroCard: View {
                         Image(systemName: "doc.text")
                             .font(.system(size: 12, weight: .semibold))
                         Text("日志")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
 
                 Spacer(minLength: 0)
-
-                if !checking && health.level == .failed {
-                    Button {
-                        onReset()
-                    } label: {
-                        Label("重置访问缓存", systemImage: "wrench.and.screwdriver")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(SLTheme.danger)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
         .padding(16)
@@ -126,6 +133,10 @@ struct WQFilesHeroCard: View {
             return "正在扫描容器 \(Int(scanProgress * 100))%"
         }
         return "正在检查访问…"
+    }
+
+    private var resetTint: Color {
+        health.level == .failed ? SLTheme.danger : SLTheme.accent
     }
 
     private var tint: Color {
@@ -211,6 +222,10 @@ struct WQFilesSystemRootRow: View {
             }
 
             Spacer(minLength: 6)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.quaternary)
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())

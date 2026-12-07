@@ -114,9 +114,12 @@ struct WQFilesHomeView: View {
     private var containersSection: some View {
         Section {
             ForEach(WQFilesSandboxService.systemRoots) { root in
-                NavigationLink(value: Route.containers(root, wifi: false)) {
+                Button {
+                    route = Route.containers(root, wifi: false)
+                } label: {
                     WQFilesSystemRootRow(root: root)
                 }
+                .buttonStyle(.plain)
                 .contextMenu {
                     Button {
                         route = Route.containers(root, wifi: false)

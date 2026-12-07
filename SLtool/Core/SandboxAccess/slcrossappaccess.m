@@ -89,7 +89,46 @@ static NSString *SLNameFromBundle(NSString *bundlePath) {
     return nil;
 }
 
-/// 真实显示名：本地缓存 → LaunchServices 库 → LSApplicationProxy → App 包 Info.plist → Bundle ID。
+/// LaunchServices 名称库有时拿不到名字（签名环境不保留数据库时尤其常见）。
+/// 这里再用 LSApplicationWorkspace.allInstalledApplications 逐个取 localizedName，
+/// 一次构建全局表，之后按 Bundle ID 查表，避免重复遍历。
+static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(void) {
+    static dispatch_once_t onceToken;
+    static NSDictionary<NSString *, NSString *> *names = nil;
+    dispatch_once(&onceToken, ^{
+        NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+        SEL appsSel = NSSelectorFromString(@"allInstalledApplications");
+        SEL idSel = NSSelectorFromString(@"bundleIdentifier");
+        if (workspaceClass && [workspaceClass respondsToSelector:defaultSel]) {
+            @try {
+                id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+                id workspace = send(workspaceClass, defaultSel);
+                NSArray *apps = [workspace respondsToSelector:appsSel] ? send(workspace, appsSel) : nil;
+                for (id proxy in apps) {
+                    if (![proxy respondsToSelector:idSel]) continue;
+                    NSString *bid = send(proxy, idSel);
+                    if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
+                    NSString *name = nil;
+                    // 不同系统版本开放的键不一样，逐个尝试，取到第一个非空值。
+                    for (NSString *key in @[@"localizedDisplayName", @"localizedName", @"name"]) {
+                        @try { name = [proxy valueForKey:key]; }
+                        @catch (__unused NSException *exception) { name = nil; }
+                        if ([name isKindOfClass:NSString.class] && name.length) break;
+                        name = nil;
+                    }
+                    if (name.length) map[bid] = name;
+                }
+            } @catch (__unused NSException *exception) {
+            }
+        }
+        names = [map copy];
+    });
+    return names;
+}
+
+/// 真实显示名：本地缓存 → LaunchServices 库 → LSApplicationProxy → Workspace 名称表 → App 包 Info.plist → Bundle ID。
 static NSString *SLDisplayName(NSString *identifier) {
     if (!identifier.length) return identifier;
 
@@ -116,6 +155,12 @@ static NSString *SLDisplayName(NSString *identifier) {
             }
         } @catch (__unused NSException *exception) {
         }
+    }
+
+    NSString *workspaceName = SLWorkspaceDisplayNames()[identifier];
+    if (workspaceName.length) {
+        SLCacheName(identifier, workspaceName);
+        return workspaceName;
     }
 
     // 名称库不可用时直接读 App 包；读之前必须先授权 bundle 容器。
