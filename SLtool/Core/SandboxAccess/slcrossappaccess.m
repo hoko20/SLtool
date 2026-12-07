@@ -103,9 +103,9 @@ static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(BOOL force)
     static CFAbsoluteTime builtAt = 0;
     static BOOL hasNames = NO;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    [SLStateLock() lock];
     // 拿到过名称 → 缓存 5 分钟；一直拿不到 → 15 秒就重试，避免冷启动空窗。
     NSTimeInterval ttl = hasNames ? 300 : 15;
-    [SLStateLock() lock];
     BOOL fresh = names && (now - builtAt) < ttl;
     NSDictionary *cached = fresh ? names : nil;
     [SLStateLock() unlock];
@@ -188,8 +188,10 @@ static NSString *SLDisplayName(NSString *identifier) {
     [SLStateLock() unlock];
     if (cached.length && ![cached isEqualToString:identifier]) return cached;
 
-    NSString *workspaceName = SLWorkspaceDisplayNames(NO)[identifier];
-    if (workspaceName.length && ![workspaceName isEqualToString:identifier]) {
+    NSDictionary<NSString *, NSString *> *workspaceNames = SLWorkspaceDisplayNames(NO);
+    NSString *workspaceName = workspaceNames[identifier];
+    if ([workspaceName isKindOfClass:NSString.class] && workspaceName.length &&
+        ![workspaceName isEqualToString:identifier]) {
         SLCacheName(identifier, workspaceName);
         return workspaceName;
     }
