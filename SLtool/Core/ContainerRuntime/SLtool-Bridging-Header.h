@@ -6,3 +6,4 @@
 // Security.framework 签名器（SecCodeSigner）：容器 App 与插件统一走它，与 LiveContainer 最新核心一致。
 #import "CodeSigner.h"
 #import "LiveProcessLauncher.h"
+#import "../SandboxAccess/SLCrossAppAccess.h"

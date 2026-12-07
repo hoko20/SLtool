@@ -102,7 +102,7 @@ struct ToolsView: View {
             Label("数据隔离", systemImage: "lock.shield")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(SLTheme.accent)
-            Text("工具数据存放在 Documents/Tools 下，不会写入 SLtool 的 Apps、Tweaks、签名与凭据。")
+            Text("工具直接读取系统沙盒，不会把其他 App 的数据复制进宿主；修改或删除会作用于目标 App，请谨慎操作。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -135,7 +135,7 @@ private struct WQFilesToolCard: View {
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }
-                    Text("文件管理 · 查看编辑 · Wi-Fi 共享")
+                    Text("读取 App 沙盒 · 查看编辑 · Wi-Fi 共享")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
@@ -146,10 +146,9 @@ private struct WQFilesToolCard: View {
             }
 
             HStack(spacing: 6) {
-                chip("文件", "folder")
+                chip("沙盒", "shield.lefthalf.filled")
                 chip("编辑", "pencil")
                 chip("传输", "wifi")
-                chip("清理", "trash")
             }
         }
         .padding(16)

@@ -40,6 +40,8 @@ struct SLFileBrowserView: View {
     @State private var renameText = ""
     @State private var confirmDelete = false
     @State private var clipboard: Clipboard?
+    @State private var showShare = false
+    @State private var shareItems: [URL] = []
 
     struct PreviewItem: Identifiable {
         let id = UUID()
@@ -112,7 +114,9 @@ struct SLFileBrowserView: View {
                 }
             } footer: {
                 if allowsEditing {
-                    Text("删除会先移到回收站，7 天后自动清理。长按文件可以重命名、压缩、复制或查看信息。")
+                    Text(trash == nil
+                         ? "删除前会二次确认，删除后无法恢复。长按文件可以重命名、压缩、复制或查看信息。"
+                         : "删除会先移到回收站，7 天后自动清理。长按文件可以重命名、压缩、复制或查看信息。")
                         .font(.system(size: 11.5))
                 }
             }
@@ -141,6 +145,12 @@ struct SLFileBrowserView: View {
         }
         .sheet(item: $info) { entry in
             SLFileInfoView(entry: entry)
+        }
+        .sheet(isPresented: $showShare, onDismiss: {
+            SLShareExport.clean(shareItems)
+            shareItems = []
+        }) {
+            SLShareSheet(items: shareItems)
         }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.item],
@@ -353,7 +363,9 @@ struct SLFileBrowserView: View {
             Label("复制路径", systemImage: "link")
         }
 
-        ShareLink(item: entry.url) {
+        Button {
+            share([entry.url])
+        } label: {
             Label("分享", systemImage: "square.and.arrow.up")
         }
     }
@@ -456,13 +468,7 @@ struct SLFileBrowserView: View {
                     actionButton("压缩", "archivebox") { compress(Array(selection)) }
                     actionButton("复制", "doc.on.doc") { clipboard = Clipboard(urls: Array(selection), cut: false); show("已复制") }
                     actionButton("剪切", "scissors") { clipboard = Clipboard(urls: Array(selection), cut: true); show("已剪切") }
-                    ShareLink(items: Array(selection)) {
-                        VStack(spacing: 4) {
-                            Image(systemName: "square.and.arrow.up").font(.system(size: 17))
-                            Text("分享").font(.system(size: 10))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
+                    actionButton("分享", "square.and.arrow.up") { share(Array(selection)) }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
@@ -744,6 +750,24 @@ struct SLFileBrowserView: View {
                     busy = false
                     show("解压失败：\(error.localizedDescription)")
                 }
+            }
+        }
+    }
+
+    /// 先把文件导出到临时目录再分享：其他 App 沙盒的路径对分享扩展不可见。
+    private func share(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        busy = true
+        Task.detached(priority: .userInitiated) {
+            let exported = SLShareExport.prepare(urls)
+            await MainActor.run {
+                busy = false
+                guard !exported.isEmpty else {
+                    show("导出失败，无法分享")
+                    return
+                }
+                shareItems = exported
+                showShare = true
             }
         }
     }

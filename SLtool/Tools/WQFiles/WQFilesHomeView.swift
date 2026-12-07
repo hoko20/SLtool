@@ -1,312 +1,375 @@
 import SwiftUI
 
-/// WQFiles 工具首页。
+/// WQFiles 工具首页：读取设备上的 App 沙盒与系统容器。
 ///
-/// 页面只做三件事：展示工具数据概览、提供入口、显示最近打开。
-/// 文件浏览 / 查看编辑 / Wi-Fi 共享都直接调用 `Core/FileKit` 里的共享实现，
-/// 这里不再复制任何文件操作逻辑。
+/// 这里不是 SLtool 自己的文件目录，而是通过 sandbox token 打开其他 App 的
+/// 数据容器；文件浏览 / 编辑 / Wi-Fi 共享全部复用 Core/FileKit。
 struct WQFilesHomeView: View {
-    @State private var stats = Stats()
-    @State private var recents: [URL] = []
-    @State private var preview: PreviewTarget?
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject private var containers = ContainerManager.shared
 
-    private struct Stats {
-        var size: Int64 = 0
-        var files = 0
-        var folders = 0
-    }
+    @State private var scanned: [WQFilesSandboxApp] = []
+    @State private var loading = true
+    @State private var showSystem = false
+    @State private var query = ""
+    @State private var openingID: String?
+    @State private var route: Route?
+    @State private var errorText: String?
 
-    struct PreviewTarget: Identifiable {
-        let id = UUID()
-        let url: URL
+    enum Route: Identifiable {
+        case browse(URL, String)
+        case wifi(URL, String)
+
+        var id: String {
+            switch self {
+            case .browse(let url, _): return "browse-\(url.path)"
+            case .wifi(let url, _): return "wifi-\(url.path)"
+            }
+        }
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                overviewCard
-                quickActions
-                recentSection
-                noteCard
+        List {
+            if let reason = WQFilesSystemFiles.unavailableReason() {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(SLTheme.warning)
+                        Text(reason)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } header: {
+                    Text("访问受限")
+                }
             }
-            .padding(18)
+
+            Section {
+                Toggle("显示系统应用", isOn: $showSystem)
+                if loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取应用列表…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                } else if visibleApps.isEmpty {
+                    Text(query.isEmpty ? "没有找到可浏览的应用。" : "没有匹配的应用。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                } else {
+                    ForEach(visibleApps) { app in
+                        appButton(app)
+                    }
+                }
+            } header: {
+                Text("已安装应用")
+            } footer: {
+                Text("点开后会申请该 App 数据容器的访问权限；长按可直接用 Wi-Fi 共享。")
+                    .font(.system(size: 11))
+            }
+
+            if !containers.apps.isEmpty {
+                Section {
+                    ForEach(containers.apps) { app in
+                        Button {
+                            openLocal(app)
+                        } label: {
+                            localRow(app)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("本地容器应用")
+                } footer: {
+                    Text("这些 App 由 SLtool 运行，数据本来就在宿主沙盒内，不需要额外授权。")
+                        .font(.system(size: 11))
+                }
+            }
+
+            Section {
+                ForEach(WQFilesSystemFiles.systemRoots) { root in
+                    Button {
+                        openSystemRoot(root)
+                    } label: {
+                        systemRow(root)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("系统容器")
+            } footer: {
+                Text("系统容器目录受 iOS 沙盒保护，个别目录在部分系统版本上可能无法列出内容。")
+                    .font(.system(size: 11))
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("请谨慎修改", systemImage: "exclamationmark.shield.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(SLTheme.danger)
+                    Text("这里读写的是其他 App 的真实沙盒。修改或删除其中的文件可能导致对应 App 异常，操作前请确认。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
         .background(SLTheme.background)
         .navigationTitle("WQFiles")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            WQFilesTool.prepare()
-            await refresh()
-        }
-        .onAppear {
-            recents = WQFilesTool.recentURLs
-        }
-        .sheet(item: $preview) { item in
-            SLFilePreviewView(url: item.url)
-        }
-    }
-
-    // MARK: - 头部
-
-    private var header: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(red: 0.30, green: 0.52, blue: 0.98),
-                                                  Color(red: 0.46, green: 0.36, blue: 0.95)],
-                                         startPoint: .topLeading,
-                                         endPoint: .bottomTrailing))
-                Text("WQ")
-                    .font(.system(size: 21, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 58, height: 58)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("WQFiles")
-                    .font(.system(size: 19, weight: .bold))
-                Text("独立文件空间，不占用宿主数据")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Text(displayRoot)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    // MARK: - 概览 + 主入口
-
-    private var overviewCard: some View {
-        SLCard {
-            VStack(spacing: 14) {
-                HStack(spacing: 0) {
-                    statItem(value: ByteCountFormatter.string(fromByteCount: stats.size, countStyle: .file),
-                             title: "已用", icon: "internaldrive")
-                    Divider().frame(height: 32)
-                    statItem(value: "\(stats.files)", title: "文件", icon: "doc")
-                    Divider().frame(height: 32)
-                    statItem(value: "\(stats.folders)", title: "文件夹", icon: "folder")
-                }
-
-                NavigationLink {
-                    browser()
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索应用")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await reload() }
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("打开文件管理")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text("浏览、导入、重命名、压缩与查看")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 6)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(SLTheme.accent)
-                    }
-                    .padding(12)
-                    .background(SLTheme.accent.opacity(0.08),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.plain)
+                .disabled(loading)
             }
         }
-    }
-
-    private func statItem(value: String, title: String, icon: String) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10))
-                    .foregroundStyle(SLTheme.accent)
-                Text(value)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            Text(title)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - 快捷入口
-
-    private var quickActions: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
-                  spacing: 10) {
-            NavigationLink {
-                SLWiFiShareView(root: WQFilesTool.root)
-            } label: {
-                quickTile(title: "Wi-Fi 共享", icon: "wifi",
-                          tint: Color(red: 0.20, green: 0.68, blue: 0.60))
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                WQFilesCacheView()
-            } label: {
-                quickTile(title: "缓存清理", icon: "trash.slash.fill",
-                          tint: Color(red: 0.95, green: 0.52, blue: 0.24))
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                trashBrowser()
-            } label: {
-                quickTile(title: "回收站", icon: "arrow.uturn.backward",
-                          tint: Color(red: 0.55, green: 0.48, blue: 0.92))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func quickTile(title: String, icon: String, tint: Color) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 40, height: 40)
-                .background(tint.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.primary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    // MARK: - 最近打开
-
-    @ViewBuilder
-    private var recentSection: some View {
-        if !recents.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                SLSectionTitle(text: "最近打开")
-                    .padding(.horizontal, 2)
-
-                SLCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(recents.prefix(6).enumerated()), id: \.offset) { index, url in
-                            recentRow(url)
-                            if index < min(recents.count, 6) - 1 {
-                                Divider().padding(.leading, 46)
-                            }
-                        }
-                    }
+        .task { await reload() }
+        .sheet(item: $route) { route in
+            NavigationStack {
+                switch route {
+                case .browse(let url, let title):
+                    SLFileBrowserView(root: url, title: title, allowsEditing: true)
+                case .wifi(let url, let title):
+                    SLWiFiShareView(root: url)
+                        .navigationTitle("Wi-Fi 共享")
+                        .navigationBarTitleDisplayMode(.inline)
                 }
             }
         }
+        .alert("打不开这个位置", isPresented: Binding(get: { errorText != nil },
+                                                      set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) { errorText = nil }
+        } message: {
+            Text(errorText ?? "")
+        }
     }
 
-    @ViewBuilder
-    private func recentRow(_ url: URL) -> some View {
-        let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+    // MARK: - 列表数据
 
-        if isDirectory {
-            NavigationLink {
-                browser(initialURL: url, title: url.lastPathComponent)
-            } label: {
-                recentLabel(url, isDirectory: true)
+    private var installedLookup: [String: InstalledApp] {
+        var lookup: [String: InstalledApp] = [:]
+        for app in model.installed {
+            lookup[app.bundleIdentifier] = app
+        }
+        return lookup
+    }
+
+    private var allApps: [WQFilesSandboxApp] {
+        var list = scanned
+        let known = Set(list.map(\.bundleID))
+        for app in model.installed
+        where !app.deactivated && !app.isCurrentApp && !known.contains(app.bundleIdentifier) {
+            list.append(WQFilesSandboxApp(bundleID: app.bundleIdentifier,
+                                          name: app.name,
+                                          dataPath: nil,
+                                          isSystem: false))
+        }
+        return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private var visibleApps: [WQFilesSandboxApp] {
+        var list = showSystem ? allApps : allApps.filter { !$0.isSystem }
+        if !query.isEmpty {
+            list = list.filter {
+                $0.name.localizedCaseInsensitiveContains(query) ||
+                $0.bundleID.localizedCaseInsensitiveContains(query)
             }
-            .buttonStyle(.plain)
-        } else {
+        }
+        return list
+    }
+
+    // MARK: - 行
+
+    private func appButton(_ app: WQFilesSandboxApp) -> some View {
+        Button {
+            openApp(app)
+        } label: {
+            HStack(spacing: 12) {
+                SLAppIcon(data: installedLookup[app.bundleID]?.icon, size: 40)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(app.name)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if app.isSystem {
+                            SLBadge(text: "系统", color: SLTheme.tertiary)
+                        }
+                    }
+                    Text(app.bundleID)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                if openingID == app.id {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "folder.fill")
+                        .foregroundStyle(SLTheme.accent)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.quaternary)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(openingID != nil)
+        .contextMenu {
             Button {
-                preview = PreviewTarget(url: url)
+                openApp(app)
             } label: {
-                recentLabel(url, isDirectory: false)
+                Label("浏览数据", systemImage: "folder")
             }
-            .buttonStyle(.plain)
+            Button {
+                openApp(app, wifi: true)
+            } label: {
+                Label("Wi-Fi 共享", systemImage: "wifi")
+            }
         }
     }
 
-    private func recentLabel(_ url: URL, isDirectory: Bool) -> some View {
+    private func localRow(_ app: ContainerApp) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: isDirectory ? "folder.fill" : "doc.text")
-                .font(.system(size: 15))
-                .foregroundStyle(isDirectory ? SLTheme.accent : Color.secondary)
-                .frame(width: 22)
-
+            SLAppIcon(image: ContainerIconStore.image(for: app), size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(url.lastPathComponent.isEmpty ? "根目录" : url.lastPathComponent)
-                    .font(.system(size: 13, weight: .medium))
+                Text(app.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(WQFilesTool.relativePath(url))
+                Text(app.bundleIdentifier)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 6)
+            Image(systemName: "folder.fill")
+                .foregroundStyle(SLTheme.accent)
             Image(systemName: "chevron.right")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.quaternary)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
     }
 
-    // MARK: - 说明
-
-    private var noteCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("数据独立存放", systemImage: "lock.shield")
-                .font(.system(size: 12, weight: .semibold))
+    private func systemRow(_ root: WQFilesSystemRoot) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: root.icon)
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(SLTheme.accent)
-            Text("所有文件都在 \(displayRoot)，不会写入 SLtool 的 Apps、Tweaks、签名与凭据。卸载 SLtool 时会一起删除，重要文件请先分享出去。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 34, height: 34)
+                .background(SLTheme.accent.opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(root.title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text(root.path)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 6)
+
+            if openingID == root.id {
+                ProgressView().controlSize(.small)
+            }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.quaternary)
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 2)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 
-    // MARK: - 构造共享浏览器
+    // MARK: - 打开
 
-    private func browser(initialURL: URL? = nil,
-                         title: String = "文件") -> some View {
-        SLFileBrowserView(root: WQFilesTool.root,
-                          title: title,
-                          allowsEditing: true,
-                          trash: WQFilesTool.trash,
-                          initialURL: initialURL,
-                          onOpen: { WQFilesTool.addRecent($0) })
-    }
-
-    private func trashBrowser() -> some View {
-        SLFileBrowserView(root: WQFilesTool.root,
-                          title: "回收站",
-                          allowsEditing: true,
-                          trash: nil,
-                          initialURL: WQFilesTool.trash)
-    }
-
-    private var displayRoot: String {
-        let home = NSHomeDirectory()
-        let path = WQFilesTool.root.path
-        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
-    }
-
-    private func refresh() async {
-        let scanned = await Task.detached(priority: .utility) {
-            WQFilesTool.statistics()
+    private func reload() async {
+        loading = true
+        let apps = await Task.detached(priority: .userInitiated) {
+            WQFilesSystemFiles.scanInstalledApps()
         }.value
-        stats = Stats(size: scanned.size, files: scanned.files, folders: scanned.folders)
-        recents = WQFilesTool.recentURLs
+        scanned = apps
+        loading = false
+    }
+
+    private func openApp(_ app: WQFilesSandboxApp, wifi: Bool = false) {
+        guard openingID == nil else { return }
+        openingID = app.id
+
+        Task.detached(priority: .userInitiated) {
+            guard let path = WQFilesSystemFiles.dataPath(for: app) else {
+                await MainActor.run {
+                    openingID = nil
+                    errorText = "找不到 \(app.name) 的数据容器。它可能已被卸载，或当前系统不允许查询。"
+                }
+                return
+            }
+
+            guard WQFilesSystemFiles.grant(path) else {
+                let reason = WQFilesSystemFiles.lastError() ?? "申请沙盒访问权限失败"
+                await MainActor.run {
+                    openingID = nil
+                    errorText = reason
+                }
+                return
+            }
+
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            await MainActor.run {
+                openingID = nil
+                route = wifi ? .wifi(url, app.name) : .browse(url, app.name)
+            }
+        }
+    }
+
+    private func openLocal(_ app: ContainerApp) {
+        guard let directory = ContainerManager.shared.existingDataDirectory(for: app)
+                ?? ContainerManager.shared.dataDirectory(for: app) else {
+            errorText = "找不到这个 App 的数据目录"
+            return
+        }
+        route = .browse(directory, app.title)
+    }
+
+    private func openSystemRoot(_ root: WQFilesSystemRoot) {
+        guard openingID == nil else { return }
+        openingID = root.id
+
+        Task.detached(priority: .userInitiated) {
+            let path = WQFilesSystemFiles.normalizePath(root.path)
+            guard WQFilesSystemFiles.grant(path) else {
+                let reason = WQFilesSystemFiles.lastError() ?? "无法访问 \(root.title)"
+                await MainActor.run {
+                    openingID = nil
+                    errorText = reason
+                }
+                return
+            }
+            await MainActor.run {
+                openingID = nil
+                route = .browse(URL(fileURLWithPath: path, isDirectory: true), root.title)
+            }
+        }
     }
 }
