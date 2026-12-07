@@ -4,8 +4,6 @@ import SwiftUI
 /// 每个工具的实现放在 `SLtool/Tools/<工具名>/`，共用能力放在 `SLtool/Core/FileKit/`，
 /// 这样宿主需要文件管理、查看编辑或 Wi-Fi 共享时可以直接调用，不用复制代码。
 struct ToolsView: View {
-    @State private var showWQFiles = false
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -19,9 +17,6 @@ struct ToolsView: View {
             }
             .background(SLTheme.background)
             .navigationTitle("工具")
-        }
-        .sheet(isPresented: $showWQFiles) {
-            WQFilesRootView()
         }
     }
 
@@ -40,8 +35,8 @@ struct ToolsView: View {
             SLSectionTitle(text: "已安装工具")
                 .padding(.horizontal, 2)
 
-            Button {
-                showWQFiles = true
+            NavigationLink {
+                WQFilesHomeView()
             } label: {
                 WQFilesToolCard()
             }
@@ -140,7 +135,7 @@ private struct WQFilesToolCard: View {
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }
-                    Text("读取任意 App 沙盒 · 文件管理 · 替换与收藏")
+                    Text("读取 App 沙盒 · 缓存清理 · 查看编辑 · Wi-Fi 共享")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
@@ -152,8 +147,8 @@ private struct WQFilesToolCard: View {
 
             HStack(spacing: 6) {
                 chip("沙盒", "shield.lefthalf.filled")
-                chip("替换", "arrow.triangle.2.circlepath")
-                chip("收藏", "star")
+                chip("编辑", "pencil")
+                chip("传输", "wifi")
             }
         }
         .padding(16)

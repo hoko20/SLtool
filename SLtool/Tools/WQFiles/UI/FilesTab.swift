@@ -41,7 +41,7 @@ struct FilesTab: View {
                         LazyVStack(spacing: 12) {
                             ForEach(visible) { app in
                                 NavigationLink(value: app) {
-                                    WQAppCard(app: app)
+                                    AppCard(app: app)
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu {
@@ -76,7 +76,7 @@ struct FilesTab: View {
                 DirectoryView(route: route)
             }
             .navigationDestination(for: FileTarget.self) { target in
-                WQFFileViewer(target: target)
+                FileView(target: target)
             }
             .overlay(alignment: .center) {
                 if files.busy {
@@ -164,7 +164,7 @@ private struct StatCard: View {
     }
 }
 
-struct WQAppCard: View {
+struct AppCard: View {
     let app: AppRecord
 
     var body: some View {

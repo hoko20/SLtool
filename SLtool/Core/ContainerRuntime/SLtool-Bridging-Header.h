@@ -6,6 +6,4 @@
 // Security.framework 签名器（SecCodeSigner）：容器 App 与插件统一走它，与 LiveContainer 最新核心一致。
 #import "CodeSigner.h"
 #import "LiveProcessLauncher.h"
-// WQFiles 工具的容器访问桥（WQ Files 0.9.5 内核）。
-#import "../SandboxAccess/ContainerAccess/XCTContainerBridge.h"
-#import "../SandboxAccess/ContainerAccess/XCTFileOps.h"
+#import "../SandboxAccess/SLCrossAppAccess.h"

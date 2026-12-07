@@ -296,7 +296,7 @@ struct ToolsTab: View {
                 DirectoryView(route: route)
             }
             .navigationDestination(for: FileTarget.self) { target in
-                WQFFileViewer(target: target)
+                FileView(target: target)
             }
             .sheet(isPresented: $showAdd) {
                 BookmarkEditor(mode: .add)
