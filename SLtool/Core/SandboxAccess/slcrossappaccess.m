@@ -12,7 +12,7 @@
 #import "SLCrossAppAccess.h"
 #import "WQFiles/WQAccess.h"
 #import "WQFiles/WQLaunchServices.h"
-#import "../ContainerAccess/XCTAppMetadata.h"
+#import "ContainerAccess/XCTAppMetadata.h"
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <stdatomic.h>
