@@ -35,6 +35,15 @@ static NSLock *SLStateLock(void) {
         gScannedPaths = @[];
         NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kNameCacheKey];
         gNameCache = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+        // 早期版本可能把 identifier→identifier 当名字持久化下来，命中后会一直
+        // 显示 Bundle ID。启动时剔除这类脏数据，让真名解析重新生效。
+        NSMutableArray *stale = [NSMutableArray array];
+        [gNameCache enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *__unused stop) {
+            if (![value isKindOfClass:NSString.class] || !value.length || [value isEqualToString:key]) {
+                [stale addObject:key];
+            }
+        }];
+        if (stale.count) [gNameCache removeObjectsForKeys:stale];
         gRootContainers = [NSMutableDictionary dictionary];
     });
     return gStateLock;

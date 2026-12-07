@@ -16,11 +16,11 @@ struct SLFileEntry: Identifiable, Hashable {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
-    /// 列表副标题：类型 + 大小 + 修改时间（精确到毫秒）。
+    /// 列表副标题：大小 + 修改时间（只显示时分秒）。
     /// 日期格式化器只建一次，滚动时不重复分配。
     private static let detailDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm:ss.SSS"
+        formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
 
@@ -52,8 +52,6 @@ struct SLFileEntry: Identifiable, Hashable {
     }
 
     /// 读一层目录，不递归。隐藏文件由调用方决定是否包含。
-    /// `totalFileSizeKey` 让系统为文件夹批量算出递归大小，比手动遍历子节点快得多；
-    /// 取不到时回落到 `fileSizeKey`。
     static func load(in directory: URL, showHidden: Bool) throws -> [SLFileEntry] {
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !showHidden { options.insert(.skipsHiddenFiles) }
@@ -65,14 +63,36 @@ struct SLFileEntry: Identifiable, Hashable {
         return urls.map { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
             let isDir = values?.isDirectory ?? false
-            let bytes = isDir
-                ? Int64(values?.totalFileSize ?? values?.fileSize ?? 0)
-                : Int64(values?.fileSize ?? 0)
+            let bytes = isDir ? directorySize(at: url, values: values) : Int64(values?.fileSize ?? 0)
             return SLFileEntry(url: url,
                                isDirectory: isDir,
                                size: bytes,
                                modified: values?.contentModificationDate)
         }
+    }
+
+    /// 目录真实大小。跨 App 容器里 `totalFileSizeKey` 常常返回 0，
+    /// 因此优先用它，取不到时用 enumerator 递归累加普通文件大小兜底。
+    /// 设访问上限，避免超大目录（如聊天记录）把主线程卡住。
+    private static func directorySize(at url: URL, values: URLResourceValues?) -> Int64 {
+        let fast = Int64(values?.totalFileSize ?? 0)
+        if fast > 0 { return fast }
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsPackageDescendants]
+        ) else { return 0 }
+        var total: Int64 = 0
+        var visited = 0
+        for case let child as URL in enumerator {
+            visited += 1
+            if visited > 20000 { break }
+            guard let childValues = try? child.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  childValues.isRegularFile == true else { continue }
+            total += Int64(childValues.fileSize ?? 0)
+        }
+        return total
     }
 
     /// 递归搜索，最多 500 条，避免在大目录里把手机搜卡。

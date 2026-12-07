@@ -75,19 +75,17 @@ struct SLFileBrowserView: View {
     }
 
     var body: some View {
-        List {
-            pathSection
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                pathSection
 
-            if searching {
-                Section {
+                if searching {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("正在搜索…").font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                 }
-            }
 
-            Section {
                 if query.isEmpty && currentURL != root {
                     Button { goUp() } label: {
                         HStack(spacing: 10) {
@@ -100,6 +98,9 @@ struct SLFileBrowserView: View {
                             Text(currentURL.deletingLastPathComponent().lastPathComponent)
                                 .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1)
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -110,31 +111,32 @@ struct SLFileBrowserView: View {
                                  message: query.isEmpty
                                      ? (allowsEditing ? "点右上角「+」导入文件，或新建文件夹" : "这个目录是空的")
                                      : "换个关键词试试，搜索会包含子目录")
-                        .listRowBackground(Color.clear)
                 } else {
-                    ForEach(shownEntries) { entry in
-                        row(entry)
+                    LazyVStack(spacing: 10) {
+                        ForEach(shownEntries) { entry in
+                            row(entry)
+                        }
                     }
                 }
-            } footer: {
+
                 if allowsEditing {
                     Text(trash == nil
                          ? "删除前会二次确认，删除后无法恢复。长按文件可以重命名、压缩、复制或查看信息。"
                          : "删除会先移到回收站，7 天后自动清理。长按文件可以重命名、压缩、复制或查看信息。")
                         .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
 
-            if let errorText {
-                Section {
+                if let errorText {
                     Text(errorText).font(.system(size: 12)).foregroundStyle(SLTheme.danger)
                 }
+
+                Spacer(minLength: 60)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .listRowSeparator(.hidden)
-        .listSectionSeparator(.hidden)
         .background(WQPalette.background)
         .navigationTitle(query.isEmpty ? currentTitle : "搜索")
         .navigationBarTitleDisplayMode(.inline)
@@ -192,29 +194,30 @@ struct SLFileBrowserView: View {
     // MARK: - 顶部路径
 
     private var pathSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "internaldrive")
-                        .foregroundStyle(SLTheme.accent)
-                    Text(displayPath)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    Button {
-                        UIPasteboard.general.string = currentURL.path
-                        show("路径已复制")
-                    } label: {
-                        Image(systemName: "doc.on.doc").font(.system(size: 12, weight: .semibold))
-                    }
-                    .buttonStyle(.borderless)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "internaldrive")
+                    .foregroundStyle(SLTheme.accent)
+                Text(displayPath)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                Button {
+                    UIPasteboard.general.string = currentURL.path
+                    show("路径已复制")
+                } label: {
+                    Image(systemName: "doc.on.doc").font(.system(size: 12, weight: .semibold))
                 }
-
-                breadcrumb
+                .buttonStyle(.borderless)
             }
+
+            breadcrumb
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var breadcrumb: some View {
@@ -313,9 +316,6 @@ struct SLFileBrowserView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
         .contextMenu { contextMenu(entry) }
         .swipeActions(edge: .trailing) {
             if allowsEditing {
