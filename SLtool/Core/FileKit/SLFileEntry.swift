@@ -13,19 +13,25 @@ struct SLFileEntry: Identifiable, Hashable {
     var name: String { url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent }
 
     var sizeText: String {
-        isDirectory ? "文件夹" : ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
-    /// 列表副标题：大小 + 修改时间。日期格式化器只建一次，滚动时不重复分配。
+    /// 列表副标题：类型 + 大小 + 修改时间（精确到毫秒）。
+    /// 日期格式化器只建一次，滚动时不重复分配。
     private static let detailDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
+        formatter.dateFormat = "MM-dd HH:mm:ss.SSS"
         return formatter
     }()
 
+    /// 文件夹副标题带「文件夹」前缀，同时显示递归大小。
+    private var detailSizeText: String {
+        isDirectory ? "文件夹 \(sizeText)" : sizeText
+    }
+
     var detailText: String {
-        guard let modified else { return sizeText }
-        return "\(sizeText) · \(Self.detailDateFormatter.string(from: modified))"
+        guard let modified else { return detailSizeText }
+        return "\(detailSizeText) · \(Self.detailDateFormatter.string(from: modified))"
     }
 
     var icon: String {
@@ -46,18 +52,25 @@ struct SLFileEntry: Identifiable, Hashable {
     }
 
     /// 读一层目录，不递归。隐藏文件由调用方决定是否包含。
+    /// `totalFileSizeKey` 让系统为文件夹批量算出递归大小，比手动遍历子节点快得多；
+    /// 取不到时回落到 `fileSizeKey`。
     static func load(in directory: URL, showHidden: Bool) throws -> [SLFileEntry] {
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !showHidden { options.insert(.skipsHiddenFiles) }
-        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
+                                      .totalFileSizeKey, .contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory,
                                                                includingPropertiesForKeys: keys,
                                                                options: options)
         return urls.map { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
+            let isDir = values?.isDirectory ?? false
+            let bytes = isDir
+                ? Int64(values?.totalFileSize ?? values?.fileSize ?? 0)
+                : Int64(values?.fileSize ?? 0)
             return SLFileEntry(url: url,
-                               isDirectory: values?.isDirectory ?? false,
-                               size: Int64(values?.fileSize ?? 0),
+                               isDirectory: isDir,
+                               size: bytes,
                                modified: values?.contentModificationDate)
         }
     }

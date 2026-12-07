@@ -91,61 +91,108 @@ static NSString *SLNameFromBundle(NSString *bundlePath) {
     return nil;
 }
 
-/// LaunchServices 名称库有时拿不到名字（签名环境不保留数据库时尤其常见）。
-/// 这里再用 LSApplicationWorkspace.allInstalledApplications 逐个取 localizedName，
-/// 一次构建全局表，之后按 Bundle ID 查表，避免重复遍历。
-static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(void) {
-    static dispatch_once_t onceToken;
+/// 从 LSApplicationWorkspace 直接读已安装 App 的显示名。
+/// 这条路径不依赖 LaunchServices csstore 数据库——签名环境里数据库常常定位失败，
+/// 但 Workspace 服务始终能列出已安装 App 及其 localizedName。
+///
+/// 关键：不能用 dispatch_once 永久缓存。冷启动时 Workspace 服务可能尚未就绪，
+/// 第一次查询拿到空表后再也不会重试，第三方 App 就永远只剩 Bundle ID。
+/// 改成带 TTL 的可重建缓存，扫描开始时强制重建一次。
+static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(BOOL force) {
     static NSDictionary<NSString *, NSString *> *names = nil;
-    dispatch_once(&onceToken, ^{
-        NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
-        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-        SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
-        SEL appsSel = NSSelectorFromString(@"allInstalledApplications");
-        SEL idSel = NSSelectorFromString(@"bundleIdentifier");
-        if (workspaceClass && [workspaceClass respondsToSelector:defaultSel]) {
-            @try {
-                id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-                id workspace = send(workspaceClass, defaultSel);
-                NSArray *apps = [workspace respondsToSelector:appsSel] ? send(workspace, appsSel) : nil;
-                for (id proxy in apps) {
+    static CFAbsoluteTime builtAt = 0;
+    static BOOL hasNames = NO;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    // 拿到过名称 → 缓存 5 分钟；一直拿不到 → 15 秒就重试，避免冷启动空窗。
+    NSTimeInterval ttl = hasNames ? 300 : 15;
+    [SLStateLock() lock];
+    BOOL fresh = names && (now - builtAt) < ttl;
+    NSDictionary *cached = fresh ? names : nil;
+    [SLStateLock() unlock];
+    if (cached && !force) return cached;
+
+    NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL appsSel = NSSelectorFromString(@"allInstalledApplications");
+    SEL idSel = NSSelectorFromString(@"bundleIdentifier");
+    SEL pathSel = NSSelectorFromString(@"bundlePath");
+    if (workspaceClass && [workspaceClass respondsToSelector:defaultSel]) {
+        @try {
+            id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+            id workspace = send(workspaceClass, defaultSel);
+            NSArray *apps = [workspace respondsToSelector:appsSel] ? send(workspace, appsSel) : nil;
+            for (id proxy in apps) {
+                @autoreleasepool {
                     if (![proxy respondsToSelector:idSel]) continue;
                     NSString *bid = send(proxy, idSel);
                     if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
                     NSString *name = nil;
-                    // 直接用消息发送而不是 KVC：iOS 26 的私有 proxy 对部分键的
-                    // valueForKey: 会抛异常，消息发送能覆盖更多系统版本。
-                    for (NSString *key in @[@"localizedDisplayName", @"localizedName", @"name"]) {
-                        SEL nameSel = NSSelectorFromString(key);
-                        @try {
-                            id (*nameSend)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-                            name = nameSend(proxy, nameSel);
-                        } @catch (__unused NSException *exception) { name = nil; }
-                        if (![name isKindOfClass:NSString.class] || !name.length) {
-                            @try { name = [proxy valueForKey:key]; }
-                            @catch (__unused NSException *exception) { name = nil; }
+                    // localizedName 是 iOS 上最稳定的键；先 KVC，再消息发送兜底。
+                    for (NSString *key in @[@"localizedName", @"localizedDisplayName", @"name"]) {
+                        SEL keySel = NSSelectorFromString(key);
+                        id value = nil;
+                        @try { value = [proxy valueForKey:key]; }
+                        @catch (__unused NSException *exception) { value = nil; }
+                        if (![value isKindOfClass:NSString.class] || !((NSString *)value).length) {
+                            if ([proxy respondsToSelector:keySel]) {
+                                @try {
+                                    id (*nameSend)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+                                    value = nameSend(proxy, keySel);
+                                } @catch (__unused NSException *exception) { value = nil; }
+                            }
                         }
-                        if ([name isKindOfClass:NSString.class] && name.length) break;
-                        name = nil;
+                        if ([value isKindOfClass:NSString.class] && ((NSString *)value).length) {
+                            name = (NSString *)value;
+                            break;
+                        }
+                    }
+                    // 再兜底：从 App 包 Info.plist 读 CFBundleDisplayName / CFBundleName。
+                    if (!name.length && [proxy respondsToSelector:pathSel]) {
+                        NSString *bundlePath = send(proxy, pathSel);
+                        if ([bundlePath isKindOfClass:NSString.class] && bundlePath.length) {
+                            name = SLNameFromBundle(bundlePath);
+                        }
                     }
                     if (name.length) map[bid] = name;
                 }
-            } @catch (__unused NSException *exception) {
             }
+        } @catch (__unused NSException *exception) {
         }
-        names = [map copy];
-    });
-    return names;
+    }
+    NSDictionary *built = [map copy];
+    [SLStateLock() lock];
+    // 拿到结果就更新并重置短 TTL；空表保留上次的有效结果不覆盖。
+    if (built.count) {
+        names = built;
+        hasNames = YES;
+        builtAt = CFAbsoluteTimeGetCurrent();
+    } else if (!names) {
+        names = built;
+        builtAt = CFAbsoluteTimeGetCurrent();
+    }
+    NSDictionary *result = names;
+    [SLStateLock() unlock];
+    return result;
 }
 
-/// 真实显示名：本地缓存 → LaunchServices 库 → LSApplicationProxy → Workspace 名称表 → App 包 Info.plist → Bundle ID。
+/// 真实显示名：本地缓存 → Workspace 名称表（不依赖 LS 数据库）→ LaunchServices 库
+/// → LSApplicationProxy → App 包 Info.plist → Bundle ID。
+/// 把 Workspace 提到最前，是因为签名环境里 csstore 数据库经常定位失败，
+/// 而 Workspace 服务能稳定列出所有已安装 App 的 localizedName。
 static NSString *SLDisplayName(NSString *identifier) {
     if (!identifier.length) return identifier;
 
     [SLStateLock() lock];
     NSString *cached = gNameCache[identifier];
     [SLStateLock() unlock];
-    if (cached.length) return cached;
+    if (cached.length && ![cached isEqualToString:identifier]) return cached;
+
+    NSString *workspaceName = SLWorkspaceDisplayNames(NO)[identifier];
+    if (workspaceName.length && ![workspaceName isEqualToString:identifier]) {
+        SLCacheName(identifier, workspaceName);
+        return workspaceName;
+    }
 
     NSString *name = wq_display_name(identifier);
     if (name.length && ![name isEqualToString:identifier]) {
@@ -165,12 +212,6 @@ static NSString *SLDisplayName(NSString *identifier) {
             }
         } @catch (__unused NSException *exception) {
         }
-    }
-
-    NSString *workspaceName = SLWorkspaceDisplayNames()[identifier];
-    if (workspaceName.length) {
-        SLCacheName(identifier, workspaceName);
-        return workspaceName;
     }
 
     // 名称库不可用时直接读 App 包；读之前必须先授权 bundle 容器。
@@ -311,6 +352,10 @@ static void SLCrossAppAccessBootstrap(void) {
             SLSetLastError([NSString stringWithFormat:@"没有取得应用容器列表（%@）。%@", group, hint]);
             return @[];
         }
+
+        // 先强制重建 Workspace 名称表：它不依赖 csstore 数据库，是签名环境下
+        // 第三方 App 真实名称最可靠的来源（冷启动时服务可能未就绪，必须可重建）。
+        (void)SLWorkspaceDisplayNames(YES);
 
         if (!wq_display_names_loaded()) wq_load_display_names();
         // WQtool 路径走完后名称库仍为空时，才同步定位一次作为兜底（最多 20 秒）。
@@ -481,6 +526,8 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     [SLStateLock() unlock];
     if (cached) return cached;
 
+    // 系统容器页也要保证 Workspace 名称表已构建，否则第三方 App 只剩 Bundle ID。
+    (void)SLWorkspaceDisplayNames(NO);
     if (!wq_display_names_loaded()) wq_load_display_names();
 
     NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];

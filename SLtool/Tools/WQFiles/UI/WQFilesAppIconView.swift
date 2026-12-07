@@ -34,7 +34,8 @@ final class WQFilesIconCache {
     }
 }
 
-/// 真实 App 图标；解析出来之前用确定性的彩色占位块，不会出现一片灰色。
+/// 真实 App 图标；未解析出来时用 WQtool-main 风格的确定性彩色渐变块 + 白色 app.fill，
+/// 每个 App 颜色固定且互不相同，不会再是一片单调的灰色。
 struct WQFilesAppIcon: View {
     let bundleID: String
     var size: CGFloat = 36
@@ -44,7 +45,7 @@ struct WQFilesAppIcon: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                .fill(image == nil ? Color(uiColor: .systemGray2) : Color.clear)
+                .fill(LinearGradient(colors: tileColors, startPoint: .top, endPoint: .bottom))
 
             if let image {
                 Image(uiImage: image)
@@ -53,10 +54,9 @@ struct WQFilesAppIcon: View {
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
             } else {
-                // 解析不到图标时，和 WQ Files 一样显示灰色默认图标。
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: size * 0.46, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.95))
+                Image(systemName: "app.fill")
+                    .font(.system(size: size * 0.40, weight: .medium))
+                    .foregroundStyle(.white)
             }
         }
         .frame(width: size, height: size)
@@ -67,5 +67,21 @@ struct WQFilesAppIcon: View {
             }
             image = await WQFilesIconCache.shared.image(for: bundleID)
         }
+    }
+
+    /// 与 WQtool-main 的 AppIconView 完全一致：FNV-1a 哈希 bundleID 生成 hue，
+    /// 同一个 App 每次颜色相同，不同 App 颜色分散。
+    private var tileColors: [Color] {
+        var hash: UInt64 = 1469598103934665603
+        for byte in bundleID.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        let hue = Double(hash % 360) / 360.0
+        let hue2 = (hue + 0.07).truncatingRemainder(dividingBy: 1.0)
+        return [
+            Color(hue: hue, saturation: 0.52, brightness: 0.95),
+            Color(hue: hue2, saturation: 0.66, brightness: 0.78)
+        ]
     }
 }

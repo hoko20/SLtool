@@ -133,6 +133,8 @@ struct SLFileBrowserView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .listRowSeparator(.hidden)
+        .listSectionSeparator(.hidden)
         .background(WQPalette.background)
         .navigationTitle(query.isEmpty ? currentTitle : "搜索")
         .navigationBarTitleDisplayMode(.inline)
@@ -313,6 +315,7 @@ struct SLFileBrowserView: View {
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
         .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
         .contextMenu { contextMenu(entry) }
         .swipeActions(edge: .trailing) {
             if allowsEditing {
