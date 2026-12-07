@@ -79,23 +79,58 @@ static void SLPersistNameCache(void) {
     }
 }
 
+/// 对齐 WQtool 的 XCTReadInfo：先直读，读不到就对 bundle 目录与文件本身各 grant
+/// 一次再读。侧载 App 的 bundle 分布在 /private/var/containers/Bundle/Application/<UUID>/，
+/// 不 grant 时 NSData 拿到的永远是空——这正是「名称只剩 Bundle ID」的根因。
+static NSData *SLReadFileWithGrant(NSString *path, NSUInteger limit) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length || data.length > limit) {
+        wq_grant(path.stringByDeletingLastPathComponent);
+        wq_grant(path);
+        data = [NSData dataWithContentsOfFile:path];
+    }
+    return (data.length && data.length <= limit) ? data : nil;
+}
+
+static NSDictionary *SLReadInfo(NSString *bundlePath) {
+    NSString *path = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
+    NSData *data = SLReadFileWithGrant(path, 8 * 1024 * 1024);
+    if (!data.length) return nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                        options:0 format:NULL error:NULL];
+    return [plist isKindOfClass:NSDictionary.class] ? (NSDictionary *)plist : nil;
+}
+
 /// 从 App 包读取显示名；Info.plist 没有时再看当前语言的 InfoPlist.strings。
 static NSString *SLNameFromBundle(NSString *bundlePath) {
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-                          [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    if (!bundlePath.length) return nil;
+    // 真机沙盒里 bundle 路径可能是 /var/...，grant 需要用 /private/var/...。
+    NSString *canonical = bundlePath;
+    if ([canonical hasPrefix:@"/var/"]) canonical = [@"/private" stringByAppendingString:canonical];
+
+    NSDictionary *info = SLReadInfo(canonical);
     NSString *display = info[@"CFBundleDisplayName"];
-    if (![display isKindOfClass:NSString.class] || !display.length) {
-        display = info[@"CFBundleName"];
-    }
+    if (![display isKindOfClass:NSString.class] || !display.length) display = info[@"CFBundleName"];
     if ([display isKindOfClass:NSString.class] && display.length) return display;
 
-    for (NSString *language in NSLocale.preferredLanguages) {
+    // Info.plist 里 CFBundleDisplayName 常写成 __CFBundleDisplayName 这类 key，
+    // 或需要本地化字符串。逐个语言读 InfoPlist.strings（同样带 grant）。
+    NSArray *languages = NSLocale.preferredLanguages ?: @[];
+    for (NSString *language in languages) {
         NSString *folder = [language stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
-        NSString *path = [bundlePath stringByAppendingPathComponent:
-                          [NSString stringWithFormat:@"%@.lproj/InfoPlist.strings", folder]];
-        NSDictionary *strings = [NSDictionary dictionaryWithContentsOfFile:path];
-        NSString *localized = strings[@"CFBundleDisplayName"] ?: strings[@"CFBundleName"];
-        if ([localized isKindOfClass:NSString.class] && localized.length) return localized;
+        for (NSString *base in @[folder, [folder componentsSeparatedByString:@"_"].firstObject]) {
+            if (!base.length) continue;
+            NSString *path = [canonical stringByAppendingPathComponent:
+                              [NSString stringWithFormat:@"%@.lproj/InfoPlist.strings", base]];
+            NSData *data = SLReadFileWithGrant(path, 2 * 1024 * 1024);
+            if (!data.length) continue;
+            id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                                options:0 format:NULL error:NULL];
+            if (![plist isKindOfClass:NSDictionary.class]) continue;
+            NSString *localized = ((NSDictionary *)plist)[@"CFBundleDisplayName"]
+                                  ?: ((NSDictionary *)plist)[@"CFBundleName"];
+            if ([localized isKindOfClass:NSString.class] && localized.length) return localized;
+        }
     }
     return nil;
 }
@@ -185,10 +220,63 @@ static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(BOOL force)
     return result;
 }
 
-/// 真实显示名：本地缓存 → Workspace 名称表（不依赖 LS 数据库）→ LaunchServices 库
-/// → LSApplicationProxy → App 包 Info.plist → Bundle ID。
-/// 把 Workspace 提到最前，是因为签名环境里 csstore 数据库经常定位失败，
-/// 而 Workspace 服务能稳定列出所有已安装 App 的 localizedName。
+/// 从 bundle 容器目录直读 Info.plist 的 bundleID → 显示名映射。
+/// 这条路径完全不依赖 LaunchServices csstore 数据库，也不依赖一次性 inode 搜索：
+/// iOS 上 /private/var/containers/Bundle/Application/<UUID>/<App>.app 普遍可读，
+/// 侧载 App 的真名几乎都在各自的 Info.plist 里。只有在识别到 bundle 时才 grant，
+/// 避免冷启动就对上百个容器授权。结果带 TTL 缓存，滚动列表不会重复扫盘。
+static NSDictionary<NSString *, NSString *> *SLBundleNamesFromDisk(BOOL force) {
+    static NSDictionary<NSString *, NSString *> *names = nil;
+    static CFAbsoluteTime builtAt = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    [SLStateLock() lock];
+    BOOL fresh = names && (now - builtAt) < 300;
+    NSDictionary *cached = (fresh && !force) ? names : nil;
+    [SLStateLock() unlock];
+    if (cached) return cached;
+
+    NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+    NSString *bundleRoot = @"/private/var/containers/Bundle/Application";
+
+    // 两个来源：① 直接列目录；② WQtool 已验证可用的 bundle 容器表。
+    // 某些系统版本下 bundleRoot 不能直接列举，②能兜住。
+    NSMutableArray<NSString *> *containers = [NSMutableArray array];
+    NSArray<NSString *> *uuids = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundleRoot error:nil];
+    for (NSString *uuid in uuids ?: @[]) {
+        [containers addObject:[bundleRoot stringByAppendingPathComponent:uuid]];
+    }
+    for (NSString *known in (wq_ls_bundle_containers() ?: @[])) {
+        NSString *path = SLNormalizePath(known);
+        if (path.length && ![containers containsObject:path]) [containers addObject:path];
+    }
+
+    for (NSString *container in containers) {
+        @autoreleasepool {
+            NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:container error:nil];
+            NSString *bundle = nil;
+            for (NSString *item in items ?: @[]) {
+                if ([item.pathExtension isEqualToString:@"app"]) { bundle = [container stringByAppendingPathComponent:item]; break; }
+            }
+            if (!bundle.length) continue;
+            NSDictionary *info = SLReadInfo(bundle);
+            NSString *bid = info[@"CFBundleIdentifier"];
+            if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
+            NSString *display = SLNameFromBundle(bundle);
+            if (display.length && ![display isEqualToString:bid]) map[bid] = display;
+        }
+    }
+
+    [SLStateLock() lock];
+    if (map.count) { names = [map copy]; builtAt = CFAbsoluteTimeGetCurrent(); }
+    NSDictionary *result = names;
+    [SLStateLock() unlock];
+    return result;
+}
+
+/// 真实显示名：本地缓存 → Workspace 名称表 → LaunchServices 库 → LSApplicationProxy
+/// → App 包 Info.plist → 磁盘 bundle 目录直读 → Bundle ID。
+/// 磁盘直读是最终兜底：即使 csstore 数据库与 Workspace 都拿不到（签名环境常见），
+/// 直接从 .app/Info.plist 读 CFBundleDisplayName 仍能得到真名。
 static NSString *SLDisplayName(NSString *identifier) {
     if (!identifier.length) return identifier;
 
@@ -217,7 +305,7 @@ static NSString *SLDisplayName(NSString *identifier) {
         @try {
             id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyClass, factory, identifier);
             NSString *localized = [proxy valueForKey:@"localizedName"];
-            if (localized.length) {
+            if (localized.length && ![localized isEqualToString:identifier]) {
                 SLCacheName(identifier, localized);
                 return localized;
             }
@@ -225,19 +313,24 @@ static NSString *SLDisplayName(NSString *identifier) {
         }
     }
 
-    // 名称库不可用时直接读 App 包；读之前必须先授权 bundle 容器。
+    // 名称库不可用时直接读 App 包；SLNameFromBundle 内部已按 WQtool 方式两级授权。
     NSString *bundlePath = wq_bundle_path_for_id(identifier);
     if (!bundlePath.length && [identifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
         bundlePath = NSBundle.mainBundle.bundlePath;
     }
     if (bundlePath.length) {
-        NSString *container = [bundlePath stringByDeletingLastPathComponent];
-        if (container.length) wq_grant(container);
         NSString *display = SLNameFromBundle(bundlePath);
-        if (display.length) {
+        if (display.length && ![display isEqualToString:identifier]) {
             SLCacheName(identifier, display);
             return display;
         }
+    }
+
+    // 最终兜底：扫描 Bundle 容器目录，从每个 .app/Info.plist 建映射。
+    NSString *diskName = SLBundleNamesFromDisk(NO)[identifier];
+    if (diskName.length && ![diskName isEqualToString:identifier]) {
+        SLCacheName(identifier, diskName);
+        return diskName;
     }
     return name.length ? name : identifier;
 }
@@ -367,6 +460,9 @@ static void SLCrossAppAccessBootstrap(void) {
         // 先强制重建 Workspace 名称表：它不依赖 csstore 数据库，是签名环境下
         // 第三方 App 真实名称最可靠的来源（冷启动时服务可能未就绪，必须可重建）。
         (void)SLWorkspaceDisplayNames(YES);
+        // 同时预热磁盘直读：csstore / Workspace 都拿不到时，直接从 .app/Info.plist
+        // 读真名。放在扫描后做，此时 token 缓存已就绪，grant 成功率最高。
+        (void)SLBundleNamesFromDisk(YES);
 
         if (!wq_display_names_loaded()) wq_load_display_names();
         // WQtool 路径走完后名称库仍为空时，才同步定位一次作为兜底（最多 20 秒）。
@@ -537,9 +633,11 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     [SLStateLock() unlock];
     if (cached) return cached;
 
-    // 系统容器页也要保证 Workspace 名称表已构建，否则第三方 App 只剩 Bundle ID。
+    // 系统容器页也要保证名称表已构建，否则第三方 App 只剩 Bundle ID。
     (void)SLWorkspaceDisplayNames(NO);
     if (!wq_display_names_loaded()) wq_load_display_names();
+    // 名称库可能整个加载失败，这里预热磁盘直读兜底（带 TTL，重复进入不会重扫）。
+    (void)SLBundleNamesFromDisk(NO);
 
     NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];

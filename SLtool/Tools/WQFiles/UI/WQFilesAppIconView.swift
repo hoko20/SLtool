@@ -44,8 +44,9 @@ struct WQFilesAppIcon: View {
 
     var body: some View {
         ZStack {
+            // 占位底色用中灰，保证白色齿轮有足够对比度（浅灰 #9A9AA1 上齿轮几乎看不见）。
             RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                .fill(Color(hex: "#9A9AA1"))
+                .fill(Color(hex: "#8A8A90"))
 
             if let image {
                 Image(uiImage: image)
@@ -54,9 +55,11 @@ struct WQFilesAppIcon: View {
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
             } else {
+                // 真图标读不到时显示灰色方块 + 白色齿轮（不是彩色渐变）。
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: size * 0.44, weight: .medium))
+                    .font(.system(size: size * 0.5, weight: .semibold))
                     .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.15), radius: 0.5, x: 0, y: 0.5)
             }
         }
         .frame(width: size, height: size)
