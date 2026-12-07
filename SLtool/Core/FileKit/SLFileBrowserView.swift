@@ -3,7 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 import ZIPFoundation
 
-/// 通用文件浏览器。宿主和工具页共用：传不同的 root 就是不同的文件空间。
+/// 通用文件浏览器（共享能力）。宿主、工具页都直接复用：传不同的 root 就是不同的文件空间。
 /// 目录内就地浏览、面包屑跳转，文件点开统一走 SLFilePreviewView。
 struct SLFileBrowserView: View {
     let root: URL
@@ -12,6 +12,10 @@ struct SLFileBrowserView: View {
     /// 删除时优先移到这个目录；nil 表示直接删除（会二次确认）
     var trash: URL? = nil
     var initialURL: URL?
+    /// 打开文件或进入文件夹时回调，工具页用它记录「最近打开」；共享层不依赖具体工具。
+    var onOpen: ((URL) -> Void)?
+    /// 以 sheet 形式使用时传关闭动作，顶部会显示「完成」。
+    var onClose: (() -> Void)?
 
     @State private var currentURL: URL
     @State private var entries: [SLFileEntry] = []
@@ -51,12 +55,16 @@ struct SLFileBrowserView: View {
          title: String = "文件",
          allowsEditing: Bool = true,
          trash: URL? = nil,
-         initialURL: URL? = nil) {
+         initialURL: URL? = nil,
+         onOpen: ((URL) -> Void)? = nil,
+         onClose: (() -> Void)? = nil) {
         self.root = root
         self.title = title
         self.allowsEditing = allowsEditing
         self.trash = trash
         self.initialURL = initialURL
+        self.onOpen = onOpen
+        self.onClose = onClose
         _currentURL = State(initialValue: initialURL ?? root)
     }
 
@@ -294,16 +302,6 @@ struct SLFileBrowserView: View {
             Label("信息", systemImage: "info.circle")
         }
 
-        if isInsideToolRoot {
-            Button {
-                WQFilesTool.toggleFavorite(entry.url)
-                show(WQFilesTool.isFavorite(entry.url) ? "已收藏" : "已取消收藏")
-            } label: {
-                Label(WQFilesTool.isFavorite(entry.url) ? "取消收藏" : "收藏",
-                      systemImage: WQFilesTool.isFavorite(entry.url) ? "star.slash" : "star")
-            }
-        }
-
         if allowsEditing {
             Button {
                 renameTarget = entry
@@ -364,6 +362,12 @@ struct SLFileBrowserView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            if let onClose {
+                Button("完成") { onClose() }
+            }
+        }
+
         ToolbarItem(placement: .topBarTrailing) {
             HStack(spacing: 14) {
                 if allowsEditing {
@@ -513,14 +517,9 @@ struct SLFileBrowserView: View {
         return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
     }
 
-    /// 当前浏览的根是否就是 WQFiles 工具目录（最近/收藏只对工具数据生效）。
-    private var isInsideToolRoot: Bool {
-        root.standardizedFileURL.path.hasPrefix(WQFilesTool.root.standardizedFileURL.path)
-    }
-
+    /// 打开回调。共享层不关心用途，工具页可在这里记录最近打开。
     private func recordRecent(_ url: URL) {
-        guard isInsideToolRoot else { return }
-        WQFilesTool.addRecent(url)
+        onOpen?(url)
     }
 
     private func relativeParent(of url: URL) -> String {

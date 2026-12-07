@@ -1,8 +1,7 @@
 import Foundation
 import CryptoKit
-import UIKit
 
-/// 工具页共用的文件模型。宿主原有浏览页和 WQFiles 都复用这一套，
+/// 共享文件模型。宿主浏览页和工具页都复用这一套，
 /// 只是传进来的根目录不同，避免为同一段逻辑维护两份代码。
 struct SLFileEntry: Identifiable, Hashable {
     let url: URL

@@ -102,9 +102,6 @@ final class AppModel: ObservableObject {
         // 还会让下一次 guest 启动被 jetsam 连带杀掉（表现成 boot 阶段无信号终止 / 黑屏）。
         MultiTaskRegistry.shared.terminateAll()
         load()
-        // 恢复上一次跨 App 访问可能被中断的 App Group Caches 交换。
-        // 没有残留时只做两次 stat，开销可以忽略。
-        SLCrossAppAccess.prepare()
         observePipeline()
         observeMemoryPressure()
     }

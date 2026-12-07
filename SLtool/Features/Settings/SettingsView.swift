@@ -420,8 +420,7 @@ struct SettingsView: View {
             }
 
             NavigationLink {
-                // 宿主也复用工具页的通用浏览器：只读模式，能力（预览、搜索、信息）
-                // 与 WQFiles 是同一套代码，不再单独维护一份沙盒浏览逻辑。
+                // 宿主复用 Core/FileKit 的通用浏览器（只读模式），不再维护第二套沙盒浏览逻辑。
                 SLFileBrowserView(root: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
                                   title: "沙盒",
                                   allowsEditing: false)

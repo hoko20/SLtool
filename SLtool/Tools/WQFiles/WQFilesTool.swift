@@ -29,10 +29,9 @@ enum WQFilesTool {
         }
     }
 
-    // MARK: - 最近 / 收藏（按相对路径存，宿主容器 UUID 变了也不会失效）
+    // MARK: - 最近打开（按相对路径存，宿主容器 UUID 变了也不会失效）
 
     private static let recentKey = "wqfiles.recent"
-    private static let favoriteKey = "wqfiles.favorites"
 
     static func relativePath(_ url: URL) -> String {
         let rootPath = root.path
@@ -48,32 +47,20 @@ enum WQFilesTool {
         UserDefaults.standard.stringArray(forKey: recentKey) ?? []
     }
 
+    /// 过滤掉已经被删除的路径，避免首页出现点不开的「最近打开」。
+    static var recentURLs: [URL] {
+        let fm = FileManager.default
+        return recents
+            .map(absoluteURL(for:))
+            .filter { fm.fileExists(atPath: $0.path) }
+    }
+
     static func addRecent(_ url: URL) {
         let value = relativePath(url)
         guard !value.isEmpty else { return }
         var list = recents.filter { $0 != value }
         list.insert(value, at: 0)
         UserDefaults.standard.set(Array(list.prefix(12)), forKey: recentKey)
-    }
-
-    static var favorites: [String] {
-        UserDefaults.standard.stringArray(forKey: favoriteKey) ?? []
-    }
-
-    static func isFavorite(_ url: URL) -> Bool {
-        favorites.contains(relativePath(url))
-    }
-
-    static func toggleFavorite(_ url: URL) {
-        let value = relativePath(url)
-        guard !value.isEmpty else { return }
-        var list = favorites
-        if let index = list.firstIndex(of: value) {
-            list.remove(at: index)
-        } else {
-            list.append(value)
-        }
-        UserDefaults.standard.set(list, forKey: favoriteKey)
     }
 
     /// 总大小与文件数，用于首页概览；在后台线程算，避免大目录卡主界面。

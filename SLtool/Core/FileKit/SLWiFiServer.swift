@@ -151,7 +151,7 @@ final class SLWiFiServer: ObservableObject {
             let body = buffer.subdata(in: bodyStart..<min(bodyStart + contentLength, buffer.count))
 
             guard self.authorized(headers) else {
-                var extra = ["WWW-Authenticate": "Basic realm=\"WQFiles\""]
+                var extra = ["WWW-Authenticate": "Basic realm=\"SLtool\""]
                 extra["Content-Type"] = "text/html; charset=utf-8"
                 self.respond(connection, status: "401 Unauthorized",
                              headers: extra,
@@ -241,7 +241,7 @@ final class SLWiFiServer: ObservableObject {
             }
         }
 
-        let title = relative.isEmpty ? "WQFiles" : escapeHTML(relative)
+        let title = relative.isEmpty ? "SLtool 文件共享" : escapeHTML(relative)
         let html = """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
