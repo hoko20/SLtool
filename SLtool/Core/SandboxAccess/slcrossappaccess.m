@@ -285,6 +285,25 @@ static NSString *SLDisplayName(NSString *identifier) {
     [SLStateLock() unlock];
     if (cached.length && ![cached isEqualToString:identifier]) return cached;
 
+    // 磁盘直读优先：它是侧载 App 唯一稳定拿到真名的来源（csstore 与 Workspace
+    // 在签名环境里常常拿不到）。放最前可避免被前面路径返回的 identifier 提前拦截。
+    NSDictionary<NSString *, NSString *> *diskNames = SLBundleNamesFromDisk(NO);
+    NSString *diskName = diskNames[identifier];
+    if (!diskName.length) {
+        // 容器 identifier 与 Info.plist 的 CFBundleIdentifier 可能大小写/后缀不同，
+        // 做一次不区分大小写的匹配兜底。
+        for (NSString *key in diskNames) {
+            if ([key caseInsensitiveCompare:identifier] == NSOrderedSame) {
+                diskName = diskNames[key];
+                break;
+            }
+        }
+    }
+    if (diskName.length && ![diskName isEqualToString:identifier]) {
+        SLCacheName(identifier, diskName);
+        return diskName;
+    }
+
     NSDictionary<NSString *, NSString *> *workspaceNames = SLWorkspaceDisplayNames(NO);
     NSString *workspaceName = workspaceNames[identifier];
     if ([workspaceName isKindOfClass:NSString.class] && workspaceName.length &&
@@ -326,12 +345,6 @@ static NSString *SLDisplayName(NSString *identifier) {
         }
     }
 
-    // 最终兜底：扫描 Bundle 容器目录，从每个 .app/Info.plist 建映射。
-    NSString *diskName = SLBundleNamesFromDisk(NO)[identifier];
-    if (diskName.length && ![diskName isEqualToString:identifier]) {
-        SLCacheName(identifier, diskName);
-        return diskName;
-    }
     return name.length ? name : identifier;
 }
 
