@@ -8,10 +8,7 @@ struct ToolsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    header
                     installedTools
-                    sharedCapabilities
-                    footer
                 }
                 .padding(18)
             }
@@ -20,19 +17,9 @@ struct ToolsView: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("工具箱")
-                .font(.system(size: 27, weight: .bold))
-            Text("文件与传输相关的小工具，按需打开")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private var installedTools: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SLSectionTitle(text: "已安装工具")
+            SLSectionTitle(text: "功能列表")
                 .padding(.horizontal, 2)
 
             NavigationLink {
@@ -44,71 +31,6 @@ struct ToolsView: View {
         }
     }
 
-    private var sharedCapabilities: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SLSectionTitle(text: "共享能力")
-                .padding(.horizontal, 2)
-
-            SLCard(padding: 0) {
-                VStack(spacing: 0) {
-                    capabilityRow(icon: "folder.fill",
-                                  tint: Color(red: 0.30, green: 0.52, blue: 0.98),
-                                  title: "文件管理器",
-                                  detail: "浏览、导入、重命名、压缩、回收站")
-                    Divider().padding(.leading, 52)
-                    capabilityRow(icon: "doc.text.magnifyingglass",
-                                  tint: Color(red: 0.20, green: 0.68, blue: 0.60),
-                                  title: "查看器 / 编辑器",
-                                  detail: "文本编辑、图片、视频、plist、SQLite")
-                    Divider().padding(.leading, 52)
-                    capabilityRow(icon: "wifi",
-                                  tint: Color(red: 0.95, green: 0.52, blue: 0.24),
-                                  title: "Wi-Fi 共享",
-                                  detail: "电脑浏览器直接上传、下载")
-                }
-            }
-
-            Text("这些能力位于 Core/FileKit，宿主和任意工具都能直接复用同一套实现。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-        }
-    }
-
-    private func capabilityRow(icon: String, tint: Color, title: String, detail: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 32, height: 32)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                Text(detail)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-    }
-
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("数据隔离", systemImage: "lock.shield")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(SLTheme.accent)
-            Text("工具直接读取系统沙盒，不会把其他 App 的数据复制进宿主；修改或删除会作用于目标 App，请谨慎操作。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 4)
-    }
 }
 
 /// WQFiles 工具入口卡片。

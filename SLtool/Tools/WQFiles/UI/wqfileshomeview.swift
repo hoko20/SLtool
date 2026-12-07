@@ -17,18 +17,17 @@ struct WQFilesHomeView: View {
     @State private var goToPath = ""
     @State private var showLog = false
     @State private var scanProgress: Double?
-    @State private var scanFound = 0
 
-    private enum Route: Identifiable {
+    private enum Route: Identifiable, Hashable {
         case browse(URL, String)
         case wifi(URL, String)
-        case containers(WQFilesSystemRoot)
+        case containers(WQFilesSystemRoot, wifi: Bool)
 
         var id: String {
             switch self {
             case .browse(let url, _): return "browse-\(url.path)"
             case .wifi(let url, _): return "wifi-\(url.path)"
-            case .containers(let root): return "containers-\(root.path)"
+            case .containers(let root, let wifi): return "containers-\(root.path)-\(wifi)"
             }
         }
     }
@@ -62,31 +61,26 @@ struct WQFilesHomeView: View {
             favorites = WQFilesFavoriteStore.items
             await refresh()
         }
-        .sheet(item: $route) { activeRoute in
-            NavigationStack {
-                switch activeRoute {
-                case .browse(let url, let title):
-                    SLFileBrowserView(root: url,
-                                      title: title,
-                                      allowsEditing: true,
-                                      onOpen: { opened in
-                                          WQFilesRecentStore.add(path: opened.path,
-                                                                 title: opened.lastPathComponent)
-                                          recents = WQFilesRecentStore.items
-                                      },
-                                      onClose: { route = nil })
-                case .wifi(let url, let title):
-                    SLWiFiShareView(root: url)
-                        .navigationTitle(title)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("完成") { route = nil }
-                            }
-                        }
-                case .containers(let root):
-                    WQFilesContainerListView(root: root, onClose: { route = nil })
-                }
+        // 统一走导航推入：系统容器页、文件浏览、Wi-Fi 共享都是「进去」而不是弹窗，
+        // 返回用系统返回键，避免 sheet 里再套 NavigationStack 导致工具栏/搜索栏显示异常。
+        .navigationDestination(item: $route) { activeRoute in
+            switch activeRoute {
+            case .browse(let url, let title):
+                SLFileBrowserView(root: url,
+                                  title: title,
+                                  allowsEditing: true,
+                                  onOpen: { opened in
+                                      WQFilesRecentStore.add(path: opened.path,
+                                                             title: opened.lastPathComponent)
+                                      recents = WQFilesRecentStore.items
+                                  },
+                                  onClose: { route = nil })
+            case .wifi(let url, let title):
+                SLWiFiShareView(root: url)
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+            case .containers(let root, let wifi):
+                WQFilesContainerListView(root: root, initialWiFi: wifi)
             }
         }
         .sheet(isPresented: $showLog) {
@@ -120,21 +114,17 @@ struct WQFilesHomeView: View {
     private var containersSection: some View {
         Section {
             ForEach(WQFilesSandboxService.systemRoots) { root in
-                Button {
-                    open(root)
-                } label: {
-                    WQFilesSystemRootRow(root: root, opening: openingID == root.id)
+                NavigationLink(value: Route.containers(root, wifi: false)) {
+                    WQFilesSystemRootRow(root: root)
                 }
-                .buttonStyle(.plain)
-                .disabled(openingID != nil)
                 .contextMenu {
                     Button {
-                        open(root)
+                        route = Route.containers(root, wifi: false)
                     } label: {
                         Label("浏览", systemImage: "folder")
                     }
                     Button {
-                        open(root, wifi: true)
+                        route = Route.containers(root, wifi: true)
                     } label: {
                         Label("Wi-Fi 共享", systemImage: "wifi")
                     }
@@ -195,7 +185,7 @@ struct WQFilesHomeView: View {
             Menu {
                 ForEach(WQFilesSandboxService.systemRoots) { root in
                     Button(root.title) {
-                        open(root, wifi: true)
+                        route = Route.containers(root, wifi: true)
                     }
                 }
             } label: {
@@ -281,7 +271,7 @@ struct WQFilesHomeView: View {
     private var recentsSection: some View {
         if !recents.isEmpty {
             Section {
-                ForEach(recents.prefix(6)) { item in
+                ForEach(recents.prefix(5)) { item in
                     Button {
                         openRecent(item)
                     } label: {
@@ -347,13 +337,11 @@ struct WQFilesHomeView: View {
         checking = true
         health = .checking
         scanProgress = nil
-        scanFound = 0
 
         let health = await Task.detached(priority: .userInitiated) {
-            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, found in
+            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, _ in
                 Task { @MainActor in
                     scanProgress = fraction
-                    scanFound = found
                 }
             }
             return WQFilesSandboxService.healthCheck(using: list)
@@ -362,7 +350,6 @@ struct WQFilesHomeView: View {
         self.health = health
         checking = false
         scanProgress = nil
-        scanFound = 0
     }
 
     private func resetCache() {
@@ -389,29 +376,6 @@ struct WQFilesHomeView: View {
     }
 
     // MARK: - 打开
-
-    private func open(_ root: WQFilesSystemRoot, wifi: Bool = false) {
-        guard openingID == nil else { return }
-        openingID = root.id
-
-        Task.detached(priority: .userInitiated) {
-            let path = WQFilesSandboxService.normalizePath(root.path)
-            if WQFilesSandboxService.grant(path),
-               (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil {
-                await present(path: path, title: root.title, wifi: wifi)
-                return
-            }
-            // iOS 26 无法授权系统容器父目录，改为列出子容器，逐个打开。
-            WQFilesAccessLog.add("\(root.title)：父目录无法直接授权，改用容器列表")
-            await presentContainerList(root)
-        }
-    }
-
-    @MainActor
-    private func presentContainerList(_ root: WQFilesSystemRoot) {
-        openingID = nil
-        route = .containers(root)
-    }
 
     private func openRecent(_ item: WQFilesRecentItem) {
         openPath(item.path, title: item.title)

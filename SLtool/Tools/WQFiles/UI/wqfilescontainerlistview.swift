@@ -5,7 +5,8 @@ import UIKit
 /// 列出子容器，点哪个就单独给哪个授权后浏览。
 struct WQFilesContainerListView: View {
     let root: WQFilesSystemRoot
-    var onClose: (() -> Void)?
+    /// 从「Wi-Fi 共享」入口进来时，点容器直接开共享而不是文件浏览器。
+    var initialWiFi: Bool = false
 
     @State private var entries: [WQFilesContainerEntry] = []
     @State private var loading = true
@@ -44,7 +45,7 @@ struct WQFilesContainerListView: View {
                 Section {
                     ForEach(filtered) { entry in
                         Button {
-                            open(entry, wifi: false)
+                            open(entry, wifi: initialWiFi)
                         } label: {
                             row(entry)
                         }
@@ -85,37 +86,23 @@ struct WQFilesContainerListView: View {
         .background(SLTheme.background)
         .navigationTitle(root.title)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "搜索容器")
-        .toolbar {
-            if let onClose {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("完成") { onClose() }
-                }
-            }
-        }
+        .searchable(text: $query, prompt: "搜索应用或容器")
         .task { await load() }
-        .sheet(item: $route) { active in
-            NavigationStack {
-                switch active.wifi {
-                case true:
-                    SLWiFiShareView(root: active.url)
-                        .navigationTitle(active.title)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("完成") { route = nil }
-                            }
-                        }
-                case false:
-                    SLFileBrowserView(root: active.url,
-                                      title: active.title,
-                                      allowsEditing: true,
-                                      onOpen: { opened in
-                                          WQFilesRecentStore.add(path: opened.path,
-                                                                 title: opened.lastPathComponent)
-                                      },
-                                      onClose: { route = nil })
-                }
+        // 子页面同样推入导航栈，避免 sheet 套 NavigationStack 时工具栏显示异常。
+        .navigationDestination(item: $route) { active in
+            if active.wifi {
+                SLWiFiShareView(root: active.url)
+                    .navigationTitle(active.title)
+                    .navigationBarTitleDisplayMode(.inline)
+            } else {
+                SLFileBrowserView(root: active.url,
+                                  title: active.title,
+                                  allowsEditing: true,
+                                  onOpen: { opened in
+                                      WQFilesRecentStore.add(path: opened.path,
+                                                             title: opened.lastPathComponent)
+                                  },
+                                  onClose: { route = nil })
             }
         }
         .alert("打不开这个容器", isPresented: Binding(get: { errorText != nil },

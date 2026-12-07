@@ -14,6 +14,7 @@ struct SettingsView: View {
                 installSection
                 containerSection
                 toolsSection
+                sharedCapabilitiesSection
 
                 Section {
                     HStack {
@@ -383,6 +384,51 @@ struct SettingsView: View {
         Binding(get: { model.settings[keyPath: keyPath] },
                 set: { model.settings[keyPath: keyPath] = $0
                        model.saveSettings() })
+    }
+
+    /// 文件管理 / 查看编辑 / Wi-Fi 共享位于 Core/FileKit，
+    /// 宿主和任意工具都复用同一套实现，因此放在设置页统一说明。
+    private var sharedCapabilitiesSection: some View {
+        Section {
+            capabilityRow(icon: "folder.fill",
+                          tint: Color(red: 0.30, green: 0.52, blue: 0.98),
+                          title: "文件管理器",
+                          detail: "浏览、导入、重命名、压缩、回收站")
+            capabilityRow(icon: "doc.text.magnifyingglass",
+                          tint: Color(red: 0.20, green: 0.68, blue: 0.60),
+                          title: "查看器 / 编辑器",
+                          detail: "文本编辑、图片、视频、plist、SQLite")
+            capabilityRow(icon: "wifi",
+                          tint: Color(red: 0.95, green: 0.52, blue: 0.24),
+                          title: "Wi-Fi 共享",
+                          detail: "电脑浏览器直接上传、下载")
+        } header: {
+            Text("共享能力")
+        } footer: {
+            Text("这些能力位于 Core/FileKit，宿主和任意工具都能直接复用同一套实现。")
+                .font(.system(size: 11))
+        }
+    }
+
+    private func capabilityRow(icon: String, tint: Color, title: String, detail: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(detail)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+        }
+        .padding(.vertical, 2)
     }
 
     private var toolsSection: some View {

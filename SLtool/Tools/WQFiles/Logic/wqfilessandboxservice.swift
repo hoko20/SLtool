@@ -28,7 +28,12 @@ enum WQFilesSandboxService {
         return raw.compactMap { item -> WQFilesSandboxApp? in
             guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
                   bundleID != selfBundle else { return nil }
-            let name = (item["name"] as? String) ?? bundleID
+            let scannedName = (item["name"] as? String) ?? ""
+            // 名称库未加载时 scanApplications 会把 Bundle ID 当名字返回，
+            // 这里统一再过一次解析器，确保缓存清理列表显示真实应用名。
+            let name = scannedName.isEmpty || scannedName == bundleID
+                ? WQFilesDisplayName.resolve(bundleID)
+                : scannedName
             let path = (item["dataPath"] as? String).map { normalizePath($0) }
             let system = (item["system"] as? NSNumber)?.boolValue ?? bundleID.hasPrefix("com.apple.")
             return WQFilesSandboxApp(bundleID: bundleID,
@@ -39,10 +44,14 @@ enum WQFilesSandboxService {
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// container manager 的完整容器表（路径 + 标识符）。
+    /// container manager 的完整容器表（路径 + 标识符 + 真实应用名）。
     static func containerEntries() -> [WQFilesContainerEntry] {
-        SLCrossAppAccess.containerIdentifiers().map {
-            WQFilesContainerEntry(path: normalizePath($0.key), identifier: $0.value)
+        // 名称库没加载时 wq_display_name 拿不到真实名字；容器列表先补一次加载。
+        SLCrossAppAccess.loadDisplayNamesIfNeeded()
+        return SLCrossAppAccess.containerIdentifiers().map { item in
+            WQFilesContainerEntry(path: normalizePath(item.key),
+                                  identifier: item.value,
+                                  name: WQFilesDisplayName.resolve(item.value))
         }
     }
 
@@ -78,6 +87,7 @@ enum WQFilesSandboxService {
     @discardableResult
     static func resetAccessCache() -> String? {
         if SLCrossAppAccess.resetAccessCache() {
+            WQFilesDisplayName.clearCache()
             WQFilesAccessLog.add("重置访问缓存：成功")
             return nil
         }

@@ -191,7 +191,6 @@ enum WQFilesDeviceInfo {
 
 struct WQFilesSystemRootRow: View {
     let root: WQFilesSystemRoot
-    let opening: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -212,13 +211,6 @@ struct WQFilesSystemRootRow: View {
             }
 
             Spacer(minLength: 6)
-
-            if opening {
-                ProgressView().controlSize(.small)
-            }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.quaternary)
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())

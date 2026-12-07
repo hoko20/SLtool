@@ -3,7 +3,7 @@ import Foundation
 /// 工具自己的「最近打开」，只存绝对路径，不依赖宿主状态。
 enum WQFilesRecentStore {
     private static let key = "wqfiles.recent.paths.v1"
-    private static let limit = 8
+    private static let limit = 5
 
     static var items: [WQFilesRecentItem] {
         guard let data = UserDefaults.standard.data(forKey: key),

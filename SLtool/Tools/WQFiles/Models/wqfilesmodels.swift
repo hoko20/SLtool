@@ -25,11 +25,15 @@ struct WQFilesSystemRoot: Identifiable, Hashable {
 /// iOS 26 无法授权系统容器父目录，只能靠这份列表逐个进入。
 struct WQFilesContainerEntry: Identifiable, Hashable {
     let path: String
+    /// 容器管理器返回的标识符（Bundle ID 或 group ID），用于申请权限。
     let identifier: String
+    /// 解析后的真实应用名，解析失败时为空。
+    let name: String
 
     var id: String { path }
 
     var displayName: String {
+        if !name.isEmpty { return name }
         if !identifier.isEmpty { return identifier }
         return (path as NSString).lastPathComponent
     }

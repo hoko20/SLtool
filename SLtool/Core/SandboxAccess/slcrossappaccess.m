@@ -346,6 +346,10 @@ static void SLCrossAppAccessBootstrap(void) {
     return map;
 }
 
++ (void)loadDisplayNamesIfNeeded {
+    if (!wq_display_names_loaded()) wq_load_display_names();
+}
+
 + (nullable NSString *)localizedNameForBundleID:(NSString *)bundleID {
     if (!bundleID.length) return nil;
     return SLDisplayName(bundleID);
