@@ -189,44 +189,6 @@ enum WQFilesDeviceInfo {
     }
 }
 
-/// 设备上的一个沙盒 App。
-struct WQFilesAppRow: View {
-    let app: WQFilesSandboxApp
-    let opening: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            WQFilesAppIcon(bundleID: app.bundleID, size: 36)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(app.name)
-                        .font(.system(size: 14, weight: .medium))
-                        .lineLimit(1)
-                    if app.isSystem {
-                        SLBadge(text: "系统", color: SLTheme.tertiary)
-                    }
-                }
-                Text(app.bundleID)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 6)
-
-            if opening {
-                ProgressView().controlSize(.small)
-            }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.quaternary)
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-    }
-}
-
 struct WQFilesSystemRootRow: View {
     let root: WQFilesSystemRoot
     let opening: Bool

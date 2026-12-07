@@ -44,7 +44,7 @@ struct WQFilesAppIcon: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                .fill(LinearGradient(colors: tileColors, startPoint: .top, endPoint: .bottom))
+                .fill(image == nil ? Color(uiColor: .systemGray2) : Color.clear)
 
             if let image {
                 Image(uiImage: image)
@@ -53,9 +53,10 @@ struct WQFilesAppIcon: View {
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
             } else {
-                Image(systemName: "app.fill")
-                    .font(.system(size: size * 0.42, weight: .medium))
-                    .foregroundStyle(.white)
+                // 解析不到图标时，和 WQ Files 一样显示灰色默认图标。
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: size * 0.46, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.95))
             }
         }
         .frame(width: size, height: size)
@@ -66,19 +67,5 @@ struct WQFilesAppIcon: View {
             }
             image = await WQFilesIconCache.shared.image(for: bundleID)
         }
-    }
-
-    private var tileColors: [Color] {
-        var hash: UInt64 = 1469598103934665603
-        for byte in bundleID.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 1099511628211
-        }
-        let hue = Double(hash % 360) / 360.0
-        let hue2 = (hue + 0.07).truncatingRemainder(dividingBy: 1.0)
-        return [
-            Color(hue: hue, saturation: 0.52, brightness: 0.95),
-            Color(hue: hue2, saturation: 0.66, brightness: 0.78)
-        ]
     }
 }

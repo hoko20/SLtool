@@ -8,11 +8,6 @@ import UIKit
 struct WQFilesHomeView: View {
     @State private var health = WQFilesHealth.checking
     @State private var checking = true
-    @State private var apps: [WQFilesSandboxApp] = []
-    @State private var loadingApps = true
-    @State private var showSystemApps = false
-    @State private var showAllApps = false
-    @State private var query = ""
     @State private var recents: [WQFilesRecentItem] = []
     @State private var favorites: [WQFilesFavorite] = []
     @State private var openingID: String?
@@ -41,7 +36,6 @@ struct WQFilesHomeView: View {
     var body: some View {
         List {
             heroSection
-            appsSection
             containersSection
             toolsSection
             favoritesSection
@@ -53,9 +47,6 @@ struct WQFilesHomeView: View {
         .background(SLTheme.background)
         .navigationTitle("WQFiles")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query,
-                    placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: "搜索应用")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -122,116 +113,6 @@ struct WQFilesHomeView: View {
                 .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                 .listRowBackground(Color.clear)
         }
-    }
-
-    // MARK: - 应用
-
-    private var appsSection: some View {
-        Section {
-            if loadingApps {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(scanProgress.map { "正在扫描容器 \(Int($0 * 100))%…" } ?? "正在扫描应用…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 6)
-                    if scanFound > 0 {
-                        Text("已找到 \(scanFound) 个")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            } else if visibleApps.isEmpty {
-                Text(query.isEmpty ? "没有找到可浏览的应用。" : "没有匹配的应用。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
-            } else {
-                ForEach(visibleApps.prefix(appLimit)) { app in
-                    Button {
-                        open(app)
-                    } label: {
-                        WQFilesAppRow(app: app, opening: openingID == app.id)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(openingID != nil)
-                    .contextMenu {
-                        Button {
-                            open(app)
-                        } label: {
-                            Label("浏览数据", systemImage: "folder")
-                        }
-                        Button {
-                            open(app, wifi: true)
-                        } label: {
-                            Label("Wi-Fi 共享", systemImage: "wifi")
-                        }
-                        if let path = WQFilesSandboxService.dataPath(for: app) {
-                            Button {
-                                toggleFavorite(path: path, title: app.name)
-                            } label: {
-                                Label(WQFilesFavoriteStore.contains(path) ? "取消收藏" : "收藏目录",
-                                      systemImage: WQFilesFavoriteStore.contains(path) ? "star.slash" : "star")
-                            }
-                            Button {
-                                UIPasteboard.general.string = path
-                            } label: {
-                                Label("复制路径", systemImage: "doc.on.doc")
-                            }
-                        }
-                    }
-                }
-
-                if query.isEmpty && allApps.count > appLimit {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            showAllApps.toggle()
-                        }
-                    } label: {
-                        Text(showAllApps ? "收起应用列表" : "显示全部 \(allApps.count) 个应用")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(SLTheme.accent)
-                    }
-                }
-            }
-
-            Toggle("显示系统应用", isOn: $showSystemApps)
-                .font(.system(size: 13))
-
-            Button {
-                Task { await refresh(forceScan: true) }
-            } label: {
-                Label("重新扫描应用列表", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(SLTheme.accent)
-            }
-            .buttonStyle(.plain)
-            .disabled(checking)
-        } header: {
-            Text("应用")
-        } footer: {
-            Text("首次进入需要扫描文件 ID，可能较慢；之后走增量扫描，很快。点开后会申请该 App 数据容器的访问权限。")
-                .font(.system(size: 11))
-        }
-    }
-
-    private var appLimit: Int {
-        (showAllApps || !query.isEmpty) ? Int.max : 8
-    }
-
-    private var allApps: [WQFilesSandboxApp] {
-        apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    private var visibleApps: [WQFilesSandboxApp] {
-        var list = showSystemApps ? allApps : allApps.filter { !$0.isSystem }
-        if !query.isEmpty {
-            list = list.filter {
-                $0.name.localizedCaseInsensitiveContains(query) ||
-                $0.bundleID.localizedCaseInsensitiveContains(query)
-            }
-        }
-        return list
     }
 
     // MARK: - 系统容器
@@ -345,7 +226,7 @@ struct WQFilesHomeView: View {
     private var favoritesSection: some View {
         Section {
             if favorites.isEmpty {
-                Text("在应用或容器的长按菜单里点「收藏目录」即可加入。")
+                Text("在容器条目的长按菜单里点「收藏目录」即可加入。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
@@ -464,25 +345,21 @@ struct WQFilesHomeView: View {
 
     private func refresh(forceScan: Bool = false) async {
         checking = true
-        loadingApps = true
         health = .checking
         scanProgress = nil
         scanFound = 0
 
-        let result = await Task.detached(priority: .userInitiated) {
+        let health = await Task.detached(priority: .userInitiated) {
             let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, found in
                 Task { @MainActor in
                     scanProgress = fraction
                     scanFound = found
                 }
             }
-            let health = WQFilesSandboxService.healthCheck(using: list)
-            return (list, health)
+            return WQFilesSandboxService.healthCheck(using: list)
         }.value
 
-        apps = result.0
-        health = result.1
-        loadingApps = false
+        self.health = health
         checking = false
         scanProgress = nil
         scanFound = 0
@@ -512,23 +389,6 @@ struct WQFilesHomeView: View {
     }
 
     // MARK: - 打开
-
-    private func open(_ app: WQFilesSandboxApp, wifi: Bool = false) {
-        guard openingID == nil else { return }
-        openingID = app.id
-
-        Task.detached(priority: .userInitiated) {
-            guard let path = WQFilesSandboxService.dataPath(for: app) else {
-                await finishOpen(error: "找不到 \(app.name) 的数据容器。它可能已被卸载，或当前系统不允许查询。")
-                return
-            }
-            guard WQFilesSandboxService.grant(path) else {
-                await finishOpen(error: WQFilesSandboxService.lastError() ?? "申请沙盒访问权限失败")
-                return
-            }
-            await present(path: path, title: app.name, wifi: wifi)
-        }
-    }
 
     private func open(_ root: WQFilesSystemRoot, wifi: Bool = false) {
         guard openingID == nil else { return }

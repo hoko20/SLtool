@@ -19,10 +19,12 @@
 
 static NSString *gLastError = nil;
 static NSArray<NSString *> *gScannedPaths = nil;
+static NSMutableDictionary<NSString *, NSString *> *gNameCache = nil;
 static NSLock *gStateLock = nil;
 static NSLock *gProgressLock = nil;
 static void (^gProgressBlock)(double fraction, NSUInteger found) = nil;
 static atomic_bool gScanning = 0;
+static NSString *const kNameCacheKey = @"SLWQFilesDisplayNames";
 
 static NSLock *SLStateLock(void) {
     static dispatch_once_t once;
@@ -30,6 +32,8 @@ static NSLock *SLStateLock(void) {
         gStateLock = [NSLock new];
         gProgressLock = [NSLock new];
         gScannedPaths = @[];
+        NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kNameCacheKey];
+        gNameCache = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
     });
     return gStateLock;
 }
@@ -48,12 +52,57 @@ static NSString *SLNormalizePath(NSString *path) {
     return path;
 }
 
-/// 真实显示名：优先 LaunchServices 数据库，其次 LSApplicationProxy，最后退回 Bundle ID。
+static void SLCacheName(NSString *identifier, NSString *name) {
+    if (!identifier.length || !name.length) return;
+    [SLStateLock() lock];
+    gNameCache[identifier] = name;
+    [SLStateLock() unlock];
+}
+
+static void SLPersistNameCache(void) {
+    [SLStateLock() lock];
+    NSDictionary *snapshot = [gNameCache copy];
+    [SLStateLock() unlock];
+    if (snapshot.count) {
+        [NSUserDefaults.standardUserDefaults setObject:snapshot forKey:kNameCacheKey];
+    }
+}
+
+/// 从 App 包读取显示名；Info.plist 没有时再看当前语言的 InfoPlist.strings。
+static NSString *SLNameFromBundle(NSString *bundlePath) {
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                          [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *display = info[@"CFBundleDisplayName"];
+    if (![display isKindOfClass:NSString.class] || !display.length) {
+        display = info[@"CFBundleName"];
+    }
+    if ([display isKindOfClass:NSString.class] && display.length) return display;
+
+    for (NSString *language in NSLocale.preferredLanguages) {
+        NSString *folder = [language stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+        NSString *path = [bundlePath stringByAppendingPathComponent:
+                          [NSString stringWithFormat:@"%@.lproj/InfoPlist.strings", folder]];
+        NSDictionary *strings = [NSDictionary dictionaryWithContentsOfFile:path];
+        NSString *localized = strings[@"CFBundleDisplayName"] ?: strings[@"CFBundleName"];
+        if ([localized isKindOfClass:NSString.class] && localized.length) return localized;
+    }
+    return nil;
+}
+
+/// 真实显示名：本地缓存 → LaunchServices 库 → LSApplicationProxy → App 包 Info.plist → Bundle ID。
 static NSString *SLDisplayName(NSString *identifier) {
     if (!identifier.length) return identifier;
 
+    [SLStateLock() lock];
+    NSString *cached = gNameCache[identifier];
+    [SLStateLock() unlock];
+    if (cached.length) return cached;
+
     NSString *name = wq_display_name(identifier);
-    if (name.length && ![name isEqualToString:identifier]) return name;
+    if (name.length && ![name isEqualToString:identifier]) {
+        SLCacheName(identifier, name);
+        return name;
+    }
 
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     SEL factory = NSSelectorFromString(@"applicationProxyForIdentifier:");
@@ -61,24 +110,27 @@ static NSString *SLDisplayName(NSString *identifier) {
         @try {
             id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyClass, factory, identifier);
             NSString *localized = [proxy valueForKey:@"localizedName"];
-            if (localized.length) return localized;
+            if (localized.length) {
+                SLCacheName(identifier, localized);
+                return localized;
+            }
         } @catch (__unused NSException *exception) {
         }
     }
 
-    // 名称库不可用时，直接读 App 包里的 Info.plist。
+    // 名称库不可用时直接读 App 包；读之前必须先授权 bundle 容器。
     NSString *bundlePath = wq_bundle_path_for_id(identifier);
     if (!bundlePath.length && [identifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
         bundlePath = NSBundle.mainBundle.bundlePath;
     }
     if (bundlePath.length) {
-        NSString *infoPath = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
-        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
-        NSString *display = info[@"CFBundleDisplayName"];
-        if (![display isKindOfClass:NSString.class] || !display.length) {
-            display = info[@"CFBundleName"];
+        NSString *container = [bundlePath stringByDeletingLastPathComponent];
+        if (container.length) wq_grant(container);
+        NSString *display = SLNameFromBundle(bundlePath);
+        if (display.length) {
+            SLCacheName(identifier, display);
+            return display;
         }
-        if ([display isKindOfClass:NSString.class] && display.length) return display;
     }
     return name.length ? name : identifier;
 }
@@ -207,6 +259,24 @@ static void SLCrossAppAccessBootstrap(void) {
 
         if (!wq_display_names_loaded()) wq_load_display_names();
 
+        // 名称库若在上次错误时机加载失败过，第一次扫描时强制重试一次。
+        static BOOL nameRepairTried = NO;
+        if (!nameRepairTried) {
+            nameRepairTried = YES;
+            NSString *sample = nil;
+            for (NSString *rawPath in paths) {
+                NSString *identifier = wq_container_label(SLNormalizePath(rawPath));
+                if (identifier.length && ![identifier hasPrefix:@"com.apple."]) {
+                    sample = identifier;
+                    break;
+                }
+            }
+            if (sample.length && !wq_display_name(sample).length) {
+                wq_display_names_reset_miss();
+                wq_load_display_names();
+            }
+        }
+
         NSMutableArray<NSDictionary<NSString *, id> *> *result =
             [NSMutableArray arrayWithCapacity:paths.count];
         for (NSString *rawPath in paths) {
@@ -231,6 +301,7 @@ static void SLCrossAppAccessBootstrap(void) {
         } else {
             SLSetLastError(nil);
         }
+        SLPersistNameCache();
         return result;
     } @finally {
         [gProgressLock lock];
@@ -248,9 +319,6 @@ static void SLCrossAppAccessBootstrap(void) {
 
 + (NSDictionary<NSString *, NSString *> *)containerIdentifiers {
     NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
-
-    // 第一次调用时定位 LaunchServices 数据库，之后直接读记录（不扫描）。
-    if (!wq_display_names_loaded()) wq_load_display_names();
 
     NSArray<NSString *> *listed = wq_ls_container_paths(nil);
     for (NSString *raw in listed) {

@@ -15,7 +15,9 @@ enum WQFilesCacheService {
     }
 
     /// 扫描缓存占用；调用方应放在后台线程。
-    static func scan(apps: [WQFilesSandboxApp]) -> [WQFilesCacheItem] {
+    /// onItem 每找到一项就回调一次，界面据此实时插入列表。
+    static func scan(apps: [WQFilesSandboxApp],
+                     onItem: ((WQFilesCacheItem) -> Void)? = nil) -> [WQFilesCacheItem] {
         var result: [WQFilesCacheItem] = []
         result.reserveCapacity(apps.count)
         for app in apps {
@@ -31,13 +33,15 @@ enum WQFilesCacheService {
                 let tempBytes = directorySize(container + "/tmp")
                 guard cacheBytes + tempBytes >= minimumBytes else { return }
 
-                result.append(WQFilesCacheItem(bundleID: app.bundleID,
-                                               name: app.name,
-                                               containerPath: container,
-                                               cacheBytes: cacheBytes,
-                                               tempBytes: tempBytes,
-                                               containerDevice: device,
-                                               containerInode: inode))
+                let item = WQFilesCacheItem(bundleID: app.bundleID,
+                                            name: app.name,
+                                            containerPath: container,
+                                            cacheBytes: cacheBytes,
+                                            tempBytes: tempBytes,
+                                            containerDevice: device,
+                                            containerInode: inode)
+                result.append(item)
+                onItem?(item)
             }
         }
         return result.sorted { $0.totalBytes > $1.totalBytes }

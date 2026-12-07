@@ -140,29 +140,25 @@ struct WQFilesCacheView: View {
 
     @ViewBuilder
     private var content: some View {
-        if scanning {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在统计各 App 的缓存占用…")
+        if items.isEmpty {
+            if !scanning {
+                Text("没有超过 64KB 的缓存。也可能是当前签名无法访问其他 App 的容器，可以回首页重新检查访问状态。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if items.isEmpty {
-            Text("没有超过 64KB 的缓存。也可能是当前签名无法访问其他 App 的容器，可以回首页重新检查访问状态。")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         } else {
-            LazyVStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("可清理应用 \(items.count)")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
 
-                ForEach(items) { item in
-                    row(item)
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(items) { item in
+                        row(item)
+                    }
                 }
             }
         }
@@ -265,6 +261,7 @@ struct WQFilesCacheView: View {
         resultText = nil
         scanFraction = 0
         scanFound = 0
+        items = []
 
         let list = await Task.detached(priority: .userInitiated) {
             let apps = WQFilesSandboxService.scanInstalledApps { fraction, found in
@@ -273,7 +270,14 @@ struct WQFilesCacheView: View {
                     scanFound = max(scanFound, found)
                 }
             }
-            return WQFilesCacheService.scan(apps: apps)
+            // 边统计边插入列表，扫描过程中就能看到已发现的 App。
+            return WQFilesCacheService.scan(apps: apps) { item in
+                Task { @MainActor in
+                    if !items.contains(where: { $0.id == item.id }) {
+                        items.append(item)
+                    }
+                }
+            }
         }.value
 
         items = list
