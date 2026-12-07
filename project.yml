@@ -69,7 +69,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         OTHER_LDFLAGS: "-ObjC"
         SWIFT_OBJC_BRIDGING_HEADER: SLtool/Core/ContainerRuntime/SLtool-Bridging-Header.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Codesign $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Codesign $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime $(SRCROOT)/SLtool/Core/SandboxAccess/WQFiles"
 
         STRIP_INSTALLED_PRODUCT: YES
         DEPLOYMENT_POSTPROCESSING: YES
@@ -90,6 +90,14 @@ targets:
       # 容器 App 与插件统一用 Security.framework 的 SecCodeSigner 签名，
       # 与 LiveContainer nightly 的 LCUtils 链路一致，不再依赖 zsign。
       - sdk: Security.framework
+      # WQFiles 工具的容器访问 / 文件操作需要（对齐 WQtool 的依赖）。
+      - sdk: libz.tbd
+      - sdk: libsqlite3.tbd
+      - sdk: libcompression.tbd
+      - sdk: ImageIO.framework
+      - sdk: PDFKit.framework
+      - sdk: AVKit.framework
+      - sdk: AVFoundation.framework
       - target: LiveProcessExtension
         embed: true
 
