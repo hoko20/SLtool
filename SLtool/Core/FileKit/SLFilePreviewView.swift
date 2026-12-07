@@ -19,6 +19,8 @@ struct SLFilePreviewView: View {
     @State private var largeText = false
     @State private var errorText: String?
     @State private var toast: String?
+    @State private var showShare = false
+    @State private var shareItems: [URL] = []
 
     enum Kind: Equatable {
         case loading, text, plistBinary, image, media, sqlite, binary, quicklook, failed
@@ -75,7 +77,9 @@ struct SLFilePreviewView: View {
                             }
                             .disabled(!isEdited)
                         }
-                        ShareLink(item: url) {
+                        Button {
+                            share()
+                        } label: {
                             Image(systemName: "square.and.arrow.up")
                         }
                     }
@@ -83,6 +87,12 @@ struct SLFilePreviewView: View {
             }
             .overlay(alignment: .top) { toastView }
             .task { load() }
+            .sheet(isPresented: $showShare, onDismiss: {
+                SLShareExport.clean(shareItems)
+                shareItems = []
+            }) {
+                SLShareSheet(items: shareItems)
+            }
         }
     }
 
@@ -236,6 +246,21 @@ struct SLFilePreviewView: View {
             show("已保存")
         } catch {
             show("保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 分享前先导出副本：其他 App 沙盒的路径对分享扩展不可见。
+    private func share() {
+        Task.detached(priority: .userInitiated) {
+            let exported = SLShareExport.prepare([url])
+            await MainActor.run {
+                guard !exported.isEmpty else {
+                    show("导出失败，无法分享")
+                    return
+                }
+                shareItems = exported
+                showShare = true
+            }
         }
     }
 
