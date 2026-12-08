@@ -686,6 +686,7 @@ static NSString *XCTTileSymbol(NSString *bid)
     return @"app.fill";
 }
 
+static UIImage *XCTServiceTile(NSString *bid) __attribute__((unused));
 static UIImage *XCTServiceTile(NSString *bid)
 {
     // A hash-derived hue makes every placeholder visually distinct, and a
@@ -784,12 +785,19 @@ static NSData *XCTResolveBody(NSString *bid, BOOL force)
     else if (real && ([source isEqualToString:@"Assets.car"] || [source isEqualToString:@"安装包 PNG"])) detail = reasonC;
     else if (!real) detail = [NSString stringWithFormat:@"A:%@ | B:%@ | C:%@", reasonA, reasonB, reasonC];
 
-    UIImage *icon = real ? XCTRoundIcon(raw) : XCTServiceTile(bid);
+    // 拿不到真图标时返回 nil，让上层 SwiftUI 显示「灰色方块 + 白色齿轮」占位。
+    // 以前这里返回 XCTServiceTile 的灰色 PNG（非 nil），上层 if-let 永远命中，
+    // 齿轮占位分支永远不执行，于是列表里只剩一个没有图标的灰块。
+    if (!real) {
+        [[NSFileManager defaultManager] removeItemAtPath:file error:NULL];
+        XCTRecordFact(bid, source, detail);
+        return nil;
+    }
+    UIImage *icon = XCTRoundIcon(raw);
     NSData *png = UIImagePNGRepresentation(icon);
     if (png) {
         [memory setObject:png forKey:bid];
-        if (real) [png writeToFile:file atomically:YES];
-        else [[NSFileManager defaultManager] removeItemAtPath:file error:NULL];
+        [png writeToFile:file atomically:YES];
     }
     XCTRecordFact(bid, source, detail);
     return png;

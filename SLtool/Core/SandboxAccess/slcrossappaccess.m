@@ -220,6 +220,73 @@ static NSDictionary<NSString *, NSString *> *SLWorkspaceDisplayNames(BOOL force)
     return result;
 }
 
+/// 用 LSApplicationWorkspace 的 applicationForBundleIdentifier: 精确查询单个 App。
+/// 这是图标解析（XCTSystemIconData）已验证在侧载 App 上能拿到 proxy 的路径；
+/// allInstalledApplications 对侧载 App 常常拿不到 localizedName，但精确查询可以。
+/// 同时把 proxy 的 bundlePath 记下来，供真名与图标共用。
+static NSString *SLNameFromWorkspaceProxy(NSString *identifier) {
+    if (!identifier.length) return nil;
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!wsClass) return nil;
+    id (*send0)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    id (*send1)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+
+    id workspace = nil;
+    for (NSString *sel in @[@"defaultWorkspace", @"sharedWorkspace"]) {
+        SEL s = NSSelectorFromString(sel);
+        if ([wsClass respondsToSelector:s]) {
+            @try { workspace = send0(wsClass, s); } @catch (__unused NSException *e) { workspace = nil; }
+            if (workspace) break;
+        }
+    }
+    if (!workspace) return nil;
+
+    id proxy = nil;
+    for (NSString *sel in @[@"applicationForBundleIdentifier:",
+                            @"applicationWithBundleIdentifier:",
+                            @"applicationForIdentifier:"]) {
+        SEL s = NSSelectorFromString(sel);
+        if ([workspace respondsToSelector:s]) {
+            @try { proxy = send1(workspace, s, identifier); } @catch (__unused NSException *e) { proxy = nil; }
+            if (proxy) break;
+        }
+    }
+    if (!proxy) return nil;
+
+    // 侧载 App 的 localizedName 往往就是系统里显示的中文名。
+    for (NSString *key in @[@"localizedName", @"localizedDisplayName", @"name", @"_displayName"]) {
+        SEL s = NSSelectorFromString(key);
+        id value = nil;
+        @try { value = [proxy valueForKey:key]; } @catch (__unused NSException *e) { value = nil; }
+        if (![value isKindOfClass:NSString.class] || !((NSString *)value).length) {
+            if ([proxy respondsToSelector:s]) {
+                @try { value = send0(proxy, s); } @catch (__unused NSException *e) { value = nil; }
+            }
+        }
+        if ([value isKindOfClass:NSString.class] && ((NSString *)value).length &&
+            ![((NSString *)value) isEqualToString:identifier]) {
+            return (NSString *)value;
+        }
+    }
+
+    // 名称字段为空时，从 proxy 的 bundlePath 读 Info.plist（带两级 grant）。
+    for (NSString *key in @[@"bundlePath", @"_bundlePath", @"path"]) {
+        SEL s = NSSelectorFromString(key);
+        id value = nil;
+        @try { value = [proxy valueForKey:key]; } @catch (__unused NSException *e) { value = nil; }
+        if (![value isKindOfClass:NSString.class] || !((NSString *)value).length) {
+            if ([proxy respondsToSelector:s]) {
+                @try { value = send0(proxy, s); } @catch (__unused NSException *e) { value = nil; }
+            }
+        }
+        if ([value isKindOfClass:NSString.class] && ((NSString *)value).length) {
+            NSString *name = SLNameFromBundle((NSString *)value);
+            if (name.length && ![name isEqualToString:identifier]) return name;
+        }
+    }
+    return nil;
+}
+
 /// 从 bundle 容器目录直读 Info.plist 的 bundleID → 显示名映射。
 /// 这条路径完全不依赖 LaunchServices csstore 数据库，也不依赖一次性 inode 搜索：
 /// iOS 上 /private/var/containers/Bundle/Application/<UUID>/<App>.app 普遍可读，
@@ -285,8 +352,16 @@ static NSString *SLDisplayName(NSString *identifier) {
     [SLStateLock() unlock];
     if (cached.length && ![cached isEqualToString:identifier]) return cached;
 
-    // 磁盘直读优先：它是侧载 App 唯一稳定拿到真名的来源（csstore 与 Workspace
-    // 在签名环境里常常拿不到）。放最前可避免被前面路径返回的 identifier 提前拦截。
+    // 精确 Workspace 查询优先：图标解析已证明这条路径在侧载 App 上能拿到 proxy。
+    // 侧载 App 不进 csstore，wq_display_name/allInstalledApplications 都拿不到真名，
+    // 只有 applicationForBundleIdentifier: 能查到 localizedName / bundlePath。
+    NSString *proxyName = SLNameFromWorkspaceProxy(identifier);
+    if (proxyName.length && ![proxyName isEqualToString:identifier]) {
+        SLCacheName(identifier, proxyName);
+        return proxyName;
+    }
+
+    // 磁盘直读兜底：它是侧载 App 稳定拿到真名的第二条来源。
     NSDictionary<NSString *, NSString *> *diskNames = SLBundleNamesFromDisk(NO);
     NSString *diskName = diskNames[identifier];
     if (!diskName.length) {

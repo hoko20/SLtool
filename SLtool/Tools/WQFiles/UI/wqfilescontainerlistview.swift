@@ -16,11 +16,28 @@ struct WQFilesContainerListView: View {
     @State private var route: ChildRoute?
     /// 应用数据页的第三方 / 系统分类，其它系统容器入口不显示分段。
     @State private var category: Category = .all
+    /// 右上角排序方式。
+    @State private var sortOrder: SortOrder = .nameAsc
+    @AppStorage("WQFilesContainerSortOrder") private var savedSortOrder: String = "名称升序"
 
     private enum Category: String, CaseIterable {
         case all = "全部"
         case thirdParty = "第三方"
         case system = "系统"
+    }
+
+    private enum SortOrder: String, CaseIterable {
+        case nameAsc = "名称升序"
+        case nameDesc = "名称降序"
+        case pathAsc = "路径升序"
+
+        var icon: String {
+            switch self {
+            case .nameAsc: return "a.z"
+            case .nameDesc: return "z.a"
+            case .pathAsc: return "folder"
+            }
+        }
     }
 
     private struct ChildRoute: Identifiable, Hashable {
@@ -117,6 +134,24 @@ struct WQFilesContainerListView: View {
         .navigationTitle(root.title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "搜索应用或容器")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("排序", selection: $sortOrder) {
+                        ForEach(SortOrder.allCases, id: \.self) { order in
+                            Label(order.rawValue, systemImage: order.icon).tag(order)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(WQPalette.ink)
+                }
+            }
+        }
+        .onAppear { sortOrder = SortOrder(rawValue: savedSortOrder) ?? .nameAsc }
+        .onChange(of: sortOrder) { newValue in savedSortOrder = newValue.rawValue }
         .task { await load() }
         // 子页面同样推入导航栈，避免 sheet 套 NavigationStack 时工具栏显示异常。
         .navigationDestination(item: $route) { active in
@@ -156,10 +191,19 @@ struct WQFilesContainerListView: View {
             case .all: break
             }
         }
-        guard !query.isEmpty else { return result }
-        return result.filter {
-            $0.displayName.localizedCaseInsensitiveContains(query) ||
-            $0.path.localizedCaseInsensitiveContains(query)
+        if !query.isEmpty {
+            result = result.filter {
+                $0.displayName.localizedCaseInsensitiveContains(query) ||
+                $0.path.localizedCaseInsensitiveContains(query)
+            }
+        }
+        switch sortOrder {
+        case .nameAsc:
+            return result.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        case .nameDesc:
+            return result.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedDescending }
+        case .pathAsc:
+            return result.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         }
     }
 
