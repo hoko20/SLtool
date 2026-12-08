@@ -72,7 +72,9 @@ final class AnisetteServerCatalog {
     /// 避免把未知节点误标成可用或不可用。
     static func tier(for address: String) -> AnisetteServerTier {
         let host = (URL(string: address)?.host ?? address).lowercased()
-        let macHosts = ["mac-ani.jkcoxson.com", "new.ani.sidestore.io", "anisette.lillq.me"]
+        // 服务器列表里同时出现过 mac-ani.jkcoxson.com 与 mac-an.jcxoxson.com 两种写法，
+        // 都按 Mac 节点识别，避免标签显示「未验证」误导用户。
+        let macHosts = ["mac-ani.jkcoxson.com", "mac-an.jcxoxson.com", "new.ani.sidestore.io", "anisette.lillq.me"]
         if macHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
             return .mac
         }

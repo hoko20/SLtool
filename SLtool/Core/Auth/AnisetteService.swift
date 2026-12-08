@@ -100,8 +100,35 @@ final class AnisetteService {
                 LogStore.shared.info("Anisette 获取成功：\(url.host ?? address)")
                 return result.data
             } catch {
-                lastError = error
-                LogStore.shared.warn("Anisette 失败 \(url.host ?? address)：\(AuthService.localize(error).localizedDescription)")
+                // 服务端 ADI 失效（-45061 / GetHeadersError: not provisioned for this server）
+                // 不能每次都拿同一个坏 blob 去撞：清掉这份 ADI，立刻空手重试一次，
+                // 让客户端走完整 V3 provisioning。否则静默重登必失败，
+                // 用户看到的就是 1100 → 自动续期失败 → 安装失败。
+                if Self.isReprovisionError(error), blob != nil {
+                    LogStore.shared.warn("Anisette 节点 \(url.host ?? address) 的 ADI 已失效，正在重置并重新配置")
+                    current.blobs.removeValue(forKey: address)
+                    store.write(current, to: stateKey)
+                    manager.clearCache()
+                    do {
+                        let result = try await manager.fetchAnisetteData(mode: .remote(server: url),
+                                                                         identifier: deviceIdentifier,
+                                                                         existingAdiBlob: nil,
+                                                                         headers: headers)
+                        if let newBlob = result.newAdiBlob {
+                            current.blobs[address] = newBlob.base64EncodedString()
+                        }
+                        current.lastServer = address
+                        store.write(current, to: stateKey)
+                        LogStore.shared.info("Anisette 重新配置成功：\(url.host ?? address)")
+                        return result.data
+                    } catch {
+                        lastError = error
+                        LogStore.shared.warn("Anisette 重新配置失败 \(url.host ?? address)：\(AuthService.localize(error).localizedDescription)")
+                    }
+                } else {
+                    lastError = error
+                    LogStore.shared.warn("Anisette 失败 \(url.host ?? address)：\(AuthService.localize(error).localizedDescription)")
+                }
             }
         }
 
@@ -260,6 +287,17 @@ final class AnisetteService {
         return headers
     }
 
+    /// 服务端 ADI 失效：必须清空本地 blob 重新走 provisioning，
+    /// 单纯换节点只是绕开问题，下次还会踩到同一份失效缓存。
+    private static func isReprovisionError(_ error: Error) -> Bool {
+        let raw = error.localizedDescription
+        return raw.contains("-45061")
+            || raw.localizedCaseInsensitiveContains("not provisioned for this server")
+            || raw.localizedCaseInsensitiveContains("reprovision")
+            || raw.localizedCaseInsensitiveContains("GetHeadersError")
+            || raw.localizedCaseInsensitiveContains("no usable account")
+    }
+
     // MARK: - 地址解析
 
     private func resolveAddresses(settings: Settings) async -> [String] {
@@ -275,6 +313,12 @@ final class AnisetteService {
 
         var list = catalog.map(\.address)
         if list.isEmpty { list = state.servers }
+        // 远程列表只剩 1 台时也要用内置节点补齐：单节点 ADI 失效会没有第二台可切，
+        // 续签就一直卡在同一个错误上。自动尝试取前 autoAttemptLimit 台，
+        // 兜底追加在后面，既不改变现有优先级，又保证有备用节点。
+        for fallback in Settings.fallbackAnisetteServers where !list.contains(fallback) {
+            list.append(fallback)
+        }
         if list.isEmpty { list = Settings.fallbackAnisetteServers }
 
         let manual = settings.anisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)

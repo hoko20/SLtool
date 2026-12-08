@@ -164,6 +164,9 @@ final class AuthService {
         if raw.contains("401") {
             return SLToolError.message("该 Anisette 服务器被 Apple 拒绝（401），换一个节点重试")
         }
+        if raw.contains("-45061") || raw.localizedCaseInsensitiveContains("not provisioned for this server") {
+            return SLToolError.message("Anisette 节点的设备配置（-45061）已失效。程序已自动重置重试；若仍失败，到「Anisette 服务器」换节点，或取消固定节点后重试")
+        }
         if let error = error as? DeveloperPortalError {
             return SLToolError.message(message(for: error))
         }
