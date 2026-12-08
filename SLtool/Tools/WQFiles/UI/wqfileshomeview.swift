@@ -1,13 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// WQFiles 首页：单页展示「访问状态 / 应用 / 系统容器 / 工具 / 收藏夹 / 最近打开」。
+/// WQFiles 首页：单页展示「系统容器 / 工具 / 收藏夹 / 最近打开」。
+///
+/// 共享的沙盒检查卡片、访问日志已移到 Core/SandboxAccess/Shared：
+/// 检查的是所有工具共用的能力，统一在设置页「沙盒容器访问」展示。
+/// 本页只保留一个入口，不重复做扫描与状态维护。
 ///
 /// 只依赖工具自己的 Logic 和 Core/FileKit 的共享能力，
 /// 不引用宿主的 AppModel、ContainerManager 或宿主目录。
 struct WQFilesHomeView: View {
-    @State private var health = SandboxHealth.checking
-    @State private var checking = true
     @State private var recents: [WQFilesRecentItem] = []
     @State private var favorites: [WQFilesFavorite] = []
     @State private var openingID: String?
@@ -15,15 +17,8 @@ struct WQFilesHomeView: View {
     @State private var errorText: String?
     @State private var showGoToPath = false
     @State private var goToPath = ""
-    @State private var showLog = false
-    @State private var scanFound = 0
-    @State private var scanTotal = 0
-    /// 原生扫描回调稀疏时用它做平滑推进，避免进度长期停在 0%。
-    @State private var progressFloor = 0.0
-    @State private var progressPulse = 0.0
-    private let progressTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-    /// 返回本页时 SwiftUI 会再次触发 .task；只在首次进入时做访问检查。
-    @State private var didInitialLoad = false
+    /// 工具内不再做检查，只提供直达设置页共享中心的人口。
+    @State private var showAccessCenter = false
 
     private enum Route: Identifiable, Hashable {
         case browse(URL, String)
@@ -39,15 +34,8 @@ struct WQFilesHomeView: View {
         }
     }
 
-    /// 原生 progress 给出真实下界；心跳只做视觉推进，不会回退也不会假装完成。
-    private var animatedProgress: Double? {
-        guard checking else { return nil }
-        return min(0.99, max(progressFloor, progressFloor + progressPulse))
-    }
-
     var body: some View {
         List {
-            heroSection
             containersSection
             toolsSection
             favoritesSection
@@ -62,23 +50,15 @@ struct WQFilesHomeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    Task { await refresh(forceScan: true) }
+                    showAccessCenter = true
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "shield.checkered")
                 }
-                .disabled(checking)
             }
         }
         .task {
             recents = WQFilesRecentStore.items
             favorites = WQFilesFavoriteStore.items
-            guard !didInitialLoad else { return }
-            didInitialLoad = true
-            await refresh()
-        }
-        .onReceive(progressTimer) { _ in
-            guard checking else { return }
-            progressPulse = min(0.55, progressPulse + 0.012)
         }
         // 统一走导航推入：系统容器页、文件浏览、Wi-Fi 共享都是「进去」而不是弹窗，
         // 返回用系统返回键，避免 sheet 里再套 NavigationStack 导致工具栏/搜索栏显示异常。
@@ -102,31 +82,17 @@ struct WQFilesHomeView: View {
                 WQFilesContainerListView(root: root, initialWiFi: wifi)
             }
         }
-        .sheet(isPresented: $showLog) {
-            WQFilesLogView()
+        // 共享中心以 sheet 承载，避免和设置页互相 push 造成导航栈循环。
+        .sheet(isPresented: $showAccessCenter) {
+            NavigationStack {
+                SandboxAccessView()
+            }
         }
         .alert("打不开这个位置", isPresented: Binding(get: { errorText != nil },
                                                       set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) { errorText = nil }
         } message: {
             Text(errorText ?? "")
-        }
-    }
-
-    // MARK: - 顶部状态
-
-    private var heroSection: some View {
-        Section {
-            WQFilesHeroCard(health: health,
-                            checking: checking,
-                            scanProgress: animatedProgress,
-                            scanFound: scanFound,
-                            scanTotal: scanTotal,
-                            onCheck: { Task { await refresh() } },
-                            onReset: { resetCache() },
-                            onLog: { showLog = true })
-                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
-                .listRowBackground(Color.clear)
         }
     }
 
@@ -177,6 +143,15 @@ struct WQFilesHomeView: View {
 
     private var toolsSection: some View {
         Section {
+            Button {
+                showAccessCenter = true
+            } label: {
+                WQFilesToolRow(title: "沙盒访问检查",
+                               subtitle: "共享能力在设置页统一检查、重置与查看日志",
+                               icon: "shield.checkered")
+            }
+            .buttonStyle(.plain)
+
             NavigationLink {
                 WQFilesCacheView()
             } label: {
@@ -356,51 +331,6 @@ struct WQFilesHomeView: View {
     }
 
     // MARK: - 数据
-
-    private func refresh(forceScan: Bool = false) async {
-        checking = true
-        health = .checking
-        scanFound = 0
-        scanTotal = 0
-        progressFloor = 0
-        progressPulse = 0
-
-        let health = await Task.detached(priority: .userInitiated) {
-            let list = SandboxAccessService.scanInstalledApps(refresh: forceScan,
-                progress: { fraction, found, _ in
-                    Task { @MainActor in
-                        self.progressFloor = max(self.progressFloor, fraction)
-                        self.progressPulse = 0
-                        self.scanFound = max(self.scanFound, found)
-                    }
-                },
-                onAppFound: { _, index, total in
-                    Task { @MainActor in
-                        self.scanFound = max(self.scanFound, Int(index) + 1)
-                        self.scanTotal = max(self.scanTotal, Int(total))
-                    }
-                })
-            return SandboxAccessService.healthCheck(using: list)
-        }.value
-
-        self.health = health
-        checking = false
-        progressFloor = 0
-        progressPulse = 0
-    }
-
-    private func resetCache() {
-        Task {
-            let error = await Task.detached(priority: .userInitiated) {
-                SandboxAccessService.resetAccessCache()
-            }.value
-            if let error {
-                errorText = error
-            } else {
-                await refresh()
-            }
-        }
-    }
 
     private func toggleFavorite(path: String, title: String) {
         WQFilesFavoriteStore.toggle(path: path, title: title)

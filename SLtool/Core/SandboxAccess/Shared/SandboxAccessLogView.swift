@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 访问日志：显示退出/重置/授权检查的结论，方便定位失败原因。
-struct WQFilesLogView: View {
+/// 共享沙盒能力的访问日志：显示重置/授权/检查的结论，方便定位失败原因。
+/// 设置页的检查中心与任意工具都可直接复用，不再属于 WQFiles 私有 UI。
+struct SandboxAccessLogView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = SandboxAccessLog.text
 

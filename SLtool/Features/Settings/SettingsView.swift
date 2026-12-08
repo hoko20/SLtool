@@ -337,14 +337,29 @@ struct SettingsView: View {
                           tint: Color(red: 0.95, green: 0.52, blue: 0.24),
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
-            capabilityRow(icon: "shippingbox.fill",
-                          tint: Color(red: 0.42, green: 0.36, blue: 0.86),
-                          title: "沙盒容器访问",
-                          detail: "跨 App 容器扫描、授权、名称解析 · 供 WQFiles / 替换文件等工具复用")
+            // 检查的是进程级共享能力，统一在这个页面展示一次；
+            // WQFiles 与替换文件只保留入口，不再各自维护检查 UI。
+            NavigationLink {
+                SandboxAccessView()
+            } label: {
+                capabilityRow(icon: "shippingbox.fill",
+                              tint: Color(red: 0.42, green: 0.36, blue: 0.86),
+                              title: "沙盒容器访问",
+                              detail: "检查 / 重置 / 日志 · WQFiles 与替换文件共用")
+            }
+
+            NavigationLink {
+                ReplaceFileView()
+            } label: {
+                capabilityRow(icon: "arrow.triangle.2.circlepath",
+                              tint: Color(red: 0.72, green: 0.35, blue: 0.30),
+                              title: "替换文件",
+                              detail: "基于沙盒容器访问 · .aud / .amr 覆盖 .aud_tmp，自动备份")
+            }
         } header: {
             Text("共享能力")
         } footer: {
-            Text("这些能力位于 Core（FileKit / SandboxAccess），宿主和任意工具复用同一份实现与缓存，不重复占用内存。")
+            Text("这些能力位于 Core（FileKit / SandboxAccess），宿主和任意工具复用同一份实现与缓存。沙盒检查只在「沙盒容器访问」页出现一次，工具里不再重复显示。")
                 .font(.system(size: 11))
         }
     }
