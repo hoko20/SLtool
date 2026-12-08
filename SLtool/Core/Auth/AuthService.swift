@@ -171,7 +171,7 @@ final class AuthService {
         if let urlError = error as? URLError {
             switch urlError.code {
             case .notConnectedToInternet, .networkConnectionLost, .timedOut,
-                 .cannotFindHost, .cannotConnectToHost, .dnsFailure, .cannotLoadFromNetwork:
+                 .cannotFindHost, .cannotConnectToHost, .cannotLoadFromNetwork:
                 return SLToolError.message("网络连接中断，已自动重试仍未成功。请确认 LocalDevVPN 已连接、网络稳定后重试；若固定了 Anisette 节点，可到「Anisette 服务器」取消固定后重试")
             default:
                 break

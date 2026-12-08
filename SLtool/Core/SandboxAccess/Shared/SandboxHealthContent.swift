@@ -14,7 +14,7 @@ struct SandboxHealthContent: View {
 
     var body: some View {
         Group {
-            Section("沙盒容器") {
+            Section {
                 SandboxHealthCard(health: store.health,
                                   checking: store.checking,
                                   scanProgress: store.animatedProgress,
@@ -25,6 +25,8 @@ struct SandboxHealthContent: View {
                                   onLog: { showLog = true })
                     .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                     .listRowBackground(Color.clear)
+            } header: {
+                Text("沙盒容器")
             } footer: {
                 Text("沙盒容器访问基于 worse_query（Taj C / forcequitOS，GPL-3.0）实现，支持 iOS 26.0–27.2。iOS 27.3 beta 2 起 Apple 已修复该漏洞，跨 App 容器访问将不可用。")
                     .font(.system(size: 11))

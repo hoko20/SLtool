@@ -302,7 +302,7 @@ final class AnisetteService {
         if let urlError = error as? URLError {
             switch urlError.code {
             case .notConnectedToInternet, .networkConnectionLost, .timedOut,
-                 .cannotFindHost, .cannotConnectToHost, .dnsFailure,
+                 .cannotFindHost, .cannotConnectToHost,
                  .resourceUnavailable, .cannotLoadFromNetwork:
                 return true
             default:
