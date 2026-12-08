@@ -24,6 +24,8 @@ static NSMutableDictionary<NSString *, NSArray<NSDictionary<NSString *, NSString
 static NSLock *gStateLock = nil;
 static NSLock *gProgressLock = nil;
 static void (^gProgressBlock)(double fraction, NSUInteger found) = nil;
+static void (^gDetailedProgressBlock)(double fraction, NSUInteger found, NSUInteger total) = nil;
+static void (^gAppFoundBlock)(NSDictionary<NSString *, id> *app, NSUInteger index, NSUInteger total) = nil;
 static atomic_bool gScanning = 0;
 static NSString *const kNameCacheKey = @"SLWQFilesDisplayNames";
 
@@ -433,11 +435,24 @@ static void SLForwardScanProgress(int64_t done, int64_t total, NSUInteger found,
     double fraction = total > 0
         ? MIN(1.0, MAX(0.0, (double)done / (double)total))
         : (finished ? 1.0 : 0.0);
-    void (^block)(double, NSUInteger) = nil;
+    void (^legacy)(double, NSUInteger) = nil;
+    void (^detailed)(double, NSUInteger, NSUInteger) = nil;
     [gProgressLock lock];
-    block = gProgressBlock;
+    legacy = gProgressBlock;
+    detailed = gDetailedProgressBlock;
     [gProgressLock unlock];
-    if (block) block(fraction, found);
+    NSUInteger totalCount = total > 0 ? (NSUInteger)total : 0;
+    if (legacy) legacy(fraction, found);
+    if (detailed) detailed(fraction, found, totalCount);
+}
+
+/// 每解析出一个可访问 App 就通知 Swift 层，让缓存页可以边扫描边显示应用。
+static void SLNotifyAppFound(NSDictionary<NSString *, id> *app, NSUInteger index, NSUInteger total) {
+    void (^block)(NSDictionary<NSString *, id> *, NSUInteger, NSUInteger) = nil;
+    [gProgressLock lock];
+    block = gAppFoundBlock;
+    [gProgressLock unlock];
+    if (block) block(app, index, total);
 }
 
 static void SLScanProgressHook(int64_t done, int64_t total, BOOL finished) {
@@ -502,9 +517,19 @@ static void SLCrossAppAccessBootstrap(void) {
 
 + (NSArray<NSDictionary<NSString *, id> *> *)scanApplicationsWithRefresh:(BOOL)refresh
                                                                progress:(void (^ _Nullable)(double, NSUInteger))progress {
+    return [self scanApplicationsWithRefresh:refresh
+                                    progress:^(double fraction, NSUInteger found, NSUInteger total) {
+        if (progress) progress(fraction, found);
+    } onAppFound:nil];
+}
+
++ (NSArray<NSDictionary<NSString *, id> *> *)scanApplicationsWithRefresh:(BOOL)refresh
+                                                               progress:(void (^ _Nullable)(double, NSUInteger, NSUInteger))progress
+                                                             onAppFound:(void (^ _Nullable)(NSDictionary<NSString *, id> *, NSUInteger, NSUInteger))onAppFound {
     [SLStateLock() lock];
     [gProgressLock lock];
-    gProgressBlock = [progress copy];
+    gDetailedProgressBlock = [progress copy];
+    gAppFoundBlock = [onAppFound copy];
     [gProgressLock unlock];
     [SLStateLock() unlock];
 
@@ -573,10 +598,12 @@ static void SLCrossAppAccessBootstrap(void) {
                 // 先确认这个容器真的能拿到 token，拿不到的就不显示。
                 if (!wq_grant(path)) continue;
                 NSString *name = SLDisplayName(identifier);
-                [result addObject:@{ @"bundleID": identifier,
-                                     @"name": name,
-                                     @"dataPath": path,
-                                     @"system": @([identifier hasPrefix:@"com.apple."]) }];
+                NSDictionary<NSString *, id> *app = @{ @"bundleID": identifier,
+                                                       @"name": name,
+                                                       @"dataPath": path,
+                                                       @"system": @([identifier hasPrefix:@"com.apple."]) };
+                [result addObject:app];
+                SLNotifyAppFound(app, result.count - 1, (NSUInteger)paths.count);
             }
         }
 
@@ -591,6 +618,8 @@ static void SLCrossAppAccessBootstrap(void) {
     } @finally {
         [gProgressLock lock];
         gProgressBlock = nil;
+        gDetailedProgressBlock = nil;
+        gAppFoundBlock = nil;
         [gProgressLock unlock];
         atomic_store(&gScanning, 0);
     }

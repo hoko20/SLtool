@@ -16,7 +16,12 @@ struct WQFilesHomeView: View {
     @State private var showGoToPath = false
     @State private var goToPath = ""
     @State private var showLog = false
-    @State private var scanProgress: Double?
+    @State private var scanFound = 0
+    @State private var scanTotal = 0
+    /// 原生扫描回调稀疏时用它做平滑推进，避免进度长期停在 0%。
+    @State private var progressFloor = 0.0
+    @State private var progressPulse = 0.0
+    private let progressTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     /// 返回本页时 SwiftUI 会再次触发 .task；只在首次进入时做访问检查。
     @State private var didInitialLoad = false
 
@@ -32,6 +37,12 @@ struct WQFilesHomeView: View {
             case .containers(let root, let wifi): return "containers-\(root.path)-\(wifi)"
             }
         }
+    }
+
+    /// 原生 progress 给出真实下界；心跳只做视觉推进，不会回退也不会假装完成。
+    private var animatedProgress: Double? {
+        guard checking else { return nil }
+        return min(0.99, max(progressFloor, progressFloor + progressPulse))
     }
 
     var body: some View {
@@ -50,6 +61,14 @@ struct WQFilesHomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                if checking && scanFound > 0 {
+                    Text("\(scanFound) 个容器")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+                        .monospacedDigit()
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task { await refresh(forceScan: true) }
                 } label: {
@@ -64,6 +83,10 @@ struct WQFilesHomeView: View {
             guard !didInitialLoad else { return }
             didInitialLoad = true
             await refresh()
+        }
+        .onReceive(progressTimer) { _ in
+            guard checking else { return }
+            progressPulse = min(0.55, progressPulse + 0.012)
         }
         // 统一走导航推入：系统容器页、文件浏览、Wi-Fi 共享都是「进去」而不是弹窗，
         // 返回用系统返回键，避免 sheet 里再套 NavigationStack 导致工具栏/搜索栏显示异常。
@@ -104,7 +127,9 @@ struct WQFilesHomeView: View {
         Section {
             WQFilesHeroCard(health: health,
                             checking: checking,
-                            scanProgress: scanProgress,
+                            scanProgress: animatedProgress,
+                            scanFound: scanFound,
+                            scanTotal: scanTotal,
                             onCheck: { Task { await refresh() } },
                             onReset: { resetCache() },
                             onLog: { showLog = true })
@@ -343,12 +368,23 @@ struct WQFilesHomeView: View {
     private func refresh(forceScan: Bool = false) async {
         checking = true
         health = .checking
-        scanProgress = nil
+        scanFound = 0
+        scanTotal = 0
+        progressFloor = 0
+        progressPulse = 0
 
         let health = await Task.detached(priority: .userInitiated) {
-            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, _ in
+            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, found, total in
                 Task { @MainActor in
-                    scanProgress = fraction
+                    self.progressFloor = max(self.progressFloor, fraction)
+                    self.progressPulse = 0
+                    self.scanFound = max(self.scanFound, found)
+                    self.scanTotal = max(self.scanTotal, total)
+                }
+            }, onAppFound: { _, index, total in
+                Task { @MainActor in
+                    self.scanFound = max(self.scanFound, Int(index) + 1)
+                    self.scanTotal = max(self.scanTotal, Int(total))
                 }
             }
             return WQFilesSandboxService.healthCheck(using: list)
@@ -356,7 +392,8 @@ struct WQFilesHomeView: View {
 
         self.health = health
         checking = false
-        scanProgress = nil
+        progressFloor = 0
+        progressPulse = 0
     }
 
     private func resetCache() {

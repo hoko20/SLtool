@@ -29,11 +29,18 @@ NS_ASSUME_NONNULL_BEGIN
 /// 最近一次失败的详细原因，供界面展示。
 + (nullable NSString *)lastError;
 
-/// 扫描 App 容器。
-/// 首次会遍历文件 ID（较慢，分钟级），之后走增量或 LaunchServices 数据库，很快。
+/// 扫描 App 容器（兼容旧调用）。
 /// progress 在后台线程回调：0..1 的进度与已发现数量。
 + (NSArray<NSDictionary<NSString *, id> *> *)scanApplicationsWithRefresh:(BOOL)refresh
                                                                progress:(void (^ _Nullable)(double fraction, NSUInteger found))progress;
+
+/// 扫描 App 容器，带完整进度与逐应用发现回调。
+/// progress: fraction 0..1、已发现容器数、当前扫描范围（inode/条目总数）。
+/// onAppFound: 每解析出一个可访问 App 立即回调，index/total 为已发现序号与总数。
+/// 两个 block 都在后台扫描线程回调，界面层需要切回主线程刷新。
++ (NSArray<NSDictionary<NSString *, id> *> *)scanApplicationsWithRefresh:(BOOL)refresh
+                                                               progress:(void (^ _Nullable)(double fraction, NSUInteger found, NSUInteger total))progress
+                                                             onAppFound:(void (^ _Nullable)(NSDictionary<NSString *, id> *app, NSUInteger index, NSUInteger total))onAppFound;
 
 /// 是否正在完整扫描。
 + (BOOL)isScanning;

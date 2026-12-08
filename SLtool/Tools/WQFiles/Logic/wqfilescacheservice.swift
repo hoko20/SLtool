@@ -8,55 +8,33 @@ import Foundation
 ///   4. 小于 64KB 的条目不出现在列表里。
 enum WQFilesCacheService {
     private static let minimumBytes: Int64 = 64 * 1024
-    /// 同一进程内复用上次结果；页面返回不重新扫，点「重新扫描」才强制刷新。
-    private static var cachedItems: [WQFilesCacheItem]?
 
     struct PurgeResult {
         var freed: Int64
         var failures: [String]
     }
 
-    /// 扫描缓存占用；调用方应放在后台线程。
-    /// onItem 每找到一项就回调一次，界面据此实时插入列表。
-    static func scan(apps: [WQFilesSandboxApp],
-                     force: Bool = false,
-                     onItem: ((WQFilesCacheItem) -> Void)? = nil) -> [WQFilesCacheItem] {
-        if !force, let cachedItems {
-            cachedItems.forEach { onItem?($0) }
-            return cachedItems
-        }
-        var result: [WQFilesCacheItem] = []
-        result.reserveCapacity(apps.count)
-        for app in apps {
-            autoreleasepool {
-                guard let container = WQFilesSandboxService.dataPath(for: app) else { return }
-                guard WQFilesSandboxService.grant(container) else { return }
+    /// 扫描单个 App 的缓存；供边扫描边显示使用。调用方应放在后台线程。
+    static func scanOne(_ app: WQFilesSandboxApp) -> WQFilesCacheItem? {
+        guard let container = WQFilesSandboxService.dataPath(for: app) else { return nil }
+        guard WQFilesSandboxService.grant(container) else { return nil }
 
-                let attrs = try? FileManager.default.attributesOfItem(atPath: container)
-                let device = (attrs?[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-                let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let attrs = try? FileManager.default.attributesOfItem(atPath: container)
+        let device = (attrs?[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
 
-                let cacheBytes = directorySize(container + "/Library/Caches")
-                let tempBytes = directorySize(container + "/tmp")
-                guard cacheBytes + tempBytes >= minimumBytes else { return }
+        let cacheBytes = directorySize(container + "/Library/Caches")
+        let tempBytes = directorySize(container + "/tmp")
+        guard cacheBytes + tempBytes >= minimumBytes else { return nil }
 
-                let item = WQFilesCacheItem(bundleID: app.bundleID,
-                                            name: app.name,
-                                            containerPath: container,
-                                            cacheBytes: cacheBytes,
-                                            tempBytes: tempBytes,
-                                            containerDevice: device,
-                                            containerInode: inode)
-                result.append(item)
-                onItem?(item)
-            }
-        }
-        let sorted = result.sorted { $0.totalBytes > $1.totalBytes }
-        cachedItems = sorted
-        return sorted
+        return WQFilesCacheItem(bundleID: app.bundleID,
+                                name: app.name,
+                                containerPath: container,
+                                cacheBytes: cacheBytes,
+                                tempBytes: tempBytes,
+                                containerDevice: device,
+                                containerInode: inode)
     }
-
-    static func invalidateCache() { cachedItems = nil }
 
     /// 清理选中的条目；只删除 Caches 与 tmp 里的内容。
     static func clean(_ items: [WQFilesCacheItem]) -> PurgeResult {

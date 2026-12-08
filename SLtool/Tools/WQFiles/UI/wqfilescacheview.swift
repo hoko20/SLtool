@@ -13,8 +13,10 @@ struct WQFilesCacheView: View {
     @State private var browsing: WQFilesCacheItem?
     @State private var resultText: String?
     @State private var errorText: String?
-    @State private var scanFraction: Double = 0
     @State private var scanFound = 0
+    /// 正在统计缓存的 App 数 / 本轮扫描发现的 App 总数。
+    @State private var scanDone = 0
+    @State private var scanTotal = 0
 
     private var totalBytes: Int64 {
         items.reduce(0) { $0 + $1.totalBytes }
@@ -73,27 +75,20 @@ struct WQFilesCacheView: View {
     // MARK: - 顶部汇总
 
     private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("应用数量")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(WQPalette.secondary)
-                Spacer()
-                Text(scanning ? "扫描中…" : "\(items.count) 个应用")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(WQPalette.secondary)
-            }
+        VStack(alignment: .leading, spacing: 9) {
+            Text("可释放空间")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(WQPalette.secondary)
 
-            Text(scanning ? "…" : WQFilesPathText.size(totalBytes))
+            Text(scanning ? "扫描中" : WQFilesPathText.size(totalBytes))
                 .font(.system(size: 46, weight: .bold, design: .rounded))
                 .foregroundStyle(WQPalette.ink)
-                .padding(.top, 10)
-
-            Rectangle().fill(WQPalette.separator).frame(height: 1).padding(.vertical, 16)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
 
             Text(scanning
-                 ? (scanFraction <= 0 ? "正在扫描容器…" : "正在扫描 \(Int(scanFraction * 100))% · 已找到 \(scanFound) 个容器")
-                 : "\(items.count) 个 App 有可清理的缓存")
+                 ? "正在扫描 \(scanDone)/\(max(scanTotal, 1))"
+                 : "\(items.count) 个应用 · 缓存 / 临时文件 / 日志")
                 .font(.system(size: 14))
                 .foregroundStyle(WQPalette.secondary)
                 .lineLimit(1)
@@ -104,12 +99,12 @@ struct WQFilesCacheView: View {
                 }
                 .disabled(scanning || cleaning)
 
-                SmallAction(system: "trash", title: "全部清理") {
+                SmallAction(system: "trash", title: "全部清理", tint: WQPalette.danger) {
                     askClean(items)
                 }
                 .disabled(scanning || cleaning || items.isEmpty)
             }
-            .padding(.top, 2)
+            .padding(.top, 4)
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,11 +115,13 @@ struct WQFilesCacheView: View {
     private struct SmallAction: View {
         let system: String
         let title: String
+        let tint: Color
         let action: () -> Void
 
-        init(system: String, title: String, action: @escaping () -> Void) {
+        init(system: String, title: String, tint: Color = WQPalette.ink, action: @escaping () -> Void) {
             self.system = system
             self.title = title
+            self.tint = tint
             self.action = action
         }
 
@@ -134,10 +131,10 @@ struct WQFilesCacheView: View {
                     Image(systemName: system).font(.system(size: 12, weight: .semibold))
                     Text(title).font(.system(size: 12, weight: .medium))
                 }
-                .foregroundStyle(WQPalette.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(WQPalette.placeholder, in: Capsule())
+                .foregroundStyle(tint)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(tint.opacity(0.10), in: Capsule())
             }
             .buttonStyle(.plain)
         }
@@ -158,7 +155,9 @@ struct WQFilesCacheView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("可清理应用 \(items.count)")
+                Text(scanning
+                     ? "可清理应用 \(items.count) · 已发现容器 \(scanFound)"
+                     : "可清理应用 \(items.count)")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
 
@@ -269,28 +268,60 @@ struct WQFilesCacheView: View {
         scanning = true
         scanned = true
         resultText = nil
-        scanFraction = 0
         scanFound = 0
+        scanDone = 0
+        scanTotal = 0
         items = []
 
         let list = await Task.detached(priority: .userInitiated) {
-            let apps = WQFilesSandboxService.scanInstalledApps(refresh: force) { fraction, found in
-                Task { @MainActor in
-                    scanFraction = fraction
-                    scanFound = max(scanFound, found)
-                }
-            }
-            // 边统计边插入列表，扫描过程中就能看到已发现的 App。
-            return WQFilesCacheService.scan(apps: apps, force: force) { item in
-                Task { @MainActor in
-                    if !items.contains(where: { $0.id == item.id }) {
-                        items.append(item)
+            var streamed: [WQFilesCacheItem] = []
+            var receivedStream = false
+
+            let apps = WQFilesSandboxService.scanInstalledApps(refresh: force,
+                progress: { _, found, total in
+                    Task { @MainActor in
+                        scanFound = max(scanFound, found)
+                        if total > 0 { scanTotal = max(scanTotal, total) }
+                    }
+                },
+                onAppFound: { app, index, total in
+                    receivedStream = true
+                    if let item = WQFilesCacheService.scanOne(app) {
+                        streamed.append(item)
+                        Task { @MainActor in
+                            if !items.contains(where: { $0.id == item.id }) {
+                                items.append(item)
+                            }
+                        }
+                    }
+                    Task { @MainActor in
+                        scanDone = max(scanDone, Int(index) + 1)
+                        scanTotal = max(scanTotal, Int(total))
+                    }
+                })
+
+            // 命中进程内扫描缓存时不会有 onAppFound，退回逐 App 统计并实时插入列表。
+            if !receivedStream {
+                for app in apps {
+                    guard let item = WQFilesCacheService.scanOne(app) else { continue }
+                    streamed.append(item)
+                    let done = streamed.count
+                    Task { @MainActor in
+                        if !items.contains(where: { $0.id == item.id }) {
+                            items.append(item)
+                        }
+                        scanDone = done
+                        scanTotal = apps.count
                     }
                 }
             }
+
+            let sorted = streamed.sorted { $0.totalBytes > $1.totalBytes }
+            return sorted
         }.value
 
         items = list
+        scanDone = max(scanDone, scanTotal)
         scanning = false
     }
 

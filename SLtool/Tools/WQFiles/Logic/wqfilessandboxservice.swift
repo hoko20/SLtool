@@ -23,32 +23,37 @@ enum WQFilesSandboxService {
     /// iOS 26 上 LaunchServices 列表接口不可用，必须走 WQAccess 的
     /// LaunchServices 数据库 / inode 扫描（首次较慢，之后增量）。
     static func scanInstalledApps(refresh: Bool = false,
-                                  progress: ((Double, Int) -> Void)? = nil) -> [WQFilesSandboxApp] {
+                                  progress: ((Double, Int, Int) -> Void)? = nil,
+                                  onAppFound: ((WQFilesSandboxApp, Int, Int) -> Void)? = nil) -> [WQFilesSandboxApp] {
         if !refresh, let cachedApps { return cachedApps }
         if refresh { SLCrossAppAccess.clearContainerRootCache() }
-        let selfBundle = Bundle.main.bundleIdentifier
-        let raw = SLCrossAppAccess.scanApplications(withRefresh: refresh) { fraction, found in
-            progress?(fraction, Int(found))
-        }
-        let result: [WQFilesSandboxApp] = raw.compactMap { item -> WQFilesSandboxApp? in
-            guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
-                  bundleID != selfBundle else { return nil }
-            let scannedName = (item["name"] as? String) ?? ""
-            // 名称库未加载时 scanApplications 会把 Bundle ID 当名字返回，
-            // 这里统一再过一次解析器，确保缓存清理列表显示真实应用名。
-            let name = scannedName.isEmpty || scannedName == bundleID
-                ? WQFilesDisplayName.resolve(bundleID)
-                : scannedName
-            let path = (item["dataPath"] as? String).map { normalizePath($0) }
-            let system = (item["system"] as? NSNumber)?.boolValue ?? bundleID.hasPrefix("com.apple.")
-            return WQFilesSandboxApp(bundleID: bundleID,
-                                     name: name,
-                                     dataPath: path,
-                                     isSystem: system)
-        }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let raw = SLCrossAppAccess.scanApplications(withRefresh: refresh,
+                                                    progress: { fraction, found, total in
+            progress?(fraction, Int(found), Int(total))
+        }, onAppFound: { row, index, total in
+            guard let app = app(from: row) else { return }
+            onAppFound?(app, Int(index), Int(total))
+        })
+        let result: [WQFilesSandboxApp] = raw.compactMap { app(from: $0) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         cachedApps = result
         return result
+    }
+
+    /// 原生扫描行 → Swift 模型；名称统一走解析器，缓存清理与首页显示一致。
+    private static func app(from item: [String: Any]) -> WQFilesSandboxApp? {
+        guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
+              bundleID != Bundle.main.bundleIdentifier else { return nil }
+        let scannedName = (item["name"] as? String) ?? ""
+        let name = scannedName.isEmpty || scannedName == bundleID
+            ? WQFilesDisplayName.resolve(bundleID)
+            : scannedName
+        let path = (item["dataPath"] as? String).map { normalizePath($0) }
+        let system = (item["system"] as? NSNumber)?.boolValue ?? bundleID.hasPrefix("com.apple.")
+        return WQFilesSandboxApp(bundleID: bundleID,
+                                 name: name,
+                                 dataPath: path,
+                                 isSystem: system)
     }
 
     /// 把原生层返回的容器行转成展示模型；名称解析统一走同一层缓存。
@@ -98,7 +103,6 @@ enum WQFilesSandboxService {
     static func resetAccessCache() -> String? {
         if SLCrossAppAccess.resetAccessCache() {
             cachedApps = nil
-            WQFilesCacheService.invalidateCache()
             WQFilesDisplayName.clearCache()
             WQFilesAccessLog.add("重置访问缓存：成功")
             return nil

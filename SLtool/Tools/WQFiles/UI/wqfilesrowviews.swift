@@ -7,6 +7,8 @@ struct WQFilesHeroCard: View {
     let health: WQFilesHealth
     let checking: Bool
     let scanProgress: Double?
+    let scanFound: Int
+    let scanTotal: Int
     let onCheck: () -> Void
     let onReset: () -> Void
     let onLog: () -> Void
@@ -51,6 +53,17 @@ struct WQFilesHeroCard: View {
                         Text("无 App Group")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(SLTheme.danger)
+                    }
+
+                    // 扫描统计常驻显示：App 数 / 可访问应用 / 已发现容器路径数。
+                    let appTotal = health.appCount > 0 ? health.appCount : scanTotal
+                    let containerTotal = max(scanTotal, scanFound)
+                    if appTotal > 0 {
+                        Text("\(appTotal) 个 App · \(appTotal) 个可访问应用 / \(containerTotal) 个容器路径")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                 }
 
