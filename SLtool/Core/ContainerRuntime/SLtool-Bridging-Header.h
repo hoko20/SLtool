@@ -7,4 +7,4 @@
 #import "CodeSigner.h"
 #import "LiveProcessLauncher.h"
 #import "../SandboxAccess/SLCrossAppAccess.h"
-#import "../Tools/ReplaceFile/SLReplaceFileOps.h"
+#import "../../Tools/ReplaceFile/SLReplaceFileOps.h"
