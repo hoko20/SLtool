@@ -17,6 +17,7 @@ struct ReplaceDirectoryPicker: View {
     private struct QuickPath: Identifiable, Hashable {
         let path: String
         let title: String
+        var icon: String = "folder"
         var id: String { path }
     }
 
@@ -167,7 +168,7 @@ struct ReplaceDirectoryPicker: View {
     }
 
     private var favorites: [QuickPath] {
-        WQFilesFavoriteStore.items.map { QuickPath(path: $0.path, title: $0.title) }
+        WQFilesFavoriteStore.items.map { QuickPath(path: $0.path, title: $0.title, icon: "star.fill") }
     }
 
     private var roots: [QuickPath] {
