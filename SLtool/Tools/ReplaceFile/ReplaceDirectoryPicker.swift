@@ -172,19 +172,19 @@ struct ReplaceDirectoryPicker: View {
     }
 
     private var roots: [QuickPath] {
-        WQFilesSandboxService.systemRoots.map { QuickPath(path: $0.path, title: $0.title) }
+        SandboxAccessService.systemRoots.map { QuickPath(path: $0.path, title: $0.title) }
     }
 
     private func open(_ raw: String, title: String) {
-        let path = WQFilesSandboxService.normalizePath(
+        let path = SandboxAccessService.normalizePath(
             raw.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         guard path.hasPrefix("/"), path.count > 1 else {
             errorText = "请输入以 / 开头的绝对路径"
             return
         }
-        guard WQFilesSandboxService.grant(path) else {
-            errorText = WQFilesSandboxService.lastError() ?? "申请沙盒访问权限失败"
+        guard SandboxAccessService.grant(path) else {
+            errorText = SandboxAccessService.lastError() ?? "申请沙盒访问权限失败"
             return
         }
         browsingPath = path

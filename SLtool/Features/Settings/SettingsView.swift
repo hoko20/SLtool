@@ -337,10 +337,14 @@ struct SettingsView: View {
                           tint: Color(red: 0.95, green: 0.52, blue: 0.24),
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
+            capabilityRow(icon: "shippingbox.fill",
+                          tint: Color(red: 0.42, green: 0.36, blue: 0.86),
+                          title: "沙盒容器访问",
+                          detail: "跨 App 容器扫描、授权、名称解析 · 供 WQFiles / 替换文件等工具复用")
         } header: {
             Text("共享能力")
         } footer: {
-            Text("这些能力位于 Core/FileKit，宿主和任意工具都能直接复用同一套实现。")
+            Text("这些能力位于 Core（FileKit / SandboxAccess），宿主和任意工具复用同一份实现与缓存，不重复占用内存。")
                 .font(.system(size: 11))
         }
     }

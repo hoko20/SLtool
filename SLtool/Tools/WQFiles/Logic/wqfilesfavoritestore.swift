@@ -14,14 +14,14 @@ enum WQFilesFavoriteStore {
     }
 
     static func contains(_ path: String) -> Bool {
-        let normalized = WQFilesSandboxService.normalizePath(path)
+        let normalized = SandboxAccessService.normalizePath(path)
         return items.contains { $0.path == normalized }
     }
 
     /// 已收藏则取消，否则加入；返回操作后是否仍为收藏状态。
     @discardableResult
     static func toggle(path: String, title: String) -> Bool {
-        let normalized = WQFilesSandboxService.normalizePath(path)
+        let normalized = SandboxAccessService.normalizePath(path)
         var list = items.filter { $0.path != normalized }
         if list.count != items.count {
             save(list)

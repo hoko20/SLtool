@@ -3,7 +3,7 @@ import SwiftUI
 /// 访问日志：显示退出/重置/授权检查的结论，方便定位失败原因。
 struct WQFilesLogView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var text = WQFilesAccessLog.text
+    @State private var text = SandboxAccessLog.text
 
     var body: some View {
         NavigationStack {
@@ -24,13 +24,13 @@ struct WQFilesLogView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("清空") {
-                        WQFilesAccessLog.clear()
-                        text = WQFilesAccessLog.text
+                        SandboxAccessLog.clear()
+                        text = SandboxAccessLog.text
                     }
                     .disabled(text == "暂无记录")
                 }
             }
-            .task { text = WQFilesAccessLog.text }
+            .task { text = SandboxAccessLog.text }
         }
     }
 }

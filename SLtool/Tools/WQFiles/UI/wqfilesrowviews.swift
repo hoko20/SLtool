@@ -4,7 +4,7 @@ import Darwin
 
 /// WQFiles 首页的顶部状态卡：与 WQFiles 首页一致的检查卡片。
 struct WQFilesHeroCard: View {
-    let health: WQFilesHealth
+    let health: SandboxHealth
     let checking: Bool
     let scanProgress: Double?
     let scanFound: Int
@@ -232,8 +232,8 @@ enum WQFilesDeviceInfo {
     }
 }
 
-struct WQFilesSystemRootRow: View {
-    let root: WQFilesSystemRoot
+struct SandboxSystemRootRow: View {
+    let root: SandboxSystemRoot
 
     var body: some View {
         HStack(spacing: 12) {

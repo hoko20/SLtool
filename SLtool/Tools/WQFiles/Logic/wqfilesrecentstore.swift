@@ -14,7 +14,7 @@ enum WQFilesRecentStore {
     }
 
     static func add(path: String, title: String) {
-        let normalized = WQFilesSandboxService.normalizePath(path)
+        let normalized = SandboxAccessService.normalizePath(path)
         var list = items.filter { $0.path != normalized }
         list.insert(WQFilesRecentItem(path: normalized,
                                       title: title,

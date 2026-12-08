@@ -1,7 +1,7 @@
 import Foundation
 
 /// 工具自己的访问日志：只记录检查与授权的结论，方便定位失败原因。
-enum WQFilesAccessLog {
+enum SandboxAccessLog {
     private static let limit = 80
     private static let lock = NSLock()
     private static var lines: [String] = []

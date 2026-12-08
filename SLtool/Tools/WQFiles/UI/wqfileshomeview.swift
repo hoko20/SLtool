@@ -6,7 +6,7 @@ import UIKit
 /// 只依赖工具自己的 Logic 和 Core/FileKit 的共享能力，
 /// 不引用宿主的 AppModel、ContainerManager 或宿主目录。
 struct WQFilesHomeView: View {
-    @State private var health = WQFilesHealth.checking
+    @State private var health = SandboxHealth.checking
     @State private var checking = true
     @State private var recents: [WQFilesRecentItem] = []
     @State private var favorites: [WQFilesFavorite] = []
@@ -28,7 +28,7 @@ struct WQFilesHomeView: View {
     private enum Route: Identifiable, Hashable {
         case browse(URL, String)
         case wifi(URL, String)
-        case containers(WQFilesSystemRoot, wifi: Bool)
+        case containers(SandboxSystemRoot, wifi: Bool)
 
         var id: String {
             switch self {
@@ -134,11 +134,11 @@ struct WQFilesHomeView: View {
 
     private var containersSection: some View {
         Section {
-            ForEach(WQFilesSandboxService.systemRoots) { root in
+            ForEach(SandboxAccessService.systemRoots) { root in
                 Button {
                     route = Route.containers(root, wifi: false)
                 } label: {
-                    WQFilesSystemRootRow(root: root)
+                    SandboxSystemRootRow(root: root)
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
@@ -207,7 +207,7 @@ struct WQFilesHomeView: View {
             }
 
             Menu {
-                ForEach(WQFilesSandboxService.systemRoots) { root in
+                ForEach(SandboxAccessService.systemRoots) { root in
                     Button(root.title) {
                         route = Route.containers(root, wifi: true)
                     }
@@ -366,7 +366,7 @@ struct WQFilesHomeView: View {
         progressPulse = 0
 
         let health = await Task.detached(priority: .userInitiated) {
-            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan,
+            let list = SandboxAccessService.scanInstalledApps(refresh: forceScan,
                 progress: { fraction, found, _ in
                     Task { @MainActor in
                         self.progressFloor = max(self.progressFloor, fraction)
@@ -380,7 +380,7 @@ struct WQFilesHomeView: View {
                         self.scanTotal = max(self.scanTotal, Int(total))
                     }
                 })
-            return WQFilesSandboxService.healthCheck(using: list)
+            return SandboxAccessService.healthCheck(using: list)
         }.value
 
         self.health = health
@@ -392,7 +392,7 @@ struct WQFilesHomeView: View {
     private func resetCache() {
         Task {
             let error = await Task.detached(priority: .userInitiated) {
-                WQFilesSandboxService.resetAccessCache()
+                SandboxAccessService.resetAccessCache()
             }.value
             if let error {
                 errorText = error
@@ -425,9 +425,9 @@ struct WQFilesHomeView: View {
         openingID = "path"
 
         Task.detached(priority: .userInitiated) {
-            let path = WQFilesSandboxService.normalizePath(trimmed)
-            guard WQFilesSandboxService.grant(path) else {
-                await finishOpen(error: WQFilesSandboxService.lastError() ?? "无法访问这个路径")
+            let path = SandboxAccessService.normalizePath(trimmed)
+            guard SandboxAccessService.grant(path) else {
+                await finishOpen(error: SandboxAccessService.lastError() ?? "无法访问这个路径")
                 return
             }
 
@@ -443,8 +443,8 @@ struct WQFilesHomeView: View {
             } else {
                 // 文件本身：先给所在目录授权，浏览器才能列出内容。
                 let parent = (path as NSString).deletingLastPathComponent
-                guard WQFilesSandboxService.grant(parent) else {
-                    await finishOpen(error: WQFilesSandboxService.lastError() ?? "无法访问文件所在目录")
+                guard SandboxAccessService.grant(parent) else {
+                    await finishOpen(error: SandboxAccessService.lastError() ?? "无法访问文件所在目录")
                     return
                 }
                 target = parent
@@ -469,7 +469,7 @@ struct WQFilesHomeView: View {
     @MainActor
     private func finishOpen(error: String) {
         openingID = nil
-        WQFilesAccessLog.add("打开失败：\(error)")
+        SandboxAccessLog.add("打开失败：\(error)")
         errorText = error
     }
 }

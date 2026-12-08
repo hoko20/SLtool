@@ -4,11 +4,11 @@ import UIKit
 /// 系统容器父目录在 iOS 26 上不能直接授权，这里用 container manager 的容器表
 /// 列出子容器，点哪个就单独给哪个授权后浏览。
 struct WQFilesContainerListView: View {
-    let root: WQFilesSystemRoot
+    let root: SandboxSystemRoot
     /// 从「Wi-Fi 共享」入口进来时，点容器直接开共享而不是文件浏览器。
     var initialWiFi: Bool = false
 
-    @State private var entries: [WQFilesContainerEntry] = []
+    @State private var entries: [SandboxContainerEntry] = []
     @State private var loading = true
     @State private var query = ""
     @State private var searchExpanded = false
@@ -181,6 +181,10 @@ struct WQFilesContainerListView: View {
         .onAppear { sortOrder = SortOrder(rawValue: savedSortOrder) ?? .nameAsc }
         .onChange(of: sortOrder) { newValue in savedSortOrder = newValue.rawValue }
         .task { await load() }
+        // 首页重置访问缓存后重新枚举容器，避免沿用旧的容器列表。
+        .onReceive(NotificationCenter.default.publisher(for: SandboxAccessService.didResetNotification)) { _ in
+            Task { await load() }
+        }
         // 子页面同样推入导航栈，避免 sheet 套 NavigationStack 时工具栏显示异常。
         .navigationDestination(item: $route) { active in
             if active.wifi {
@@ -265,7 +269,7 @@ struct WQFilesContainerListView: View {
         root.path.contains("/Data/Application")
     }
 
-    private var filtered: [WQFilesContainerEntry] {
+    private var filtered: [SandboxContainerEntry] {
         var result = entries
         if isAppDataRoot {
             switch category {
@@ -290,9 +294,9 @@ struct WQFilesContainerListView: View {
         }
     }
 
-    private func row(_ entry: WQFilesContainerEntry) -> some View {
+    private func row(_ entry: SandboxContainerEntry) -> some View {
         HStack(spacing: 14) {
-            WQFilesAppIcon(bundleID: WQFilesDisplayName.bundleID(for: entry.identifier), size: 50)
+            WQFilesAppIcon(bundleID: SandboxDisplayName.bundleID(for: entry.identifier), size: 50)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.displayName)
@@ -325,20 +329,20 @@ struct WQFilesContainerListView: View {
         loading = true
         let parent = root.path
         let list = await Task.detached(priority: .userInitiated) {
-            WQFilesSandboxService.containers(under: parent)
+            SandboxAccessService.containers(under: parent)
         }.value
         entries = list
         loading = false
-        WQFilesAccessLog.add("\(root.title)：容器 \(list.count) 个")
+        SandboxAccessLog.add("\(root.title)：容器 \(list.count) 个")
     }
 
-    private func open(_ entry: WQFilesContainerEntry, wifi: Bool) {
+    private func open(_ entry: SandboxContainerEntry, wifi: Bool) {
         guard openingID == nil else { return }
         openingID = entry.id
 
         Task.detached(priority: .userInitiated) {
-            guard WQFilesSandboxService.grant(entry.path) else {
-                await finishOpen(error: WQFilesSandboxService.lastError() ?? "申请沙盒访问权限失败")
+            guard SandboxAccessService.grant(entry.path) else {
+                await finishOpen(error: SandboxAccessService.lastError() ?? "申请沙盒访问权限失败")
                 return
             }
             await MainActor.run {
@@ -353,11 +357,11 @@ struct WQFilesContainerListView: View {
     @MainActor
     private func finishOpen(error: String) {
         openingID = nil
-        WQFilesAccessLog.add("打开容器失败：\(error)")
+        SandboxAccessLog.add("打开容器失败：\(error)")
         errorText = error
     }
 
-    private func toggleFavorite(_ entry: WQFilesContainerEntry) {
+    private func toggleFavorite(_ entry: SandboxContainerEntry) {
         WQFilesFavoriteStore.toggle(path: entry.path, title: entry.displayName)
     }
 }

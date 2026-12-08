@@ -50,6 +50,10 @@ struct WQFilesCacheView: View {
             guard !scanned else { return }
             await scan()
         }
+        // 首页重置访问缓存后，这里跟着重扫，避免列表还停留在旧容器数据。
+        .onReceive(NotificationCenter.default.publisher(for: SandboxAccessService.didResetNotification)) { _ in
+            Task { await scan(force: true) }
+        }
         .alert("清理缓存？", isPresented: $confirmClean) {
             Button("取消", role: .cancel) { pending = [] }
             Button("清理", role: .destructive) { clean() }
@@ -179,7 +183,7 @@ struct WQFilesCacheView: View {
                     WQFilesAppIcon(bundleID: item.bundleID, size: 50)
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(WQFilesDisplayName.resolve(item.bundleID))
+                        Text(SandboxDisplayName.resolve(item.bundleID))
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(WQPalette.ink)
                             .lineLimit(1)
@@ -247,12 +251,12 @@ struct WQFilesCacheView: View {
 
     private func open(_ item: WQFilesCacheItem) {
         Task.detached(priority: .userInitiated) {
-            let ok = WQFilesSandboxService.grant(item.containerPath)
+            let ok = SandboxAccessService.grant(item.containerPath)
             await MainActor.run {
                 if ok {
                     browsing = item
                 } else {
-                    errorText = WQFilesSandboxService.lastError() ?? "无法打开这个缓存目录"
+                    errorText = SandboxAccessService.lastError() ?? "无法打开这个缓存目录"
                 }
             }
         }
@@ -277,7 +281,7 @@ struct WQFilesCacheView: View {
             var streamed: [WQFilesCacheItem] = []
             var receivedStream = false
 
-            let apps = WQFilesSandboxService.scanInstalledApps(refresh: force,
+            let apps = SandboxAccessService.scanInstalledApps(refresh: force,
                 progress: { _, found, total in
                     Task { @MainActor in
                         scanFound = max(scanFound, found)

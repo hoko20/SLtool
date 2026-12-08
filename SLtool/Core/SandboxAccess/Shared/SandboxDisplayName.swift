@@ -7,7 +7,7 @@ import Foundation
 /// 这里只补两件事：
 ///   1. App Group（`group.com.foo.bar`）去掉前缀再查一次；
 ///   2. 再加一层轻量内存缓存，列表滚动时不再反复跨 Swift/ObjC 边界。
-enum WQFilesDisplayName {
+enum SandboxDisplayName {
     private static let lock = NSLock()
     private static var cache: [String: String] = [:]
     private static let groupPrefix = "group."

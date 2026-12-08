@@ -15,9 +15,9 @@ enum WQFilesCacheService {
     }
 
     /// 扫描单个 App 的缓存；供边扫描边显示使用。调用方应放在后台线程。
-    static func scanOne(_ app: WQFilesSandboxApp) -> WQFilesCacheItem? {
-        guard let container = WQFilesSandboxService.dataPath(for: app) else { return nil }
-        guard WQFilesSandboxService.grant(container) else { return nil }
+    static func scanOne(_ app: SandboxApp) -> WQFilesCacheItem? {
+        guard let container = SandboxAccessService.dataPath(for: app) else { return nil }
+        guard SandboxAccessService.grant(container) else { return nil }
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: container)
         let device = (attrs?[.systemNumber] as? NSNumber)?.uint64Value ?? 0
@@ -54,8 +54,8 @@ enum WQFilesCacheService {
                     failures.append("\(item.name)：容器已变化，请重新扫描")
                     return
                 }
-                guard WQFilesSandboxService.grant(item.containerPath) else {
-                    failures.append("\(item.name)：\(WQFilesSandboxService.lastError() ?? "无法申请访问权限")")
+                guard SandboxAccessService.grant(item.containerPath) else {
+                    failures.append("\(item.name)：\(SandboxAccessService.lastError() ?? "无法申请访问权限")")
                     return
                 }
                 purgeContents(item.containerPath + "/Library/Caches", freed: &freed, failures: &failures)

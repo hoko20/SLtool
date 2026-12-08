@@ -1,12 +1,19 @@
 import Foundation
 
-/// 工具自己的沙盒访问逻辑。
+/// 跨 App 沙盒访问的共享能力。
 ///
-/// 只依赖 `SLCrossAppAccess` 和共享文件能力，不读取宿主的 AppModel、
-/// ContainerManager 或任何 SLtool 自己的目录，保证工具之间互不干扰。
-enum WQFilesSandboxService {
+/// 宿主和任意工具（WQFiles、替换文件等）都复用这同一份实现：
+/// 只依赖 `SLCrossAppAccess`，不读取宿主的 AppModel／ContainerManager，
+/// 进程内只有一份扫描缓存与名称缓存，调用方再多也不会复制。
+enum SandboxAccessService {
+    /// 缓存失效时广播，所有订阅界面统一刷新，避免各页各自重复扫描。
+    static let didResetNotification = Notification.Name("SLSandboxAccessDidReset")
+
     /// 一次进程内的扫描结果。返回首页、进缓存页都复用，避免反复触发容器枚举。
-    private static var cachedApps: [WQFilesSandboxApp]?
+    private static var cachedApps: [SandboxApp]?
+    /// 串行化完整扫描：原生层 `gScanning` 只是标记位，并发调用会互相覆盖
+    /// 进度回调并做双倍全盘扫描。这里排队，后到者直接复用前者的缓存结果。
+    private static let scanLock = NSRecursiveLock()
 
     /// `/var/...` 统一成 `/private/var/...`，避免 token 查询与 lstat 命中不同路径。
     static func normalizePath(_ raw: String) -> String {
@@ -22,9 +29,15 @@ enum WQFilesSandboxService {
     /// 扫描设备上已安装的 App。
     /// iOS 26 上 LaunchServices 列表接口不可用，必须走 WQAccess 的
     /// LaunchServices 数据库 / inode 扫描（首次较慢，之后增量）。
+    ///
+    /// 串行执行：同一时刻只允许一次完整扫描，后到的调用等待后直接拿到缓存，
+    /// 既避免重复的全盘 inode 枚举（内存／CPU 双倍），也保证进度回调不串台。
     static func scanInstalledApps(refresh: Bool = false,
                                   progress: ((Double, Int, Int) -> Void)? = nil,
-                                  onAppFound: ((WQFilesSandboxApp, Int, Int) -> Void)? = nil) -> [WQFilesSandboxApp] {
+                                  onAppFound: ((SandboxApp, Int, Int) -> Void)? = nil) -> [SandboxApp] {
+        scanLock.lock()
+        defer { scanLock.unlock() }
+        // 前一个调用刚扫完的缓存直接复用，不再触发第二次枚举。
         if !refresh, let cachedApps { return cachedApps }
         if refresh { SLCrossAppAccess.clearContainerRootCache() }
         let raw = SLCrossAppAccess.scanApplications(withRefresh: refresh,
@@ -34,52 +47,52 @@ enum WQFilesSandboxService {
             guard let app = app(from: row) else { return }
             onAppFound?(app, Int(index), Int(total))
         })
-        let result: [WQFilesSandboxApp] = raw.compactMap { app(from: $0) }
+        let result: [SandboxApp] = raw.compactMap { app(from: $0) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         cachedApps = result
         return result
     }
 
     /// 原生扫描行 → Swift 模型；名称统一走解析器，缓存清理与首页显示一致。
-    private static func app(from item: [String: Any]) -> WQFilesSandboxApp? {
+    private static func app(from item: [String: Any]) -> SandboxApp? {
         guard let bundleID = item["bundleID"] as? String, !bundleID.isEmpty,
               bundleID != Bundle.main.bundleIdentifier else { return nil }
         let scannedName = (item["name"] as? String) ?? ""
         let name = scannedName.isEmpty || scannedName == bundleID
-            ? WQFilesDisplayName.resolve(bundleID)
+            ? SandboxDisplayName.resolve(bundleID)
             : scannedName
         let path = (item["dataPath"] as? String).map { normalizePath($0) }
         let system = (item["system"] as? NSNumber)?.boolValue ?? bundleID.hasPrefix("com.apple.")
-        return WQFilesSandboxApp(bundleID: bundleID,
+        return SandboxApp(bundleID: bundleID,
                                  name: name,
                                  dataPath: path,
                                  isSystem: system)
     }
 
     /// 把原生层返回的容器行转成展示模型；名称解析统一走同一层缓存。
-    private static func entry(from row: [String: String]) -> WQFilesContainerEntry {
+    private static func entry(from row: [String: String]) -> SandboxContainerEntry {
         let path = normalizePath(row["path"] ?? "")
         let identifier = row["identifier"] ?? ""
         let resolved = row["name"].flatMap { $0.isEmpty ? nil : $0 }
-        return WQFilesContainerEntry(path: path,
+        return SandboxContainerEntry(path: path,
                                      identifier: identifier,
-                                     name: resolved ?? WQFilesDisplayName.resolve(identifier))
+                                     name: resolved ?? SandboxDisplayName.resolve(identifier))
     }
 
     /// 所有系统容器入口的总表；原生层按父目录缓存，重复调用没有枚举开销。
-    static func containerEntries() -> [WQFilesContainerEntry] {
+    static func containerEntries() -> [SandboxContainerEntry] {
         systemRoots.flatMap { containers(under: $0.path) }
     }
 
     /// 某个系统容器父目录下的全部容器。
-    static func containers(under parent: String) -> [WQFilesContainerEntry] {
+    static func containers(under parent: String) -> [SandboxContainerEntry] {
         SLCrossAppAccess.containersUnderRoot(normalizePath(parent))
             .map { entry(from: $0) }
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
     /// 数据容器路径：先用枚举结果，缺失时向 containermanager 再查一次。
-    static func dataPath(for app: WQFilesSandboxApp) -> String? {
+    static func dataPath(for app: SandboxApp) -> String? {
         if let path = app.dataPath, !path.isEmpty { return path }
         guard let raw = SLCrossAppAccess.dataContainerPath(forBundleID: app.bundleID) else { return nil }
         return normalizePath(raw)
@@ -102,22 +115,27 @@ enum WQFilesSandboxService {
     @discardableResult
     static func resetAccessCache() -> String? {
         if SLCrossAppAccess.resetAccessCache() {
+            scanLock.lock()
             cachedApps = nil
-            WQFilesDisplayName.clearCache()
-            WQFilesAccessLog.add("重置访问缓存：成功")
+            scanLock.unlock()
+            SandboxDisplayName.clearCache()
+            SandboxAccessLog.add("重置访问缓存：成功")
+            // 广播给所有订阅界面（首页、缓存页、容器列表），统一刷新，
+            // 避免某页还拿着旧路径、另一个页却在重新扫描。
+            NotificationCenter.default.post(name: didResetNotification, object: nil)
             return nil
         }
         let reason = SLCrossAppAccess.lastError() ?? "重置访问缓存失败"
-        WQFilesAccessLog.add("重置访问缓存：失败 · \(reason)")
+        SandboxAccessLog.add("重置访问缓存：失败 · \(reason)")
         return reason
     }
 
     /// 首次进入的访问检查：抽样真实的 App 容器，能打开才算通过。
-    static func healthCheck(using apps: [WQFilesSandboxApp]? = nil, sampleLimit: Int = 8) -> WQFilesHealth {
+    static func healthCheck(using apps: [SandboxApp]? = nil, sampleLimit: Int = 8) -> SandboxHealth {
         let group = groupIdentifier
         guard let group else {
-            WQFilesAccessLog.add("检查：缺少 App Group")
-            return WQFilesHealth(level: .failed,
+            SandboxAccessLog.add("检查：缺少 App Group")
+            return SandboxHealth(level: .failed,
                                  title: "缺少 App Group",
                                  detail: "当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。",
                                  groupID: nil,
@@ -126,8 +144,8 @@ enum WQFilesSandboxService {
                                  sampled: 0)
         }
         if let reason = unavailableReason() {
-            WQFilesAccessLog.add("检查失败：\(reason) · group=\(group)")
-            return WQFilesHealth(level: .failed,
+            SandboxAccessLog.add("检查失败：\(reason) · group=\(group)")
+            return SandboxHealth(level: .failed,
                                  title: "访问检查失败",
                                  detail: reason,
                                  groupID: group,
@@ -139,8 +157,8 @@ enum WQFilesSandboxService {
         let list = apps ?? scanInstalledApps()
         let containers = list.compactMap { dataPath(for: $0) }.filter { !$0.isEmpty }
         guard !containers.isEmpty else {
-            WQFilesAccessLog.add("检查失败：没有可访问的 App 容器 · group=\(group)")
-            return WQFilesHealth(level: .failed,
+            SandboxAccessLog.add("检查失败：没有可访问的 App 容器 · group=\(group)")
+            return SandboxHealth(level: .failed,
                                  title: "没有找到其他 App 的容器",
                                  detail: "LaunchServices 与容器管理器都没有返回可访问的 App。可以点「重置访问缓存」后重新检查。",
                                  groupID: group,
@@ -157,10 +175,10 @@ enum WQFilesSandboxService {
                 opened += 1
             }
         }
-        WQFilesAccessLog.add("检查：应用 \(list.count) 个 · 抽样 \(sample.count) · 成功 \(opened) · group=\(group)")
+        SandboxAccessLog.add("检查：应用 \(list.count) 个 · 抽样 \(sample.count) · 成功 \(opened) · group=\(group)")
 
         if opened == 0 {
-            return WQFilesHealth(level: .failed,
+            return SandboxHealth(level: .failed,
                                  title: "访问检查失败",
                                  detail: "抽样的 \(sample.count) 个 App 容器全部打不开。请先点「重置访问缓存」重试；如果仍然失败，确认签名保留了 App Group。",
                                  groupID: group,
@@ -169,7 +187,7 @@ enum WQFilesSandboxService {
                                  sampled: sample.count)
         }
         if opened * 2 < sample.count {
-            return WQFilesHealth(level: .warning,
+            return SandboxHealth(level: .warning,
                                  title: "访问部分可用",
                                  detail: "\(sample.count) 个抽样容器中只有 \(opened) 个能打开，部分 App 可能无法访问。",
                                  groupID: group,
@@ -177,7 +195,7 @@ enum WQFilesSandboxService {
                                  opened: opened,
                                  sampled: sample.count)
         }
-        return WQFilesHealth(level: .ok,
+        return SandboxHealth(level: .ok,
                              title: "访问检查通过",
                              detail: "共发现 \(list.count) 个 App，抽样 \(sample.count) 个容器中 \(opened) 个可读写。",
                              groupID: group,
@@ -198,31 +216,31 @@ enum WQFilesSandboxService {
     }
 
     /// WQFiles 同款系统容器入口。System Data 只在 iOS 27 上可达。
-    static var systemRoots: [WQFilesSystemRoot] {
-        var roots: [WQFilesSystemRoot] = [
-            WQFilesSystemRoot(title: "应用数据",
+    static var systemRoots: [SandboxSystemRoot] {
+        var roots: [SandboxSystemRoot] = [
+            SandboxSystemRoot(title: "应用数据",
                               subtitle: "Containers/Data/Application",
                               path: "/private/var/mobile/Containers/Data/Application",
                               icon: "square.grid.2x2"),
-            WQFilesSystemRoot(title: "App Groups",
+            SandboxSystemRoot(title: "App Groups",
                               subtitle: "Shared/AppGroup",
                               path: "/private/var/mobile/Containers/Shared/AppGroup",
                               icon: "square.stack.3d.up"),
-            WQFilesSystemRoot(title: "插件数据",
+            SandboxSystemRoot(title: "插件数据",
                               subtitle: "Data/PluginKitPlugin",
                               path: "/private/var/mobile/Containers/Data/PluginKitPlugin",
                               icon: "puzzlepiece.extension"),
-            WQFilesSystemRoot(title: "内部守护进程",
+            SandboxSystemRoot(title: "内部守护进程",
                               subtitle: "Data/InternalDaemon",
                               path: "/private/var/mobile/Containers/Data/InternalDaemon",
                               icon: "gearshape.2"),
-            WQFilesSystemRoot(title: "应用包",
+            SandboxSystemRoot(title: "应用包",
                               subtitle: "Bundle/Application",
                               path: "/private/var/containers/Bundle/Application",
                               icon: "app.badge")
         ]
         if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
-            roots.append(WQFilesSystemRoot(title: "系统数据",
+            roots.append(SandboxSystemRoot(title: "系统数据",
                                            subtitle: "Containers/Data/System",
                                            path: "/private/var/containers/Data/System",
                                            icon: "cpu"))
