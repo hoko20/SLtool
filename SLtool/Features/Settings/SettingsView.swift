@@ -15,6 +15,7 @@ struct SettingsView: View {
                 containerSection
                 toolsSection
                 sharedCapabilitiesSection
+                sandboxHealthSection
 
                 Section {
                     HStack {
@@ -32,6 +33,10 @@ struct SettingsView: View {
             .background(SLTheme.background)
             .navigationTitle("设置")
             .sheet(isPresented: $showSignIn) { SignInView() }
+            .sandboxHealthHosting(SandboxHealthStore.shared)
+            .task {
+                await SandboxHealthStore.shared.loadIfNeeded()
+            }
         }
     }
 
@@ -323,6 +328,8 @@ struct SettingsView: View {
 
     /// 文件管理 / 查看编辑 / Wi-Fi 共享位于 Core/FileKit，
     /// 宿主和任意工具都复用同一套实现，因此放在设置页统一说明。
+    /// 沙盒检查卡片与说明也直接铺开在这里（不再单独点进子页），
+    /// 因为检查的是进程级共享能力，WQFiles / 替换文件都复用这一份结果。
     private var sharedCapabilitiesSection: some View {
         Section {
             capabilityRow(icon: "folder.fill",
@@ -337,32 +344,25 @@ struct SettingsView: View {
                           tint: Color(red: 0.95, green: 0.52, blue: 0.24),
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
-            // 检查的是进程级共享能力，统一在这个页面展示一次；
-            // WQFiles 与替换文件只保留入口，不再各自维护检查 UI。
-            NavigationLink {
-                SandboxAccessView()
-            } label: {
-                capabilityRow(icon: "shippingbox.fill",
-                              tint: Color(red: 0.42, green: 0.36, blue: 0.86),
-                              title: "沙盒容器访问",
-                              detail: "检查 / 重置 / 日志 · WQFiles 与替换文件共用")
-            }
-
-            NavigationLink {
-                ReplaceFileView()
-            } label: {
-                capabilityRow(icon: "arrow.triangle.2.circlepath",
-                              tint: Color(red: 0.72, green: 0.35, blue: 0.30),
-                              title: "替换文件",
-                              detail: "基于沙盒容器访问 · .aud / .amr 覆盖 .aud_tmp，自动备份")
-            }
+            // 只保留这一行展示「沙盒容器访问」这项共享能力；
+            // 具体工具（WQFiles / 替换文件）在工具页已有入口，这里不再重复加跳转。
+            capabilityRow(icon: "shippingbox.fill",
+                          tint: Color(red: 0.42, green: 0.36, blue: 0.86),
+                          title: "沙盒容器访问",
+                          detail: "检查 / 重置 / 日志 · WQFiles 与替换文件共用")
         } header: {
             Text("共享能力")
         } footer: {
-            Text("这些能力位于 Core（FileKit / SandboxAccess），宿主和任意工具复用同一份实现与缓存。沙盒检查只在「沙盒容器访问」页出现一次，工具里不再重复显示。")
+            Text("这些能力位于 Core（FileKit / SandboxAccess），宿主和任意工具复用同一份实现与缓存。下方的沙盒检查是所有工具共用的一份结果，工具页不再重复检测。")
                 .font(.system(size: 11))
         }
     }
+
+    /// 沙盒检查卡片 + 说明：直接铺在设置页，和检查中心复用同一份状态。
+    private var sandboxHealthSection: some View {
+        SandboxHealthContent()
+    }
+
 
     private func capabilityRow(icon: String, tint: Color, title: String, detail: String) -> some View {
         HStack(spacing: 12) {
