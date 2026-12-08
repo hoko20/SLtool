@@ -11,6 +11,7 @@ struct WQFilesContainerListView: View {
     @State private var entries: [WQFilesContainerEntry] = []
     @State private var loading = true
     @State private var query = ""
+    @State private var searchExpanded = false
     @State private var openingID: String?
     @State private var errorText: String?
     @State private var route: ChildRoute?
@@ -134,8 +135,23 @@ struct WQFilesContainerListView: View {
         .background(WQPalette.background)
         .navigationTitle(root.title)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "搜索应用或容器")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if searchExpanded { searchBar }
+        }
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        searchExpanded.toggle()
+                        if !searchExpanded { query = "" }
+                    }
+                } label: {
+                    Image(systemName: searchExpanded ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(WQPalette.ink)
+                }
+                .buttonStyle(.plain)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     ForEach(SortOrder.allCases, id: \.self) { order in
@@ -187,6 +203,51 @@ struct WQFilesContainerListView: View {
             Button("好", role: .cancel) { errorText = nil }
         } message: {
             Text(errorText ?? "")
+        }
+    }
+
+    /// 固定在导航栏下方的搜索条：列表滚到哪里，右上角搜索按钮都能随时唤出它。
+    private var searchBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WQPalette.tertiary)
+                TextField("搜索应用或容器", text: $query)
+                    .font(.system(size: 13))
+                    .foregroundStyle(WQPalette.ink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(WQPalette.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        searchExpanded = false
+                        query = ""
+                    }
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(WQPalette.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(WQPalette.placeholder, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(WQPalette.card)
+            Rectangle()
+                .fill(WQPalette.separator)
+                .frame(height: 0.5)
         }
     }
 

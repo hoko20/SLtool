@@ -57,7 +57,7 @@ struct WQFilesHeroCard: View {
 
                     // 扫描统计常驻显示：App 数 / 可访问应用 / 已发现容器路径数。
                     let appTotal = health.appCount > 0 ? health.appCount : scanTotal
-                    let containerTotal = max(scanTotal, scanFound)
+                    let containerTotal = scanTotal > 0 ? scanTotal : max(scanFound, appTotal)
                     if appTotal > 0 {
                         Text("\(appTotal) 个 App · \(appTotal) 个可访问应用 / \(containerTotal) 个容器路径")
                             .font(.system(size: 11))
@@ -69,7 +69,18 @@ struct WQFilesHeroCard: View {
 
                 Spacer(minLength: 0)
 
-                statusIcon
+                VStack(alignment: .trailing, spacing: 6) {
+                    if containerBadgeCount > 0 {
+                        Text("\(containerBadgeCount) 个容器")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .monospacedDigit()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(tint.opacity(0.13), in: Capsule())
+                    }
+                    statusIcon
+                }
             }
 
             if !checking && (health.level == .failed || health.level == .warning) {
@@ -138,6 +149,14 @@ struct WQFilesHeroCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    /// 右上角徽标只显示「真实容器数」：扫描中的已发现数，或完成后的容器总数。
+    /// 绝不使用底层 inode 扫描范围（千万级），那不是容器数量。
+    private var containerBadgeCount: Int {
+        if scanFound > 0 { return scanFound }
+        if scanTotal > 0 { return scanTotal }
+        return health.appCount
     }
 
     private var statusText: String {

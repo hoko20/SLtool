@@ -28,6 +28,13 @@ struct ToolsView: View {
                 WQFilesToolCard()
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                ReplaceFileView()
+            } label: {
+                ReplaceFileToolCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -87,5 +94,42 @@ private struct WQFilesToolCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(tint.opacity(0.10), in: Capsule())
+    }
+}
+
+/// 替换文件工具入口卡片（与 WQtool 的功能一致）。
+private struct ReplaceFileToolCard: View {
+    private let tint = Color(red: 0.72, green: 0.35, blue: 0.30)
+
+    var body: some View {
+        HStack(spacing: 13) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(tint.opacity(0.14))
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 56, height: 56)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text("替换文件")
+                        .font(.system(size: 17, weight: .semibold))
+                    SLBadge(text: "已启用", color: SLTheme.success)
+                }
+                Text(".aud / .amr 覆盖 .aud_tmp · 自动备份 · 保持文件名")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }

@@ -18,6 +18,8 @@ struct SLFileBrowserView: View {
     var onClose: (() -> Void)?
     /// WQFiles 传 true：长按文件/文件夹可收藏到首页，便于快速定位应用数据路径。
     var enablesFavorite: Bool = false
+    /// 目录选择模式：传了就在工具栏显示「选择此目录」，供替换文件等工具复用。
+    var onPickDirectory: ((URL) -> Void)?
 
     @State private var currentURL: URL
     @State private var entries: [SLFileEntry] = []
@@ -64,7 +66,8 @@ struct SLFileBrowserView: View {
          initialURL: URL? = nil,
          onOpen: ((URL) -> Void)? = nil,
          onClose: (() -> Void)? = nil,
-         enablesFavorite: Bool = false) {
+         enablesFavorite: Bool = false,
+         onPickDirectory: ((URL) -> Void)? = nil) {
         self.root = root
         self.title = title
         self.allowsEditing = allowsEditing
@@ -73,6 +76,7 @@ struct SLFileBrowserView: View {
         self.onOpen = onOpen
         self.onClose = onClose
         self.enablesFavorite = enablesFavorite
+        self.onPickDirectory = onPickDirectory
         _currentURL = State(initialValue: initialURL ?? root)
     }
 
@@ -420,6 +424,13 @@ struct SLFileBrowserView: View {
 
         ToolbarItem(placement: .topBarTrailing) {
             HStack(spacing: 14) {
+                if let onPickDirectory {
+                    Button {
+                        onPickDirectory(currentURL)
+                    } label: {
+                        Image(systemName: "checkmark.circle.fill")
+                    }
+                }
                 if allowsEditing {
                     Button {
                         withAnimation { selectMode.toggle(); selection.removeAll() }

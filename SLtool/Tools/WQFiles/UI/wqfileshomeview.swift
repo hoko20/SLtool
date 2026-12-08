@@ -61,14 +61,6 @@ struct WQFilesHomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if checking && scanFound > 0 {
-                    Text("\(scanFound) 个容器")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SLTheme.accent)
-                        .monospacedDigit()
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task { await refresh(forceScan: true) }
                 } label: {
@@ -375,12 +367,11 @@ struct WQFilesHomeView: View {
 
         let health = await Task.detached(priority: .userInitiated) {
             let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan,
-                progress: { fraction, found, total in
+                progress: { fraction, found, _ in
                     Task { @MainActor in
                         self.progressFloor = max(self.progressFloor, fraction)
                         self.progressPulse = 0
                         self.scanFound = max(self.scanFound, found)
-                        self.scanTotal = max(self.scanTotal, total)
                     }
                 },
                 onAppFound: { _, index, total in
