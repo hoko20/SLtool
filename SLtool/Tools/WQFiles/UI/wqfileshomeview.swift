@@ -374,19 +374,21 @@ struct WQFilesHomeView: View {
         progressPulse = 0
 
         let health = await Task.detached(priority: .userInitiated) {
-            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan) { fraction, found, total in
-                Task { @MainActor in
-                    self.progressFloor = max(self.progressFloor, fraction)
-                    self.progressPulse = 0
-                    self.scanFound = max(self.scanFound, found)
-                    self.scanTotal = max(self.scanTotal, total)
-                }
-            }, onAppFound: { _, index, total in
-                Task { @MainActor in
-                    self.scanFound = max(self.scanFound, Int(index) + 1)
-                    self.scanTotal = max(self.scanTotal, Int(total))
-                }
-            }
+            let list = WQFilesSandboxService.scanInstalledApps(refresh: forceScan,
+                progress: { fraction, found, total in
+                    Task { @MainActor in
+                        self.progressFloor = max(self.progressFloor, fraction)
+                        self.progressPulse = 0
+                        self.scanFound = max(self.scanFound, found)
+                        self.scanTotal = max(self.scanTotal, total)
+                    }
+                },
+                onAppFound: { _, index, total in
+                    Task { @MainActor in
+                        self.scanFound = max(self.scanFound, Int(index) + 1)
+                        self.scanTotal = max(self.scanTotal, Int(total))
+                    }
+                })
             return WQFilesSandboxService.healthCheck(using: list)
         }.value
 
