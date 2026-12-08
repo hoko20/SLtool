@@ -73,7 +73,8 @@ struct SLFileEntry: Identifiable, Hashable {
 
     /// 目录真实大小。跨 App 容器里 `totalFileSizeKey` 常常返回 0，
     /// 因此优先用它，取不到时用 enumerator 递归累加普通文件大小兜底。
-    /// 设访问上限，避免超大目录（如聊天记录）把主线程卡住。
+    /// 设访问上限，避免超大目录（如聊天记录）拖慢加载。
+    /// 上限 4000 项：足够给出合理的文件夹大小，又不至于在后台线程耗太久。
     private static func directorySize(at url: URL, values: URLResourceValues?) -> Int64 {
         let fast = Int64(values?.totalFileSize ?? 0)
         if fast > 0 { return fast }
@@ -81,13 +82,13 @@ struct SLFileEntry: Identifiable, Hashable {
         guard let enumerator = fm.enumerator(
             at: url,
             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsPackageDescendants]
+            options: [.skipsPackageDescendants, .skipsHiddenFiles]
         ) else { return 0 }
         var total: Int64 = 0
         var visited = 0
         for case let child as URL in enumerator {
             visited += 1
-            if visited > 20000 { break }
+            if visited > 4000 { break }
             guard let childValues = try? child.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   childValues.isRegularFile == true else { continue }
             total += Int64(childValues.fileSize ?? 0)

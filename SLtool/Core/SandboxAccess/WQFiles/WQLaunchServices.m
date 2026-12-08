@@ -154,12 +154,51 @@ static NSString *wq_find_ls_store(BOOL *searched)
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     if (cachedValid) wq_ls_consider_candidate(cached, &bestPath, &best, seen);
 
+    // ---- Ported from WQ Files (verified version): an iOS update can leave
+    // several com.apple.LaunchServices-*.csstore files in lsd's Caches folder.
+    // Always list that folder and pick the newest store, then remember it.
+    // Without this, a stale remembered path keeps the whole name table empty.
+    if (cached.length) {
+        NSString *caches = cached.stringByDeletingLastPathComponent;
+        for (NSString *name in [wq_list(caches, NULL) sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![name hasPrefix:@"com.apple.LaunchServices-"] || ![name hasSuffix:@".csstore"]) continue;
+            wq_ls_consider_candidate([caches stringByAppendingPathComponent:name], &bestPath, &best, seen);
+        }
+        if (bestPath && ![bestPath isEqualToString:cached])
+            [NSUserDefaults.standardUserDefaults setObject:bestPath forKey:kWQLSStoreKey];
+    }
+
+    // ---- First-run fallback for a separate app (SLtool): we have never
+    // remembered a store path, so cached is empty and WQ Files' block above
+    // cannot run. Locate lsd's Caches folder directly under the InternalDaemon
+    // containers, grant each via wq_list, and remember the newest store. This
+    // is a bounded listing of the daemon containers (not a full inode scan).
+    if (!bestPath) {
+        NSString *daemonRoot = @"/private/var/mobile/Containers/Data/InternalDaemon";
+        NSArray *daemons = wq_list(daemonRoot, NULL);
+        if (daemons.count && searched) *searched = YES;
+        for (NSString *uuid in daemons ?: @[]) {
+            @autoreleasepool {
+                NSString *caches = [[daemonRoot stringByAppendingPathComponent:uuid]
+                                    stringByAppendingPathComponent:@"Library/Caches"];
+                for (NSString *name in (wq_list(caches, NULL) ?: @[])) {
+                    if (![name hasPrefix:@"com.apple.LaunchServices-"] || ![name hasSuffix:@".csstore"]) continue;
+                    wq_ls_consider_candidate([caches stringByAppendingPathComponent:name], &bestPath, &best, seen);
+                }
+            }
+        }
+        if (bestPath) {
+            [NSUserDefaults.standardUserDefaults setObject:bestPath forKey:kWQLSStoreKey];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WQLaunchServicesStoreMissedAt"];
+        }
+    }
+
     // Listing the daemon containers is a full id scan (minutes, and it asks
     // first); the database is found by the container scan among the newest
     // ids and remembered, so names only use the remembered location.
     if (!wq_ls_test_daemon_search) {
-        if (searched) *searched = cachedValid;
-        return cachedValid ? cached : nil;
+        if (searched) *searched = bestPath != nil;
+        return bestPath;
     }
     NSArray *daemons = wq_enumerate(@"/private/var/mobile/Containers/Data/InternalDaemon", 0, nil, nil);
     if (daemons && searched) *searched = YES;

@@ -21,6 +21,8 @@ struct SLFileBrowserView: View {
 
     @State private var currentURL: URL
     @State private var entries: [SLFileEntry] = []
+    /// 目录加载代次：切换目录时递增，丢弃旧目录的异步结果。
+    @State private var loadGeneration = 0
     @State private var query = ""
     @State private var searchResults: [SLFileEntry] = []
     @State private var searching = false
@@ -572,13 +574,26 @@ struct SLFileBrowserView: View {
         return text.isEmpty ? "根目录" : text
     }
 
+    /// 目录读取（含文件夹递归算大小）放到后台线程，避免进目录时卡主线程。
+    /// generation 防止快速切换目录时旧结果覆盖新结果。
     private func reload() {
-        do {
-            entries = try SLFileEntry.load(in: currentURL, showHidden: showHidden)
-            errorText = nil
-        } catch {
-            entries = []
-            errorText = error.localizedDescription
+        let url = currentURL
+        let hidden = showHidden
+        loadGeneration += 1
+        let generation = loadGeneration
+        Task.detached(priority: .userInitiated) {
+            var loaded: [SLFileEntry] = []
+            var failure: String?
+            do {
+                loaded = try SLFileEntry.load(in: url, showHidden: hidden)
+            } catch {
+                failure = error.localizedDescription
+            }
+            await MainActor.run {
+                guard generation == self.loadGeneration else { return }
+                self.entries = loaded
+                self.errorText = failure
+            }
         }
     }
 

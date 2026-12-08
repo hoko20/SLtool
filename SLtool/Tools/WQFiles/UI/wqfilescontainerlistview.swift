@@ -133,21 +133,22 @@ struct WQFilesContainerListView: View {
                         Button {
                             sortOrder = order
                         } label: {
-                            // 文案在前，选中标记放在最后（系统 Picker inline 会把 ✓ 放最前）。
-                            HStack(spacing: 8) {
+                            // 文案在前、✓ 在后。Menu 会压缩 label 里的 Spacer，
+                            // 所以用 AttributedString 把勾选拼进同一段文本，布局稳定。
+                            if order == sortOrder {
+                                Text(attributedSortLabel(order.rawValue))
+                            } else {
                                 Text(order.rawValue)
-                                Spacer(minLength: 12)
-                                if order == sortOrder {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 14, weight: .semibold))
-                                }
                             }
                         }
                     }
                 } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(WQPalette.ink)
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.up")
+                        Image(systemName: "arrow.down")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WQPalette.ink)
                 }
             }
         }
@@ -177,6 +178,16 @@ struct WQFilesContainerListView: View {
         } message: {
             Text(errorText ?? "")
         }
+    }
+
+    /// 文案在前、勾选标记在后的菜单文字（✓ 不占用图标位，避免系统把它排到最前）。
+    private func attributedSortLabel(_ title: String) -> AttributedString {
+        var text = AttributedString(title + "  ✓")
+        if let mark = text.range(of: "✓") {
+            text[mark].foregroundColor = WQPalette.ink
+            text[mark].font = .system(size: 14, weight: .semibold)
+        }
+        return text
     }
 
     private var isAppDataRoot: Bool {
