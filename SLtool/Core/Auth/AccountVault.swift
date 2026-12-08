@@ -79,8 +79,13 @@ enum AccountVault {
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return [] }
         let blobs = item as? [Data] ?? []
+        // Keychain 里可能残留同一账号的多条记录（历史版本写入的空格/大小写差异，
+        // 或 SecItemAdd 去重前的老数据）。按 normalized appleID 去重，只保留最新一条，
+        // 否则登录页和账号中心都会出现两个看起来完全一样的账号。
+        var seen = Set<String>()
         return blobs.compactMap { try? decoder.decode(AccountVaultEntry.self, from: $0) }
             .sorted { $0.updatedAt > $1.updatedAt }
+            .filter { seen.insert(normalized($0.appleID)).inserted }
     }
 
     // MARK: - 安装标记

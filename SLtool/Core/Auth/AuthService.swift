@@ -167,6 +167,19 @@ final class AuthService {
         if raw.contains("-45061") || raw.localizedCaseInsensitiveContains("not provisioned for this server") {
             return SLToolError.message("Anisette 节点的设备配置（-45061）已失效。程序已自动重置重试；若仍失败，到「Anisette 服务器」换节点，或取消固定节点后重试")
         }
+        // 瞬时网络抖动：程序内已自动重试 3 次，仍失败才提示用户检查链路。
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotFindHost, .cannotConnectToHost, .dnsFailure, .cannotLoadFromNetwork:
+                return SLToolError.message("网络连接中断，已自动重试仍未成功。请确认 LocalDevVPN 已连接、网络稳定后重试；若固定了 Anisette 节点，可到「Anisette 服务器」取消固定后重试")
+            default:
+                break
+            }
+        }
+        if raw.contains("网络连接已中断") || raw.contains("似乎已断开") {
+            return SLToolError.message("网络连接中断，已自动重试仍未成功。请确认 LocalDevVPN 已连接、网络稳定后重试；若固定了 Anisette 节点，可到「Anisette 服务器」取消固定后重试")
+        }
         if let error = error as? DeveloperPortalError {
             return SLToolError.message(message(for: error))
         }

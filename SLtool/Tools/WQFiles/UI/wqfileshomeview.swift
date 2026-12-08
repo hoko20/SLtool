@@ -45,7 +45,7 @@ struct WQFilesHomeView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(SLTheme.background)
-        .navigationTitle("WQFiles")
+        .navigationTitle("APP 应用")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -143,15 +143,6 @@ struct WQFilesHomeView: View {
 
     private var toolsSection: some View {
         Section {
-            Button {
-                showAccessCenter = true
-            } label: {
-                WQFilesToolRow(title: "沙盒访问检查",
-                               subtitle: "共享能力在设置页统一检查、重置与查看日志",
-                               icon: "shield.checkered")
-            }
-            .buttonStyle(.plain)
-
             NavigationLink {
                 WQFilesCacheView()
             } label: {

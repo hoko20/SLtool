@@ -165,6 +165,46 @@ enum IPAPreflight {
         return IPAPreflightResult(warnings: warnings)
     }
 
+    /// 只读 ZIP 目录 + Info.plist，取出主应用的 Bundle ID。
+    /// 供自身续签校验「下载包是不是 SLtool」使用：不做整包解压，
+    /// 几十 MB 的 IPA 也只多花零点几秒，内存与包大小无关。
+    static func readBundleID(_ url: URL) throws -> String {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        guard let archive = Archive(url: url, accessMode: .read) else {
+            throw SLToolError.message("无法读取这个 IPA，文件可能已损坏")
+        }
+        var infoEntry: Entry?
+        var appRoots = Set<String>()
+        for entry in archive {
+            let parts = entry.path.components(separatedBy: "/")
+            guard parts.first == "Payload", parts.count >= 2,
+                  parts[1].hasSuffix(".app") else { continue }
+            appRoots.insert(parts[1])
+            if parts.count == 3, parts[2] == "Info.plist" { infoEntry = entry }
+        }
+        guard appRoots.count == 1, let infoEntry else {
+            throw SLToolError.message("IPA 结构不正确（缺少唯一的 Payload/*.app/Info.plist）")
+        }
+        var plistData = Data()
+        do {
+            try archive.extract(infoEntry) { chunk in
+                guard plistData.count < maxInfoPlist else { throw StopExtraction.reached }
+                plistData.append(chunk)
+            }
+        } catch is StopExtraction {
+            throw SLToolError.message("Info.plist 超过 4 MB，已停止读取")
+        } catch {
+            throw SLToolError.message("读取 Info.plist 失败：\(error.localizedDescription)")
+        }
+        guard let plist = (try? PropertyListSerialization.propertyList(from: plistData, format: nil)) as? [String: Any],
+              let bundleID = plist["CFBundleIdentifier"] as? String else {
+            throw SLToolError.message("Info.plist 无法解析或缺少 Bundle ID")
+        }
+        return bundleID
+    }
+
     private static func validBundleID(_ value: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("."), !trimmed.hasSuffix("."),

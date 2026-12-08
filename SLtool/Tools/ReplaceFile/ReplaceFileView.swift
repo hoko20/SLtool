@@ -46,7 +46,7 @@ struct ReplaceFileView: View {
             .padding(.top, 14)
         }
         .background(WQPalette.background)
-        .navigationTitle("替换文件")
+        .navigationTitle("语音转发")
         .navigationBarTitleDisplayMode(.inline)
         .overlay(alignment: .bottom) {
             if hasSelection {

@@ -25,14 +25,14 @@ struct ToolsView: View {
             NavigationLink {
                 WQFilesHomeView()
             } label: {
-                WQFilesToolCard()
+                AppToolCard()
             }
             .buttonStyle(.plain)
 
             NavigationLink {
                 ReplaceFileView()
             } label: {
-                ReplaceFileToolCard()
+                VoiceForwardToolCard()
             }
             .buttonStyle(.plain)
         }
@@ -40,8 +40,8 @@ struct ToolsView: View {
 
 }
 
-/// WQFiles 工具入口卡片。
-private struct WQFilesToolCard: View {
+/// APP 应用（原 WQFiles）工具入口卡片。
+private struct AppToolCard: View {
     private let tint = Color(red: 0.30, green: 0.52, blue: 0.98)
 
     var body: some View {
@@ -52,15 +52,15 @@ private struct WQFilesToolCard: View {
                         .fill(LinearGradient(colors: [tint, Color(red: 0.48, green: 0.36, blue: 0.95)],
                                              startPoint: .topLeading,
                                              endPoint: .bottomTrailing))
-                    Text("WQ")
-                        .font(.system(size: 20, weight: .heavy, design: .rounded))
+                    Image(systemName: "square.stack.3d.up.fill")
+                        .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
                 }
                 .frame(width: 56, height: 56)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
-                        Text("WQFiles")
+                        Text("APP 应用")
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }
@@ -97,39 +97,59 @@ private struct WQFilesToolCard: View {
     }
 }
 
-/// 替换文件工具入口卡片（与 WQtool 的功能一致）。
-private struct ReplaceFileToolCard: View {
+/// 语音转发工具入口卡片（原「替换文件」）。
+/// 用 .aud / .amr 语音覆盖目标 .aud_tmp，保留文件名并自动备份。
+private struct VoiceForwardToolCard: View {
     private let tint = Color(red: 0.72, green: 0.35, blue: 0.30)
 
     var body: some View {
-        HStack(spacing: 13) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(tint.opacity(0.14))
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 56, height: 56)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
-                    Text("替换文件")
-                        .font(.system(size: 17, weight: .semibold))
-                    SLBadge(text: "已启用", color: SLTheme.success)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(tint)
                 }
-                Text(".aud / .amr 覆盖 .aud_tmp · 自动备份 · 保持文件名")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("语音转发")
+                            .font(.system(size: 17, weight: .semibold))
+                        SLBadge(text: "已启用", color: SLTheme.success)
+                    }
+                    Text(".aud / .amr 语音覆盖目标文件 · 保留文件名 · 自动备份")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.tertiary)
+
+            // 蓝色功能标识：说明这个工具实际用到了哪些共享能力。
+            HStack(spacing: 6) {
+                chip("沙盒", "shield.lefthalf.filled")
+                chip("导入", "square.and.arrow.down")
+                chip("替换", "arrow.triangle.2.circlepath")
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func chip(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+            Text(title).font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(Color(red: 0.30, green: 0.52, blue: 0.98))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(red: 0.30, green: 0.52, blue: 0.98).opacity(0.10), in: Capsule())
     }
 }

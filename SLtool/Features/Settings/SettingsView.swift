@@ -13,20 +13,10 @@ struct SettingsView: View {
                 connectionSection
                 installSection
                 containerSection
-                toolsSection
+                maintenanceSection
                 sharedCapabilitiesSection
                 sandboxHealthSection
-
-                Section {
-                    HStack {
-                        Spacer()
-                        Text("SLtool \(AppVersion.marketing) (\(AppVersion.build))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
-                }
+                aboutSection
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
@@ -385,28 +375,16 @@ struct SettingsView: View {
         .padding(.vertical, 2)
     }
 
-    private var toolsSection: some View {
-        Section("其他") {
+    /// 维护类功能：备份、缓存、日志、宿主沙盒浏览。
+    /// 错误对照表已移除（与错误文案提示重复），关于移到最下方独立成组。
+    private var maintenanceSection: some View {
+        Section("维护") {
             NavigationLink {
                 BackupView()
             } label: {
                 SLRow(icon: "archivebox.fill",
                       title: "备份与恢复",
                       subtitle: "导出安装记录与 IPA，不含应用内数据")
-            }
-
-            NavigationLink {
-                LogsView()
-            } label: {
-                SLRow(icon: "text.alignleft", title: "运行日志", subtitle: "排查安装与登录问题")
-            }
-
-            NavigationLink {
-                ErrorGuideView()
-            } label: {
-                SLRow(icon: "book.closed",
-                      title: "错误对照表",
-                      subtitle: "按错误码定位原因与处理方式")
             }
 
             NavigationLink {
@@ -420,6 +398,12 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                LogsView()
+            } label: {
+                SLRow(icon: "text.alignleft", title: "运行日志", subtitle: "排查安装与登录问题")
+            }
+
+            NavigationLink {
                 // 宿主复用 Core/FileKit 的通用浏览器（只读模式），不再维护第二套沙盒浏览逻辑。
                 SLFileBrowserView(root: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
                                   title: "沙盒",
@@ -429,12 +413,26 @@ struct SettingsView: View {
                       title: "沙盒文件",
                       subtitle: "浏览 Documents、Library、缓存与日志")
             }
+        }
+    }
 
+    /// 关于固定在最下方，版本号并入这一组。
+    private var aboutSection: some View {
+        Section("关于") {
             NavigationLink {
                 AboutView()
             } label: {
                 SLRow(icon: "info.circle", title: "关于 SLtool", subtitle: "版本与说明")
             }
+
+            HStack {
+                Spacer()
+                Text("SLtool \(AppVersion.marketing) (\(AppVersion.build))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+            }
+            .listRowBackground(Color.clear)
         }
     }
 }

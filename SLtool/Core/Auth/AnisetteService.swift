@@ -85,49 +85,47 @@ final class AnisetteService {
             if index > 0 {
                 try? await Task.sleep(nanoseconds: attemptGap)
             }
-            let blob = current.blobs[address].flatMap { Data(base64Encoded: $0) }
 
-            do {
-                let result = try await manager.fetchAnisetteData(mode: .remote(server: url),
-                                                                 identifier: deviceIdentifier,
-                                                                 existingAdiBlob: blob,
-                                                                 headers: headers)
-                if let newBlob = result.newAdiBlob {
-                    current.blobs[address] = newBlob.base64EncodedString()
+            // 单节点尝试次数：节点越多，单节点重试越少，保证总体请求预算可控。
+            // - ADI 失效：清掉这份 blob，下一次空手重试走完整 V3 provisioning；
+            // - 瞬时网络抖动（连接中断 / 超时）：短间隔重试。固定单节点时一次抖动
+            //   不该直接报「网络连接已中断」，这里自动重试几次，成功率明显更高。
+            // pinned 单节点给 3 次；自动模式有 3 台备用，单节点 2 次即可，避免叠加放大耗时。
+            let perNodeTries = pinned ? 3 : 2
+            for attempt in 0..<perNodeTries {
+                if attempt > 0 {
+                    try? await Task.sleep(nanoseconds: 500_000_000 * UInt64(attempt))
                 }
-                current.lastServer = address
-                store.write(current, to: stateKey)
-                LogStore.shared.info("Anisette 获取成功：\(url.host ?? address)")
-                return result.data
-            } catch {
-                // 服务端 ADI 失效（-45061 / GetHeadersError: not provisioned for this server）
-                // 不能每次都拿同一个坏 blob 去撞：清掉这份 ADI，立刻空手重试一次，
-                // 让客户端走完整 V3 provisioning。否则静默重登必失败，
-                // 用户看到的就是 1100 → 自动续期失败 → 安装失败。
-                if Self.isReprovisionError(error), blob != nil {
-                    LogStore.shared.warn("Anisette 节点 \(url.host ?? address) 的 ADI 已失效，正在重置并重新配置")
-                    current.blobs.removeValue(forKey: address)
-                    store.write(current, to: stateKey)
-                    manager.clearCache()
-                    do {
-                        let result = try await manager.fetchAnisetteData(mode: .remote(server: url),
-                                                                         identifier: deviceIdentifier,
-                                                                         existingAdiBlob: nil,
-                                                                         headers: headers)
-                        if let newBlob = result.newAdiBlob {
-                            current.blobs[address] = newBlob.base64EncodedString()
-                        }
-                        current.lastServer = address
-                        store.write(current, to: stateKey)
-                        LogStore.shared.info("Anisette 重新配置成功：\(url.host ?? address)")
-                        return result.data
-                    } catch {
-                        lastError = error
-                        LogStore.shared.warn("Anisette 重新配置失败 \(url.host ?? address)：\(AuthService.localize(error).localizedDescription)")
+                let blob = current.blobs[address].flatMap { Data(base64Encoded: $0) }
+                do {
+                    let result = try await manager.fetchAnisetteData(mode: .remote(server: url),
+                                                                     identifier: deviceIdentifier,
+                                                                     existingAdiBlob: blob,
+                                                                     headers: headers)
+                    if let newBlob = result.newAdiBlob {
+                        current.blobs[address] = newBlob.base64EncodedString()
                     }
-                } else {
+                    current.lastServer = address
+                    store.write(current, to: stateKey)
+                    LogStore.shared.info("Anisette 获取成功：\(url.host ?? address)")
+                    return result.data
+                } catch {
                     lastError = error
+                    // ADI 失效：清掉坏 blob，让下一次 attempt 以 nil 重新 provisioning。
+                    if Self.isReprovisionError(error), blob != nil {
+                        LogStore.shared.warn("Anisette 节点 \(url.host ?? address) 的 ADI 已失效，正在重置并重新配置")
+                        current.blobs.removeValue(forKey: address)
+                        store.write(current, to: stateKey)
+                        manager.clearCache()
+                        continue
+                    }
+                    // 网络抖动且还有机会：重试同一节点。
+                    if Self.isTransientNetworkError(error), attempt < perNodeTries - 1 {
+                        LogStore.shared.warn("Anisette 网络抖动 \(url.host ?? address)，正在重试（\(attempt + 1)/\(perNodeTries)）：\(error.localizedDescription)")
+                        continue
+                    }
                     LogStore.shared.warn("Anisette 失败 \(url.host ?? address)：\(AuthService.localize(error).localizedDescription)")
+                    break
                 }
             }
         }
@@ -296,6 +294,28 @@ final class AnisetteService {
             || raw.localizedCaseInsensitiveContains("reprovision")
             || raw.localizedCaseInsensitiveContains("GetHeadersError")
             || raw.localizedCaseInsensitiveContains("no usable account")
+    }
+
+    /// 瞬时网络错误：连接被中断、超时、DNS / 网关抖动。
+    /// 这类错误重试通常就能成功，不重试会直接把偶发抖动显示成「登录失败」。
+    private static func isTransientNetworkError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotFindHost, .cannotConnectToHost, .dnsFailure,
+                 .resourceUnavailable, .cannotLoadFromNetwork:
+                return true
+            default:
+                break
+            }
+        }
+        let raw = error.localizedDescription
+        return raw.localizedCaseInsensitiveContains("network connection")
+            || raw.localizedCaseInsensitiveContains("internet connection")
+            || raw.localizedCaseInsensitiveContains("timed out")
+            || raw.localizedCaseInsensitiveContains("time out")
+            || raw.contains("网络连接已中断")
+            || raw.contains("似乎已断开")
     }
 
     // MARK: - 地址解析

@@ -277,55 +277,50 @@ struct WQFilesCacheView: View {
         scanTotal = 0
         items = []
 
-        let list = await Task.detached(priority: .userInitiated) {
-            var streamed: [WQFilesCacheItem] = []
-            var receivedStream = false
+        // 分两步，避免和共享检查的进度回调串台：
+        // 1) 先拿完整 App 列表（命中进程内缓存时直接返回，不发回调）；
+        // 2) 再逐个 grant + 统计缓存，进度由本页自己的循环驱动。
+        // 之前把 scanOne 放在原生 onAppFound 回调里同步执行，grant 会与
+        // 共享检查争抢 Caches 符号链接交换，结果列表出不来、进度停在 0。
+        struct ScanResult {
+            var items: [WQFilesCacheItem]
+            var total: Int
+            var error: String?
+        }
 
-            let apps = SandboxAccessService.scanInstalledApps(refresh: force,
-                progress: { _, found, total in
-                    Task { @MainActor in
-                        scanFound = max(scanFound, found)
-                        if total > 0 { scanTotal = max(scanTotal, total) }
-                    }
-                },
-                onAppFound: { app, index, total in
-                    receivedStream = true
-                    if let item = WQFilesCacheService.scanOne(app) {
-                        streamed.append(item)
-                        Task { @MainActor in
-                            if !items.contains(where: { $0.id == item.id }) {
-                                items.append(item)
-                            }
-                        }
-                    }
-                    Task { @MainActor in
-                        scanDone = max(scanDone, Int(index) + 1)
-                        scanTotal = max(scanTotal, Int(total))
-                    }
-                })
-
-            // 命中进程内扫描缓存时不会有 onAppFound，退回逐 App 统计并实时插入列表。
-            if !receivedStream {
-                for app in apps {
-                    guard let item = WQFilesCacheService.scanOne(app) else { continue }
-                    streamed.append(item)
-                    let done = streamed.count
-                    Task { @MainActor in
-                        if !items.contains(where: { $0.id == item.id }) {
-                            items.append(item)
-                        }
-                        scanDone = done
-                        scanTotal = apps.count
-                    }
-                }
+        let result = await Task.detached(priority: .userInitiated) { () -> ScanResult in
+            let apps = SandboxAccessService.scanInstalledApps(refresh: force)
+            guard !apps.isEmpty else {
+                let reason = SandboxAccessService.lastError()
+                    ?? SandboxAccessService.unavailableReason()
+                    ?? "没有找到可访问的 App 容器。请到「设置 → 沙盒容器」检查访问状态后重试。"
+                return ScanResult(items: [], total: 0, error: reason)
             }
 
-            let sorted = streamed.sorted { $0.totalBytes > $1.totalBytes }
-            return sorted
+            // 逐 App 回传进度：用下标统计，保证 0→total 连续推进。
+            var snapshot: [WQFilesCacheItem] = []
+            for (index, app) in apps.enumerated() {
+                if let item = WQFilesCacheService.scanOne(app) {
+                    snapshot.append(item)
+                }
+                let current = snapshot.sorted { $0.totalBytes > $1.totalBytes }
+                await MainActor.run {
+                    items = current
+                    scanDone = index + 1
+                    scanTotal = apps.count
+                    scanFound = apps.count
+                }
+            }
+            return ScanResult(items: snapshot.sorted { $0.totalBytes > $1.totalBytes },
+                              total: apps.count,
+                              error: nil)
         }.value
 
-        items = list
-        scanDone = max(scanDone, scanTotal)
+        if let error = result.error { errorText = error }
+        items = result.items
+        scanDone = result.total
+        scanTotal = result.total
+        scanFound = result.total
         scanning = false
     }
 

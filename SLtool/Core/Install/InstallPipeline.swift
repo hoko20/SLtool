@@ -173,7 +173,7 @@ final class InstallPipeline: ObservableObject {
                 advance(.unpack, "正在下载最新 SLtool…")
                 sourceIPA = try await download(from: url, to: workspace)
                 advance(.unpack, "校验下载包…")
-                try await validateSelfIPA(at: sourceIPA, workspace: workspace)
+                try await validateSelfIPA(at: sourceIPA)
                 LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
             } else {
                 advance(.unpack, "打包当前 SLtool…")
@@ -244,18 +244,16 @@ final class InstallPipeline: ObservableObject {
         return target
     }
 
-    /// 确认下载到的包确实是 SLtool，避免把别的应用当自身装进去
-    private func validateSelfIPA(at ipaURL: URL, workspace: URL) async throws {
-        let checkDir = workspace.appendingPathComponent("validate", isDirectory: true)
-        try? FileManager.default.removeItem(at: checkDir)
-        defer { try? FileManager.default.removeItem(at: checkDir) }
-        try await PipelineIO.unzip(ipaURL, to: checkDir)
+    /// 确认下载到的包确实是 SLtool，避免把别的应用当自身装进去。
+    ///
+    /// 只读 ZIP 目录 + Info.plist 里的 Bundle ID 就能判定，不再整包解压：
+    /// 之前为了读一个 Info.plist 把几十 MB 的 IPA 全部 unpack 到磁盘，
+    /// 上千个文件逐个落盘正是「校验下载文件很慢」的根源。
+    private func validateSelfIPA(at ipaURL: URL) async throws {
+        let bundleID = try await Task.detached(priority: .utility) {
+            try IPAPreflight.readBundleID(ipaURL)
+        }.value
 
-        let appURL = try findApp(in: checkDir)
-        guard let info = Bundle(url: appURL)?.infoDictionary,
-              let bundleID = info["CFBundleIdentifier"] as? String else {
-            throw SLToolError.message("下载的 IPA 无法解析")
-        }
         let current = Bundle.main.bundleIdentifier ?? Settings.selfBaseBundleID
         // CI 产物始终是基础 ID；本机可能是「团队前缀.基础 ID」或历史遗留的「基础 ID.后缀」。
         let baseID = Settings.selfBaseBundleID
@@ -270,11 +268,6 @@ final class InstallPipeline: ObservableObject {
         let isSelf = isSelfIdentifier(bundleID) && isSelfIdentifier(current)
         guard isSelf else {
             throw SLToolError.message("下载的 IPA 不是 SLtool（包名 \(bundleID)，当前安装为 \(current)）")
-        }
-        guard let executable = info["CFBundleExecutable"] as? String,
-              !executable.isEmpty,
-              FileManager.default.fileExists(atPath: appURL.appendingPathComponent(executable).path) else {
-            throw SLToolError.message("下载的 IPA 缺少主程序，可能已损坏或不是完整安装包")
         }
     }
 

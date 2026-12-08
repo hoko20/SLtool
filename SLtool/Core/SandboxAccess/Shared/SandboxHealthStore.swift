@@ -16,7 +16,6 @@ final class SandboxHealthStore: ObservableObject {
     /// 原生回调稀疏时用它做平滑推进，避免进度长期停在 0%。
     @Published var progressFloor = 0.0
     @Published var progressPulse = 0.0
-    @Published var showLog = false
     @Published var errorText: String?
     /// 返回本页时 SwiftUI 会再次触发 .task；只在首次进入时做检查。
     private var didInitialLoad = false
@@ -98,17 +97,14 @@ final class SandboxHealthStore: ObservableObject {
     }
 }
 
-/// 承载沙盒检查的页面统一挂上日志弹窗、失败提示与重置广播刷新。
-/// 设置页与检查中心都调用它，避免两处重复写一套 sheet/alert/onReceive。
+/// 承载沙盒检查的页面统一挂上失败提示与重置广播刷新。
+/// 日志弹窗是 `SandboxHealthContent` 的局部状态，不放这里——
+/// 否则设置页与检查中心会各挂一个 sheet 绑同一个开关，出现「一直弹 / 点了不弹」。
 extension View {
     @MainActor
     @ViewBuilder
     func sandboxHealthHosting(_ store: SandboxHealthStore) -> some View {
         self
-            .sheet(isPresented: Binding(get: { store.showLog },
-                                        set: { store.showLog = $0 })) {
-                SandboxAccessLogView()
-            }
             .alert("操作失败", isPresented: Binding(get: { store.errorText != nil },
                                                     set: { if !$0 { store.errorText = nil } })) {
                 Button("好", role: .cancel) { store.errorText = nil }
