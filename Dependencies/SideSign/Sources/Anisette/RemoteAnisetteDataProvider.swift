@@ -56,7 +56,10 @@ public struct RemoteAnisetteDataProvider: AnisetteDataProvider, Sendable {
         identifier: [UInt8],
         adiPb: [UInt8]
     ) async throws -> AnisetteDataResponse {
-        let cleanIdentifier = identifier.map { String(format: "%02x", $0) }.joined()
+        // V3 协议要求 identifier 是标准 Base64（16 原始字节 → 24 字符）。
+        // 旧实现发 32 位 hex：严格的 anisette-server-rs 会回 InvalidIdentifier，
+        // Dadoum 靠「Base64 解码后取前 16 字节」掩盖了这个错误。标准 Base64 两边都认。
+        let cleanIdentifier = Data(identifier).base64EncodedString()
         let baseURL = serverURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
         // 1. If adiPb is present, attempt v3 /v3/get_headers
@@ -124,7 +127,8 @@ public struct RemoteAnisetteDataProvider: AnisetteDataProvider, Sendable {
         let webSocketTask = URLSession.shared.webSocketTask(with: webSocketURL)
         webSocketTask.resume()
 
-        let cleanIdentifier = identifier.map { String(format: "%02x", $0) }.joined()
+        // 与 getAnisetteHeaders 保持一致：V3 WebSocket 的 GiveIdentifier 也要 Base64。
+        let cleanIdentifier = Data(identifier).base64EncodedString()
 
         do {
             while true {

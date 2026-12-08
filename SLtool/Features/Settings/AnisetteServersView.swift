@@ -164,6 +164,34 @@ struct AnisetteServersView: View {
                 }
                 .buttonStyle(.plain)
 
+                // 上游 #1745：Apple GSA 自 2026-11-20 起拒绝 `macOS;`，
+                // 这是当时大范围 503 的唯一根因，命中时换节点也没用。
+                if hasLegacyOSLabel {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label {
+                            Text("客户端信息含 macOS;，Apple 会直接返回 503（登录必然失败）。")
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SLTheme.danger)
+
+                        Button {
+                            fixLegacyOSLabel()
+                        } label: {
+                            Text("一键改为 Mac OS X;")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SLTheme.danger)
+                    }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SLTheme.danger.opacity(0.08),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 if hasOverrides {
                     Button(role: .destructive) {
                         pendingAction = .clearOverrides
@@ -175,7 +203,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("客户端信息")
             } footer: {
-                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503。\(syncNote.map { "\n" + $0 } ?? "")")
+                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503；其中含 macOS; 的旧标签会被直接拒绝，上方会红字提示并可一键改成 Mac OS X;。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             // 登录环境原本散落在「连接与高级」里，和节点管理是同一件事，合并到这里
@@ -206,7 +234,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("登录环境")
             } footer: {
-                Text("Xcode 版本标识会随节点自动更新，也可手动改。清除缓存会更换本机 Anisette 设备身份，当前登录态可能立即失效并要求重新验证；只有持续出现 503/401 时才需要使用。")
+                Text("Xcode 版本标识会随节点自动更新，也可手动改。清除缓存会更换本机 Anisette 设备身份，当前登录态可能立即失效并要求重新验证；只有持续出现 503/401 时才需要使用。正确顺序：先清缓存 → 到上方「客户端信息」点 Remote Server Sync 的 Fetch 并 Save as Overrides → 最后登录。上游实测顺序反了会让客户端信息回退成 macOS;，再次触发 503。")
             }
 
             Section {
@@ -228,7 +256,7 @@ struct AnisetteServersView: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("点一行即固定该节点，并自动同步它的客户端信息。「检测」只向该节点申请一次 Anisette 数据，不会登录 Apple ID，也不消耗验证码次数；连续点击会被限速。固定后登录只用这一台，失败不会自动切换；想自动切换请回到上方选择「自动选择」。")
+                Text("点一行即固定该节点，并自动同步它的客户端信息。节点名后的标签是实测可用性：Mac 节点优先；ADI 节点在上游常见于 -29003 environment mismatch；未验证节点出问题先换 Mac 节点。「检测」只向该节点申请一次 Anisette 数据，不会登录 Apple ID，也不消耗验证码次数；连续点击会被限速。固定后登录只用这一台，失败不会自动切换；想自动切换请回到上方选择「自动选择」。")
             }
 
             Section {
@@ -326,6 +354,18 @@ struct AnisetteServersView: View {
         }
     }
 
+    /// Mac 节点绿标、Android-ADI 红标、其余灰标；颜色对应能否走通完整 V3 provisioning。
+    private func tierBadge(_ tier: AnisetteServerTier) -> some View {
+        let color: Color = tier == .mac ? SLTheme.success
+            : (tier == .androidADI ? SLTheme.danger : Color.secondary)
+        return Text(tier.label)
+            .font(.system(size: 9, weight: .semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .foregroundStyle(color)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+
     private func row(_ server: AnisetteServer) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -341,6 +381,7 @@ struct AnisetteServersView: View {
                             .foregroundStyle(SLTheme.accent)
                             .background(SLTheme.accent.opacity(0.12), in: Capsule())
                     }
+                    tierBadge(server.tier)
                 }
                 Text(server.address)
                     .font(.system(size: 10, design: .monospaced))
@@ -541,6 +582,22 @@ struct AnisetteServersView: View {
         !model.settings.anisetteOverrides.isEmpty
     }
 
+    private var hasLegacyOSLabel: Bool {
+        AnisetteService.hasLegacyOSLabel(in: model.settings)
+    }
+
+    /// 只把致命的 `macOS;` 换成 `Mac OS X;`，其它指纹字段原样保留。
+    /// 指纹变了就要清 ADI 并重新登录，这与手动修改客户端信息的处理一致。
+    private func fixLegacyOSLabel() {
+        guard let json = AnisetteService.normalizedOverrides(model.settings) else { return }
+        model.settings.anisetteOverrides = json
+        model.settings.clientInfoSourceJSON = json
+        model.saveSettings()
+        AnisetteService.shared.clearAllBlobs()
+        syncNote = "已修正 macOS; → Mac OS X;，请重新登录一次"
+        error = nil
+    }
+
     private var syncSourceAddress: String? {
         let pinned = model.settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespaces)
         if !pinned.isEmpty { return pinned }
@@ -642,7 +699,9 @@ struct AnisetteServersView: View {
         case .clearCache:
             AnisetteService.shared.clearCache()
             syncNote = nil
-            model.banner = "Anisette 缓存已清除，请重新登录"
+            // 上游实测：清缓存会把客户端信息回退成 macOS;（503 的根因）。
+            // 必须先重新 Fetch / Save as Overrides 再登录，顺序反了会再吃一次 503。
+            model.banner = "Anisette 缓存已清除。请先在上方节点 Fetch 并 Save as Overrides，再重新登录；顺序反了会回退成 macOS; 并再次触发 503"
             error = nil
         case .deleteServer(let server):
             AnisetteServerCatalog.shared.remove(server)

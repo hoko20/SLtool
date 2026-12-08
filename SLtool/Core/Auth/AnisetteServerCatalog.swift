@@ -1,6 +1,31 @@
 import Foundation
 import SideSign
 
+/// 节点分级。上游 #1745 / #1790 实测：Mac 系节点能通过完整 V3 provisioning；
+/// Android-ADI 系普遍在 finishMachineProvisioning 报 -29003 environment mismatch。
+/// 列表里直接标出来，避免用户在这批节点上反复重试登录。
+enum AnisetteServerTier: String {
+    case mac
+    case androidADI
+    case unknown
+
+    var label: String {
+        switch self {
+        case .mac: return "Mac 节点"
+        case .androidADI: return "ADI 节点"
+        case .unknown: return "未验证"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .mac: return "社区验证可用，优先选择"
+        case .androidADI: return "上游常见 -29003，不建议用于登录"
+        case .unknown: return "来源未知，登录失败可先换 Mac 节点"
+        }
+    }
+}
+
 struct AnisetteServer: Codable, Identifiable, Hashable {
     var name: String
     var address: String
@@ -25,6 +50,8 @@ struct AnisetteServer: Codable, Identifiable, Hashable {
     var host: String {
         URL(string: address)?.host ?? address
     }
+
+    var tier: AnisetteServerTier { AnisetteServerCatalog.tier(for: address) }
 }
 
 /// 服务器列表缓存：从 sidestore 的 servers.json 拉取，支持自定义添加。
@@ -39,6 +66,22 @@ final class AnisetteServerCatalog {
 
     private init() {
         servers = store.read([AnisetteServer].self, from: key) ?? []
+    }
+
+    /// 按 host 判定节点类型。只认明确已知的几台，其余一律「未验证」，
+    /// 避免把未知节点误标成可用或不可用。
+    static func tier(for address: String) -> AnisetteServerTier {
+        let host = (URL(string: address)?.host ?? address).lowercased()
+        let macHosts = ["mac-ani.jkcoxson.com", "new.ani.sidestore.io", "anisette.lillq.me"]
+        if macHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
+            return .mac
+        }
+        let adiHosts = ["ani.sidestore.zip", "ani.npeg.us"]
+        if adiHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) })
+            || host.contains("dadoum") || host.contains("anisette-v3") {
+            return .androidADI
+        }
+        return .unknown
     }
 
     @discardableResult

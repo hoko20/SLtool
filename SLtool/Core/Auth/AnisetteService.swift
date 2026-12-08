@@ -212,6 +212,26 @@ final class AnisetteService {
         return dict["client_info"] ?? dict["clientInfo"]
     }
 
+    /// 上游 2026-11-20 起 Apple GSA 边缘层拒绝 X-Mme-Client-Info 中的 `macOS;`，
+    /// 唯一可用写法是 `Mac OS X;`。命中这个旧标签时无论换哪个节点都会 503。
+    static func hasLegacyOSLabel(in settings: Settings) -> Bool {
+        guard let info = clientInfoPreview(from: settings) else { return false }
+        return info.localizedCaseInsensitiveContains("macOS;")
+    }
+
+    /// 把 `macOS;` 改成 `Mac OS X;`，设备型号、系统版本、AuthKit 原样保留。
+    /// 返回修正后的 overrides JSON；没有需要修的内容时返回 nil。
+    static func normalizedOverrides(_ settings: Settings) -> String? {
+        let dict = overrideDictionary(settings)
+        guard let key = ["client_info", "clientInfo"].first(where: { dict[$0] != nil }),
+              let info = dict[key],
+              info.localizedCaseInsensitiveContains("macOS;") else { return nil }
+        var updated = dict
+        updated[key] = info.replacingOccurrences(of: "macOS;", with: "Mac OS X;", options: .caseInsensitive)
+        guard let data = try? JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     static func overrideDictionary(_ settings: Settings) -> [String: String] {
         guard let data = settings.anisetteOverrides.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
