@@ -47,6 +47,7 @@ final class WQFilesIconCache {
         // 明确申请 RGBA + 8bit 的位图上下文，保证字节序可预测。
         var pixels = [UInt8](repeating: 0, count: count * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let cgImage = image.cgImage else { return false }
         guard let context = CGContext(data: &pixels,
                                       width: side, height: side,
                                       bitsPerComponent: 8, bytesPerRow: side * 4,
@@ -54,7 +55,7 @@ final class WQFilesIconCache {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             return false
         }
-        context.draw(image.cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
 
         var grayish = 0
         var colored = 0
