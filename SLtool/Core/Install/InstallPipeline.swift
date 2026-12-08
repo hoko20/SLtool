@@ -610,15 +610,16 @@ final class InstallPipeline: ObservableObject {
             advance(.install, "安装中…")
 
             if previous?.isSelf == true {
-                // 先把新记录暂存，重启后再确认；并让出前台，否则 installd 无法替换本进程
+                // 先把新记录暂存，重启后再确认。
+                // 让出前台必须在 IPA 上传完成之后：固定 2.5 秒的定时挂起会在大包还没传完时
+                // 把进程冻住，AFC 上传中断 → installd 报 -22410。改为上传完成回调里让位。
                 SelfRefreshService.stage(record)
-                Task {
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    SelfRefreshService.suspendToHomeScreen()
+                try await DeviceService.shared.install(ipaData: data, bundleID: bundleID) {
+                    Task { @MainActor in SelfRefreshService.suspendToHomeScreen() }
                 }
+            } else {
+                try await DeviceService.shared.install(ipaData: data, bundleID: bundleID)
             }
-
-            try await DeviceService.shared.install(ipaData: data, bundleID: bundleID)
 
             return record
         } catch {
@@ -653,6 +654,12 @@ final class InstallPipeline: ObservableObject {
         }
         if raw.contains("(9401)") || raw.localizedCaseInsensitiveContains("is not available") {
             return "包名被占用（9401）：\(raw)"
+        }
+        // -22410（This action could not be completed）多见于覆盖安装自身：
+        // 前台进程没让位、描述文件过期或 IPA 传输被中断。给一条能照着做的提示。
+        if raw.contains("(-22410)") || raw.contains("-22410") {
+            return "系统安装服务拒绝覆盖安装（-22410）。通常是 SLtool 自身续签时未能让出前台或描述文件失效；"
+                + "请保持 App 在前台、确认 LocalDevVPN 已连接后点「重试」。仍失败可到「设置 → 容器签名证书」重签自身。"
         }
         return raw
     }

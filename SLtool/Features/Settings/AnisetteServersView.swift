@@ -18,21 +18,16 @@ struct AnisetteServersView: View {
     @State private var showClientInfoEditor = false
     @State private var clientInfoDraft = ""
     @State private var userAgentDraft = ""
-    /// 编辑页内的二次确认：内容真的变了才弹，避免“改回去”也要求重新登录
-    @State private var showClientInfoConfirm = false
-    @State private var pendingClientInfoJSON: String?
-    /// 破坏性操作统一走居中确认，避免误触清空客户端信息或删节点
+    /// 破坏性操作统一走居中确认；「应用客户端信息」已改为直接同步 + 文案提示，不再弹确认。
     @State private var pendingAction: PendingAction?
 
     private enum PendingAction: Identifiable {
-        case applyClientInfo(json: String)
         case clearOverrides
         case clearCache
         case deleteServer(AnisetteServer)
 
         var id: String {
             switch self {
-            case .applyClientInfo: return "applyClientInfo"
             case .clearOverrides: return "clearOverrides"
             case .clearCache: return "clearCache"
             case .deleteServer(let server): return "delete:\(server.address)"
@@ -41,7 +36,6 @@ struct AnisetteServersView: View {
 
         var title: String {
             switch self {
-            case .applyClientInfo: return "应用新的客户端信息？"
             case .clearOverrides: return "清除客户端信息覆盖？"
             case .clearCache: return "清除 Anisette 缓存？"
             case .deleteServer(let server): return "删除「\(server.name)」？"
@@ -50,8 +44,6 @@ struct AnisetteServersView: View {
 
         var message: String {
             switch self {
-            case .applyClientInfo:
-                return AnisetteServersView.clientInfoChangeWarning
             case .clearOverrides:
                 return "会清空本机保存的 clientInfo / User-Agent，并清空各节点的 ADI。"
                     + "当前登录态会被判失效，下一次续签需要重新登录，Apple 可能要求验证码；"
@@ -67,19 +59,11 @@ struct AnisetteServersView: View {
 
         var confirmTitle: String {
             switch self {
-            case .applyClientInfo: return "应用并重新登录"
             case .deleteServer: return "删除"
             default: return "清除"
             }
         }
     }
-
-    /// 客户端信息变化的影响说明：二次确认和编辑页共用同一段文案，避免两处说法不一致。
-    private static let clientInfoChangeWarning = """
-    客户端信息与 User-Agent 一起决定 Apple 看到的设备指纹。换掉后当前登录态会被判失效（1100），\
-    下一次续签需要用密码重新登录，Apple 可能要求验证码；后台和快捷指令无法输入验证码。
-    账号、证书和已安装应用不会丢。内容没有变化时保存不会清空设备身份，也不需要重新登录。
-    """
 
     private var pinned: String { model.settings.pinnedAnisetteServer }
 
@@ -135,7 +119,7 @@ struct AnisetteServersView: View {
                             .background((hasOverrides ? SLTheme.success : SLTheme.warning).opacity(0.12),
                                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(hasOverrides ? "已同步客户端信息" : "未同步客户端信息")
                                     .font(.system(size: 13, weight: .medium))
@@ -144,13 +128,32 @@ struct AnisetteServersView: View {
                                         .controlSize(.mini)
                                         .scaleEffect(0.8)
                                 }
+                                Spacer(minLength: 4)
+                                // 右侧显示这份客户端信息来自哪个 ani 服务器接口；
+                                // 与当前节点/内容不一致时用红字，增强感知。
+                                if !sourceName.isEmpty {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: clientInfoMismatch ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                            .font(.system(size: 10))
+                                        Text(sourceName)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(clientInfoMismatch ? SLTheme.danger : SLTheme.success)
+                                }
                             }
                             Text(AnisetteService.clientInfoPreview(from: model.settings)
                                  ?? (syncing ? "正在从节点同步…" : "点这里可直接编辑 clientInfo / User-Agent"))
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(3)
+                                .lineLimit(2)
                                 .multilineTextAlignment(.leading)
+                            if clientInfoMismatch {
+                                Text(mismatchHint)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(SLTheme.danger)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
@@ -172,7 +175,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("客户端信息")
             } footer: {
-                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹。点上方一栏可直接修改；只有内容真的变化时才会清空 ADI 并要求重新登录（Apple 可能要求验证码），内容没变则完全不影响登录态。选中节点会自动同步，同步结果与当前不一致时也会先询问。Apple 会拒绝过时或被拉黑的客户端信息，表现为 503 或无法解析的响应。\(syncNote.map { "\n" + $0 } ?? "")")
+                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             // 登录环境原本散落在「连接与高级」里，和节点管理是同一件事，合并到这里
@@ -431,19 +434,6 @@ struct AnisetteServersView: View {
                     Button("保存") { saveClientInfoDraft() }
                 }
             }
-            .alert("应用新的客户端信息？", isPresented: $showClientInfoConfirm) {
-                Button("取消", role: .cancel) {
-                    pendingClientInfoJSON = nil
-                }
-                Button("应用并重新登录", role: .destructive) {
-                    if let json = pendingClientInfoJSON {
-                        applyClientInfo(json)
-                    }
-                    pendingClientInfoJSON = nil
-                }
-            } message: {
-                Text(Self.clientInfoChangeWarning)
-            }
         }
     }
 
@@ -474,16 +464,21 @@ struct AnisetteServersView: View {
             return
         }
 
-        pendingClientInfoJSON = json
-        showClientInfoConfirm = true
+        // 不再弹二次确认：保存即应用，是否"不一致"改由上方卡片红字 + 提示呈现。
+        applyClientInfo(json, source: nil)
     }
 
     /// 真正应用新的客户端信息。
     ///
     /// 覆盖是全局的：所有节点当初都是按旧指纹签发的 ADI，一旦换指纹就全部失效，
     /// 所以这里清空全部 ADI，而不是只清当前节点。内容没变时根本不会走到这里。
-    private func applyClientInfo(_ json: String) {
+    /// - Parameter source: 来源节点地址；手动编辑传 nil，界面显示"手动设置"。
+    private func applyClientInfo(_ json: String, source: String?) {
         model.settings.anisetteOverrides = json
+        model.settings.clientInfoSource = source ?? ""
+        // 快照记成"应用后的内容"：手动保存后本地即基准，不再与来源节点比较内容差异；
+        // 只有节点切换带来的来源变化才会触发红字提示。
+        model.settings.clientInfoSourceJSON = json
         model.saveSettings()
         AnisetteService.shared.clearAllBlobs()
         syncNote = "已应用新的客户端信息，请重新登录一次"
@@ -553,6 +548,48 @@ struct AnisetteServersView: View {
         return servers.first?.address
     }
 
+    /// 卡片右侧显示的接口名：优先显示客户端信息来源节点；手动编辑显示"手动设置"。
+    private var sourceName: String {
+        let source = model.settings.clientInfoSource.trimmingCharacters(in: .whitespaces)
+        if source.isEmpty {
+            return hasOverrides ? "手动设置" : ""
+        }
+        return URL(string: source)?.host ?? source
+    }
+
+    /// 当前客户端信息是否与它记录的来源"不一致"：
+    /// 1) 有覆盖但内容被手动改过（与同步快照不同）；
+    /// 2) 客户端信息来源节点与当前固定/最近节点不同（换了节点还没同步）。
+    private var clientInfoMismatch: Bool {
+        guard hasOverrides else { return false }
+        let settings = model.settings
+        // 内容被改过：来源快照与当前内容不一致
+        if !settings.clientInfoSourceJSON.isEmpty,
+           settings.clientInfoSourceJSON != settings.anisetteOverrides {
+            return true
+        }
+        // 来源节点与当前使用的节点不同：提示当前指纹可能来自别的节点
+        let source = settings.clientInfoSource.trimmingCharacters(in: .whitespaces)
+        if source.isEmpty { return false } // 手动设置的，不与节点比较
+        guard let current = syncSourceAddress else { return false }
+        return sameHost(source, current) == false
+    }
+
+    private func sameHost(_ a: String, _ b: String) -> Bool {
+        let hostA = URL(string: a)?.host ?? a
+        let hostB = URL(string: b)?.host ?? b
+        return hostA.caseInsensitiveCompare(hostB) == .orderedSame
+    }
+
+    private var mismatchHint: String {
+        let settings = model.settings
+        if !settings.clientInfoSourceJSON.isEmpty,
+           settings.clientInfoSourceJSON != settings.anisetteOverrides {
+            return "客户端信息已手动修改，与同步来源不一致，请重新登录一次。"
+        }
+        return "当前节点与客户端信息来源（\(sourceName)）不同，点该节点重新同步。"
+    }
+
     private func syncClientInfo(from explicitAddress: String? = nil) async {
         guard let address = explicitAddress ?? syncSourceAddress else {
             error = "先在列表里选一个服务器"
@@ -568,18 +605,21 @@ struct AnisetteServersView: View {
             let json = AnisetteService.overridesJSON(identity)
             let host = URL(string: address)?.host ?? address
 
-            // 同步结果与当前一致：说明本机指纹没变，不要清 ADI
+            // 同步结果与当前一致：说明本机指纹没变，不要清 ADI。
+            // 仍记录来源节点，供卡片右侧显示；把来源快照对齐到当前内容，消除红字。
             guard json != model.settings.anisetteOverrides else {
+                model.settings.clientInfoSource = address
+                model.settings.clientInfoSourceJSON = model.settings.anisetteOverrides
                 model.saveSettings()
                 syncNote = "\(host) 的客户端信息与当前一致，不需要重新登录"
                 error = nil
                 return
             }
 
-            // 真正不同：先让用户确认，避免一次点选节点就把当前登录态弄失效
-            model.saveSettings()
-            syncNote = nil
-            pendingAction = .applyClientInfo(json: json)
+            // 内容不同：直接应用（不再弹确认框），由卡片红字 + 提示告知需重新登录。
+            // 覆盖是全局的，applyClientInfo 会清空全部节点 ADI。
+            applyClientInfo(json, source: address)
+            syncNote = "已同步 \(host) 的客户端信息，与之前不一致，请重新登录一次"
             error = nil
         } catch {
             // 自动同步失败不算致命：节点仍已固定，用户还可以手动编辑或换节点
@@ -590,10 +630,10 @@ struct AnisetteServersView: View {
     /// 确认后的破坏性操作
     private func perform(_ action: PendingAction) {
         switch action {
-        case .applyClientInfo(let json):
-            applyClientInfo(json)
         case .clearOverrides:
             model.settings.anisetteOverrides = ""
+            model.settings.clientInfoSource = ""
+            model.settings.clientInfoSourceJSON = ""
             model.saveSettings()
             // 覆盖清掉后所有节点当初签发的 ADI 都和新指纹不一致了，必须一起丢弃
             AnisetteService.shared.clearAllBlobs()

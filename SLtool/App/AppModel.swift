@@ -499,6 +499,25 @@ final class AppModel: ObservableObject {
         let switchingAccount = self.account.map {
             $0.account.appleID.caseInsensitiveCompare(account.appleID) != .orderedSame
         } ?? false
+        // 退出登录（signOut）会清掉本机证书缓存，但保险库里保留了同一 Apple ID 的 p12。
+        // 之前重登同一个 ID 时没有把这张证书恢复回来，于是 ensureCertificateForContainer
+        // 会向 Apple 申请一张新证书 —— serial 一变就和宿主签名不一致，
+        // autoMaintainSigning 立刻强制“重签并覆盖安装自身”，覆盖安装又极易失败（-22410）。
+        // 现在登录成功先把保险库里这张未过期、团队匹配的证书装回去：
+        // serial 不变 → 身份不漂移 → 不会平白重装自身。换新团队/真过期时仍走正常的重新申请。
+        if !switchingAccount,
+           let vaultEntry = AccountVault.entry(for: account.appleID),
+           let cached = vaultEntry.certificate,
+           !cached.isExpired,
+           cached.teamID == team.identifier {
+            CertificateService.shared.restore(cached)
+            certificateReady = true
+            certificateExpiry = cached.expiry
+            certificateError = nil
+            // 证书换回来了，旧的身份判定结论必须作废，否则还会拿漂移时的旧结论触发重装。
+            ContainerSigner.invalidateHostIdentityMatch()
+            LogStore.shared.info("重新登录同一账号：已恢复保险库证书，签名身份保持不变")
+        }
         if switchingAccount {
             saveCurrentToVault()
             // 本地证书属于上一个 Apple ID，不能带给新账号；

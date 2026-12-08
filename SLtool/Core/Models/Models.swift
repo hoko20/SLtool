@@ -147,6 +147,10 @@ struct Settings: Codable {
     var pinnedAnisetteServer: String = ""
     /// 从服务器 /v3/client_info 同步来的 clientInfo / userAgent 覆盖（JSON）
     var anisetteOverrides: String = ""
+    /// 最近一次客户端信息的同步来源服务器地址（用于在界面右侧显示接口名）
+    var clientInfoSource: String = ""
+    /// 该来源同步时记下的 overrides 快照，本地被改过后可判定为「不一致」
+    var clientInfoSourceJSON: String = ""
     var xcodeVersion: String = "26.0 (26A242)"
     var useLocalVPN: Bool = true
     /// 是否启用 App 内 EMProxy；SideStore 默认关闭，交给 LocalDevVPN 的真实隧道
@@ -226,6 +230,8 @@ struct Settings: Codable {
         anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? Settings.defaultAnisetteListURL
         pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""
         anisetteOverrides = try c.decodeIfPresent(String.self, forKey: .anisetteOverrides) ?? ""
+        clientInfoSource = try c.decodeIfPresent(String.self, forKey: .clientInfoSource) ?? ""
+        clientInfoSourceJSON = try c.decodeIfPresent(String.self, forKey: .clientInfoSourceJSON) ?? ""
         xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"
         useLocalVPN = try c.decodeIfPresent(Bool.self, forKey: .useLocalVPN) ?? true
         enableEMP = try c.decodeIfPresent(Bool.self, forKey: .enableEMP) ?? false

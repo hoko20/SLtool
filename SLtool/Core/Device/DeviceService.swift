@@ -140,9 +140,15 @@ final class DeviceService: ObservableObject {
         }
     }
 
-    func install(ipaData: Data, bundleID: String) async throws {
+    /// - Parameter onUploaded: IPA 完整上传后、下发安装指令前调用。
+    ///   自身覆盖安装要用它在 installd 接管前让出前台；普通安装传 nil。
+    func install(ipaData: Data, bundleID: String, onUploaded: (() -> Void)? = nil) async throws {
         LogStore.shared.info("上传 IPA（\(ipaData.count / 1024) KB）")
         try await Minimuxer.shared.core.sendIpaAfc(bundleId: bundleID, ipaBytes: ipaData)
+        // 必须等 IPA 完整上传再让出前台。之前用固定 2.5 秒定时挂起：
+        // 几十 MB 的包 AFC 上传常常超过 2.5 秒，App 在上传中途被冻住，
+        // installd 拿到不完整的包 → "This action could not be completed (-22410)"。
+        onUploaded?()
         LogStore.shared.info("设备开始安装 \(bundleID)")
         try await Minimuxer.shared.core.installIpa(bundleId: bundleID)
         LogStore.shared.info("安装完成 \(bundleID)")
