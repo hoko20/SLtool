@@ -549,8 +549,13 @@ static void SLCrossAppAccessBootstrap(void) {
         // 上面 wq_enumerate 已通过 gContainerListProvider 定位了数据库，
         // 这里必须紧跟加载，不能先做别的名称查询消耗一次性搜索机会。
         if (!wq_display_names_loaded()) wq_load_display_names();
-        // WQtool 路径走完后名称库仍为空时，才同步定位一次作为兜底（最多 20 秒）。
-        if (!wq_display_names_loaded()) (void)wq_ensure_ls_store_for_names();
+        // 名称库仍为空：清掉「发现失败」的 24 小时冷却，再同步定位一次（最多 20 秒）。
+        // 不清冷却的话，一次失败后下拉刷新也会直接返回 NO，永远拿不到真名。
+        if (!wq_display_names_loaded()) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WQLaunchServicesDiscoveryMissedAt"];
+            (void)wq_ensure_ls_store_for_names();
+        }
+        if (!wq_display_names_loaded()) wq_load_display_names();
 
         // 名称库就绪后再预热另外两条来源：Workspace 精确查询 + 磁盘 Info.plist 直读。
         // 它们不依赖 csstore，用于补上不在数据库里的侧载 App。
@@ -731,9 +736,15 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     // 冷却，导致所有 App 只剩 Bundle ID（WQFiles/WQtool 都是枚举在前）。
     NSArray<NSString *> *paths = SLPathsUnderRoot(base) ?: @[];
 
-    // 枚举完成后再构建名称表：此时数据库已被定位，wq_display_name 能拿到真名。
-    // 先清掉上次定位失败留下的 24 小时冷却，否则新版本装上后名称库仍被锁住。
+    // 关键：iOS 26 上名称库只认「记住的数据库路径」。WQFiles 靠启动时的完整扫描
+    // 把 csstore 位置记住，所以 wq_display_name 能拿到真名；我们这个页面从没做过
+    // 完整扫描，记住的路径为空 → wq_load_display_names 拿空表 → 只剩 Bundle ID。
+    // 这里同步定位一次数据库（同 WQFiles 后台发现用的有界 inode 搜索，最多 20 秒）。
+    // 必须先清掉「发现失败」的 24 小时冷却，否则一次失败后一整天都不会再试。
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:@"WQLaunchServicesDiscoveryMissedAt"];
     wq_display_names_reset_miss();
+    if (!wq_display_names_loaded()) (void)wq_ensure_ls_store_for_names();
     (void)SLWorkspaceDisplayNames(NO);
     if (!wq_display_names_loaded()) wq_load_display_names();
     // 名称库可能整个加载失败，这里预热磁盘直读兜底（带 TTL，重复进入不会重扫）。

@@ -14,7 +14,9 @@ final class WQFilesIconCache {
     }
 
     func cached(_ bundleID: String) -> UIImage? {
-        cache.object(forKey: bundleID as NSString)
+        guard let hit = cache.object(forKey: bundleID as NSString) else { return nil }
+        // 旧版本把「灰色占位 PNG」写进了结果，命中时再判一次：近似纯灰就当没读到。
+        return WQFilesIconCache.isPlaceholder(hit) ? nil : hit
     }
 
     func image(for bundleID: String) async -> UIImage? {
@@ -23,7 +25,10 @@ final class WQFilesIconCache {
             queue.async {
                 let image: UIImage? = autoreleasepool {
                     guard let data = SLCrossAppAccess.iconPNG(forBundleID: bundleID) else { return nil }
-                    return UIImage(data: data, scale: 2)
+                    guard let image = UIImage(data: data, scale: 2) else { return nil }
+                    // 解析出来的若是近似纯灰的占位图，一律按「未读到真图标」处理，
+                    // 让上层显示「灰色方块 + 白色齿轮」。
+                    return WQFilesIconCache.isPlaceholder(image) ? nil : image
                 }
                 if let image {
                     self.cache.setObject(image, forKey: bundleID as NSString)
@@ -31,6 +36,44 @@ final class WQFilesIconCache {
                 continuation.resume(returning: image)
             }
         }
+    }
+
+    /// 判断一张图标是不是无内容的灰色占位：缩小到 8×8，逐像素看
+    /// ① 是否近似灰阶（R/G/B 差值很小）② 亮度是否集中在一个中灰区间。
+    /// 真图标几乎都有明显色彩或明暗结构，不会被误判。
+    fileprivate static func isPlaceholder(_ image: UIImage) -> Bool {
+        let side = 8
+        let count = side * side
+        // 明确申请 RGBA + 8bit 的位图上下文，保证字节序可预测。
+        var pixels = [UInt8](repeating: 0, count: count * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(data: &pixels,
+                                      width: side, height: side,
+                                      bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: colorSpace,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return false
+        }
+        context.draw(image.cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        var grayish = 0
+        var colored = 0
+        for i in 0..<count {
+            let offset = i * 4
+            let r = Int(pixels[offset])
+            let g = Int(pixels[offset + 1])
+            let b = Int(pixels[offset + 2])
+            let a = Int(pixels[offset + 3])
+            if a < 8 { continue }
+            let max = Swift.max(r, g, b)
+            let min = Swift.min(r, g, b)
+            // 通道差 > 18 视为有明显色彩（真图标）。
+            if max - min > 18 { colored += 1 } else { grayish += 1 }
+        }
+        // 采样到足够多的彩色像素 → 真图标。
+        if colored >= 3 { return false }
+        // 全灰阶无色彩 → 占位灰块，按未读到真图标处理。
+        return grayish > 0
     }
 }
 
@@ -44,7 +87,7 @@ struct WQFilesAppIcon: View {
 
     var body: some View {
         ZStack {
-            // 占位底色用中灰，保证白色齿轮有足够对比度（浅灰 #9A9AA1 上齿轮几乎看不见）。
+            // 占位底色用中灰，保证白色齿轮有足够对比度。
             RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
                 .fill(Color(hex: "#8A8A90"))
 
@@ -57,9 +100,9 @@ struct WQFilesAppIcon: View {
             } else {
                 // 真图标读不到时显示灰色方块 + 白色齿轮（不是彩色渐变）。
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: size * 0.5, weight: .semibold))
+                    .font(.system(size: size * 0.52, weight: .bold))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.15), radius: 0.5, x: 0, y: 0.5)
+                    .shadow(color: .black.opacity(0.25), radius: 1, x: 0, y: 0.5)
             }
         }
         .frame(width: size, height: size)

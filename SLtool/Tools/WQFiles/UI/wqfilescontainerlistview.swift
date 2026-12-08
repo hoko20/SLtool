@@ -30,14 +30,6 @@ struct WQFilesContainerListView: View {
         case nameAsc = "名称升序"
         case nameDesc = "名称降序"
         case pathAsc = "路径升序"
-
-        var icon: String {
-            switch self {
-            case .nameAsc: return "a.z"
-            case .nameDesc: return "z.a"
-            case .pathAsc: return "folder"
-            }
-        }
     }
 
     private struct ChildRoute: Identifiable, Hashable {
@@ -137,14 +129,23 @@ struct WQFilesContainerListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("排序", selection: $sortOrder) {
-                        ForEach(SortOrder.allCases, id: \.self) { order in
-                            Label(order.rawValue, systemImage: order.icon).tag(order)
+                    ForEach(SortOrder.allCases, id: \.self) { order in
+                        Button {
+                            sortOrder = order
+                        } label: {
+                            // 文案在前，选中标记放在最后（系统 Picker inline 会把 ✓ 放最前）。
+                            HStack(spacing: 8) {
+                                Text(order.rawValue)
+                                Spacer(minLength: 12)
+                                if order == sortOrder {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                            }
                         }
                     }
-                    .pickerStyle(.inline)
                 } label: {
-                    Image(systemName: "arrow.down.circle")
+                    Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(WQPalette.ink)
                 }
