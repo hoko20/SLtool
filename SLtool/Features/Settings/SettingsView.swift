@@ -3,8 +3,6 @@ import SideSign
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showSignIn = false
-    @State private var confirmSignOut = false
 
     var body: some View {
         NavigationStack {
@@ -31,128 +29,48 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
             .navigationTitle("设置")
-            .sheet(isPresented: $showSignIn) { SignInView() }
-            .overlay {
-                if confirmSignOut {
-                    SLConfirmDialog(title: "退出当前 Apple ID？",
-                                    message: "已安装的应用仍然保留，但需要重新登录才能刷新。授权文件不会被删除。",
-                                    confirmTitle: "退出",
-                                    confirmRole: .destructive) {
-                        model.signOut()
-                        confirmSignOut = false
-                    } onCancel: {
-                        confirmSignOut = false
-                    }
-                }
-            }
         }
     }
 
+    /// 账号只保留一张卡片：点击直接进「账号与授权」。
+    /// 登录 / 添加账号 / 切换团队 / 退出登录都在那一页完成，设置页不再平铺这些按钮。
     private var accountSection: some View {
         Section {
-            if let account = model.account {
+            NavigationLink {
+                AccountCenterView()
+            } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "person.fill")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(SLTheme.accent)
                         .frame(width: 30, height: 30)
-                        .background(SLTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .background(SLTheme.accent.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(account.displayName)
+                        Text(model.account?.displayName ?? "未登录")
                             .font(.system(size: 14, weight: .medium))
-                        Text(account.account.appleID)
+                            .foregroundStyle(.primary)
+                        Text(model.account?.account.appleID ?? "登录后才能安装与刷新应用")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
 
                     Spacer(minLength: 6)
 
-                    Text(model.sessionCheck.text)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(sessionColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(sessionColor.opacity(0.14), in: Capsule())
+                    if model.account != nil {
+                        Text(model.sessionCheck.text)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(sessionColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(sessionColor.opacity(0.14), in: Capsule())
+                    }
                 }
                 .padding(.vertical, 4)
-
-                teamRow(account: account)
-
-                NavigationLink {
-                    AccountCenterView()
-                } label: {
-                    SLRow(icon: "key.viewfinder",
-                          title: "账号与授权",
-                          subtitle: "已保存 \(model.vaultEntries.count) 个 Apple ID · 切换 / 导入 / 导出")
-                }
-
-                // 添加账号：登录成功后自动存进保险库，当前账号不会丢
-                Button {
-                    showSignIn = true
-                } label: {
-                    SLRow(icon: "person.crop.circle.badge.plus",
-                          title: "添加其它 Apple ID",
-                          subtitle: "登录后自动存入保险库，当前账号仍保留",
-                          showsChevron: false)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    confirmSignOut = true
-                } label: {
-                    SLRow(icon: "rectangle.portrait.and.arrow.right",
-                          tint: SLTheme.danger,
-                          title: "退出登录",
-                          showsChevron: false)
-                }
-                .buttonStyle(.plain)
-            } else {
-                SLRow(icon: "person.crop.circle",
-                      title: "未登录",
-                      subtitle: "登录后才能安装与刷新应用",
-                      showsChevron: false)
-
-                Button {
-                    showSignIn = true
-                } label: {
-                    SLRow(icon: "person.crop.circle.badge.plus",
-                          title: "登录 Apple ID",
-                          showsChevron: false)
-                }
-                .buttonStyle(.plain)
-
-                NavigationLink {
-                    AccountCenterView()
-                } label: {
-                    SLRow(icon: "key.viewfinder",
-                          title: "账号与授权",
-                          subtitle: "导入已有授权文件，或恢复保存过的账号")
-                }
             }
         } header: {
             Text("账号")
-        }
-    }
-
-    private func teamRow(account: AccountState) -> some View {
-        Menu {
-            ForEach(account.teams, id: \.identifier) { team in
-                Button {
-                    model.switchTeam(team)
-                } label: {
-                    if team.identifier == account.team.identifier {
-                        Label(team.name, systemImage: "checkmark")
-                    } else {
-                        Text(team.name)
-                    }
-                }
-            }
-        } label: {
-            SLRow(icon: "person.2.fill",
-                  title: "开发团队",
-                  subtitle: account.team.type == .free ? "免费账号 · 7 天有效期" : "付费账号",
-                  value: account.team.name)
         }
     }
 

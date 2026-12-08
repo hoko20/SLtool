@@ -24,12 +24,14 @@ struct AccountCenterView: View {
 
     /// 删除 / 清除这类不可逆操作统一走确认弹窗
     private enum PendingAction: Identifiable {
+        case signOut
         case clearPassword(String)
         case deleteArchive
         case deleteVault(AccountVaultEntry)
 
         var id: String {
             switch self {
+            case .signOut: return "signOut"
             case .clearPassword: return "clearPassword"
             case .deleteArchive: return "deleteArchive"
             case .deleteVault(let entry): return "deleteVault-\(entry.id)"
@@ -38,6 +40,7 @@ struct AccountCenterView: View {
 
         var title: String {
             switch self {
+            case .signOut: return "退出当前 Apple ID？"
             case .clearPassword: return "清除本机保存的密码？"
             case .deleteArchive: return "删除授权文件？"
             case .deleteVault(let entry): return "删除 \(entry.appleID)？"
@@ -46,6 +49,8 @@ struct AccountCenterView: View {
 
         var message: String {
             switch self {
+            case .signOut:
+                return "已安装的应用仍然保留，但需要重新登录才能刷新。授权文件和保险库里的账号都不会删除。"
             case .clearPassword:
                 return "清除后无法自动续期，登录过期时需要手动重新登录。不会退出当前登录，也不影响保险库里的账号。"
             case .deleteArchive:
@@ -57,6 +62,7 @@ struct AccountCenterView: View {
 
         var confirmTitle: String {
             switch self {
+            case .signOut: return "退出"
             case .clearPassword: return "清除"
             case .deleteArchive: return "删除"
             case .deleteVault: return "删除"
@@ -205,6 +211,20 @@ struct AccountCenterView: View {
                                   subtitle: "未保存，令牌过期时需要重新登录一次",
                                   showsChevron: false)
                         }
+
+                        Divider()
+
+                        // 退出登录收进账号中心：设置页只保留一张账号卡片，不再平铺这个按钮
+                        Button {
+                            pending = .signOut
+                        } label: {
+                            SLRow(icon: "rectangle.portrait.and.arrow.right",
+                                  tint: SLTheme.danger,
+                                  title: "退出登录",
+                                  subtitle: "应用会保留，重新登录即可继续刷新",
+                                  showsChevron: false)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             } else {
@@ -466,6 +486,9 @@ struct AccountCenterView: View {
 
     private func perform(_ action: PendingAction) {
         switch action {
+        case .signOut:
+            model.signOut()
+            shareURL = nil
         case .clearPassword(let appleID):
             CredentialVault.delete(appleID: appleID)
             AccountVault.setPassword("", for: appleID)
