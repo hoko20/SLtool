@@ -447,8 +447,8 @@ private struct VoicePlayerView: View {
                     player = p
                     status = .ready
                 }
-            case .failure(let message):
-                await MainActor.run { status = .failed(message) }
+            case .failure(let error):
+                await MainActor.run { status = .failed(error.localizedDescription) }
             }
         }
         .onDisappear {

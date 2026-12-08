@@ -216,8 +216,8 @@ struct AudioConvertView: View {
                     added.append(ConvertEntry(sourceName: url.lastPathComponent,
                                               wavURL: converted.wavURL,
                                               durationText: dur))
-                case .failure(let message):
-                    errors.append("\(url.lastPathComponent)：\(message)")
+                case .failure(let error):
+                    errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
             }
             await MainActor.run {

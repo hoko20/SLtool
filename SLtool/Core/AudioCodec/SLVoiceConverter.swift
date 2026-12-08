@@ -20,6 +20,13 @@ enum SLVoiceConverter {
         init(wavURL: URL) { self.wavURL = wavURL }
     }
 
+    /// Result 的 Failure 必须是 Error；用本地化描述承载提示文案。
+    struct VoiceError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+        init(_ message: String) { self.message = message }
+    }
+
     private static let cacheDir: URL = {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("SLVoiceCache", isDirectory: true)
@@ -50,7 +57,7 @@ enum SLVoiceConverter {
 
     /// 把语音文件转成可播放的 WAV。结果落磁盘缓存，重复调用直接复用。
     /// 返回 nil 表示无法转换（格式不支持或解码失败），并给出原因。
-    static func convert(_ url: URL) async -> Result<ConvertResult, String> {
+    static func convert(_ url: URL) async -> Result<ConvertResult, VoiceError> {
         let cacheURL = cacheDir.appendingPathComponent(cacheKey(for: url))
         if FileManager.default.fileExists(atPath: cacheURL.path) {
             return .success(ConvertResult(wavURL: cacheURL))
@@ -58,16 +65,16 @@ enum SLVoiceConverter {
 
         let source = url
         let cacheTarget = cacheURL
-        return await Task.detached(priority: .userInitiated) { () -> Result<ConvertResult, String> in
+        return await Task.detached(priority: .userInitiated) { () -> Result<ConvertResult, VoiceError> in
             guard let data = try? Data(contentsOf: source) else {
-                return .failure("无法读取这个语音文件")
+                return .failure(VoiceError("无法读取这个语音文件"))
             }
             let fmt = Self.detectFormat(data)
             if fmt == .amr {
-                return .failure("这是 AMR 编码的语音，iOS 无法直接解码。请在源 App 里导出为 WAV，或转发 SILK 格式（.aud）后再试。")
+                return .failure(VoiceError("这是 AMR 编码的语音，iOS 无法直接解码。请在源 App 里导出为 WAV，或转发 SILK 格式（.aud）后再试。"))
             }
             if fmt == .unknown {
-                return .failure("无法识别的语音格式（既不是 SILK v3 也不是 AMR）")
+                return .failure(VoiceError("无法识别的语音格式（既不是 SILK v3 也不是 AMR）"))
             }
 
             var outPtr: UnsafeMutablePointer<UInt8>?
@@ -83,7 +90,7 @@ enum SLVoiceConverter {
             }
             guard code == 0, let out = outPtr, outLen > 0 else {
                 if let p = outPtr { SLVoiceFreeWAV(p) }
-                return .failure("语音解码失败（错误码 \(code)），文件可能已损坏或不是微信语音")
+                return .failure(VoiceError("语音解码失败（错误码 \(code)），文件可能已损坏或不是微信语音"))
             }
             defer { SLVoiceFreeWAV(out) }
 
@@ -92,7 +99,7 @@ enum SLVoiceConverter {
                 try wav.write(to: cacheTarget, options: .atomic)
                 return .success(ConvertResult(wavURL: cacheTarget))
             } catch {
-                return .failure("写入转换结果失败：\(error.localizedDescription)")
+                return .failure(VoiceError("写入转换结果失败：\(error.localizedDescription)"))
             }
         }.value
     }
