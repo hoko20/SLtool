@@ -30,6 +30,15 @@ struct WQFilesContainerListView: View {
         case nameAsc = "名称升序"
         case nameDesc = "名称降序"
         case pathAsc = "路径升序"
+
+        // 用 iOS 26 确定存在的 SF Symbol；a.z / z.a 在新系统不渲染。
+        var symbol: String {
+            switch self {
+            case .nameAsc: return "arrow.up"
+            case .nameDesc: return "arrow.down"
+            case .pathAsc: return "folder"
+            }
+        }
     }
 
     private struct ChildRoute: Identifiable, Hashable {
@@ -133,22 +142,23 @@ struct WQFilesContainerListView: View {
                         Button {
                             sortOrder = order
                         } label: {
-                            // 文案在前、✓ 在后。Menu 会压缩 label 里的 Spacer，
-                            // 所以用 AttributedString 把勾选拼进同一段文本，布局稳定。
-                            if order == sortOrder {
-                                Text(attributedSortLabel(order.rawValue))
-                            } else {
-                                Text(order.rawValue)
+                            // 图标在文案前；文案在前、✓ 在最后。Menu 会压缩
+                            // Button label 里的 Spacer，所以勾选拼进文本尾部。
+                            HStack(spacing: 8) {
+                                Image(systemName: order.symbol)
+                                    .frame(width: 18)
+                                if order == sortOrder {
+                                    Text(attributedSortLabel(order.rawValue))
+                                } else {
+                                    Text(order.rawValue)
+                                }
                             }
                         }
                     }
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "arrow.up")
-                        Image(systemName: "arrow.down")
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(WQPalette.ink)
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(WQPalette.ink)
                 }
             }
         }

@@ -16,17 +16,18 @@ struct SLFileEntry: Identifiable, Hashable {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
-    /// 列表副标题：大小 + 修改时间（只显示时分秒）。
+    /// 列表副标题：大小 + 修改时间（带年份）。
     /// 日期格式化器只建一次，滚动时不重复分配。
     private static let detailDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
 
-    /// 文件夹副标题带「文件夹」前缀，同时显示递归大小。
+    /// 文件夹副标题只标「文件夹」，不显示大小（递归算大小会拖慢目录加载；
+    /// 需要时可在长按的信息面板或进入目录后查看）。
     private var detailSizeText: String {
-        isDirectory ? "文件夹 \(sizeText)" : sizeText
+        isDirectory ? "文件夹" : sizeText
     }
 
     var detailText: String {
@@ -55,45 +56,21 @@ struct SLFileEntry: Identifiable, Hashable {
     static func load(in directory: URL, showHidden: Bool) throws -> [SLFileEntry] {
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !showHidden { options.insert(.skipsHiddenFiles) }
+        // 不再读取 totalFileSizeKey，也不递归统计文件夹大小：跨 App 容器里
+        // 递归枚举上千个子项会明显拖慢进目录的速度。文件夹大小改由长按信息面板查看。
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
-                                      .totalFileSizeKey, .contentModificationDateKey]
+                                      .contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory,
                                                                includingPropertiesForKeys: keys,
                                                                options: options)
         return urls.map { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
             let isDir = values?.isDirectory ?? false
-            let bytes = isDir ? directorySize(at: url, values: values) : Int64(values?.fileSize ?? 0)
             return SLFileEntry(url: url,
                                isDirectory: isDir,
-                               size: bytes,
+                               size: Int64(values?.fileSize ?? 0),
                                modified: values?.contentModificationDate)
         }
-    }
-
-    /// 目录真实大小。跨 App 容器里 `totalFileSizeKey` 常常返回 0，
-    /// 因此优先用它，取不到时用 enumerator 递归累加普通文件大小兜底。
-    /// 设访问上限，避免超大目录（如聊天记录）拖慢加载。
-    /// 上限 4000 项：足够给出合理的文件夹大小，又不至于在后台线程耗太久。
-    private static func directorySize(at url: URL, values: URLResourceValues?) -> Int64 {
-        let fast = Int64(values?.totalFileSize ?? 0)
-        if fast > 0 { return fast }
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsPackageDescendants, .skipsHiddenFiles]
-        ) else { return 0 }
-        var total: Int64 = 0
-        var visited = 0
-        for case let child as URL in enumerator {
-            visited += 1
-            if visited > 4000 { break }
-            guard let childValues = try? child.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  childValues.isRegularFile == true else { continue }
-            total += Int64(childValues.fileSize ?? 0)
-        }
-        return total
     }
 
     /// 递归搜索，最多 500 条，避免在大目录里把手机搜卡。

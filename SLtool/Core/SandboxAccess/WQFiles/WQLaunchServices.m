@@ -10,6 +10,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import <sys/stat.h>
+#include <sys/sysctl.h>
 
 #pragma mark - App names from the LaunchServices database
 
@@ -43,6 +44,25 @@ static NSObject *wq_ls_lock(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{ lock = [NSObject new]; });
     return lock;
+}
+
+// Separate lock for the worked-out-layout cache: never use the shared state
+// lock here (the compute below can be slow, and callers hold wq_ls_lock()).
+static NSObject *wq_ls_layout_cache_lock(void)
+{
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    return lock;
+}
+
+// A path as the store writes it, in the form lookups use: no trailing slash
+// (iOS 26 stores one) and /private/var instead of /var. nil stays nil.
+static NSString *wq_ls_clean_path(NSString *path)
+{
+    if ([path hasSuffix:@"/"]) path = [path substringToIndex:path.length - 1];
+    if ([path hasPrefix:@"/var/"]) path = [@"/private" stringByAppendingString:path];
+    return path;
 }
 
 // The regression tests still exercise discovery through the daemon list.
@@ -412,9 +432,9 @@ static NSMutableData *wq_ls_container_path_refs(const uint8_t *b, size_t n)
 
 // The layout hint is diagnostics only: it must stay cheap whatever the store
 // holds (a malformed one can repeat path references everywhere).
-static const NSUInteger kWQLSMaxVoteMatches = 4096;        // references examined
-static const NSUInteger kWQLSMaxVoteSteps = 1u << 20;      // inner-loop steps
-static const NSUInteger kWQLSMaxVoteKeys = 1024;           // distinct (size, offset) pairs
+static const NSUInteger kWQLSMaxVoteMatches = 32768;       // references examined
+static const NSUInteger kWQLSMaxVoteSteps = 1u << 23;      // inner-loop steps
+static const NSUInteger kWQLSMaxVoteKeys = 1u << 16;       // distinct (size, offset) pairs
 
 // Votes for (record size, offset of the container reference). *steps counts
 // the inner-loop work; *cutOff says a budget ended the count early.
@@ -479,6 +499,311 @@ static void wq_ls_log_summary(const uint8_t *b, size_t n, NSData *refData, NSStr
                           (unsigned long)[votes countForObject:key]]];
     }
     wq_log(@"names: layout hint (record size@container offset): %@", [parts componentsJoinedByString:@", "]);
+}
+
+#pragma mark - Auto layout (unknown/new iOS database layout)
+
+// iOS releases after this parser was written can change the csstore record
+// layout, so every fixed layout in kWQLSLayouts stops matching and the name
+// table comes back empty (every app shows its bundle id). The upstream WQ
+// Files project solves this by working the layout out from the data itself:
+// container paths are layout-independent, so votes on (record size, container
+// offset) find the record types, then the bundle-id and name offsets are
+// located by scoring distinct ids / matching Apple's built-in names. The
+// worked-out offsets are remembered per iOS build.
+
+static NSDictionary<NSString *, NSString *> *wq_builtin_names(void);
+static NSString *wq_safe_name(NSString *value);
+
+static BOOL wq_ls_auto_layout_compute(const uint8_t *b, size_t n, size_t heap, NSData *pathRefs,
+                                      NSDictionary **containersOut, NSDictionary **displayOut, NSString **description);
+
+static BOOL wq_ls_auto_layout(const uint8_t *b, size_t n, size_t heap, NSData *pathRefs,
+                              NSDictionary **containersOut, NSDictionary **displayOut, NSString **description)
+{
+    // The name loader and the container scan parse the same store: the work
+    // (a few seconds on a phone) is done once per store contents.
+    static NSData *cachedKey;
+    static NSDictionary *cachedResult;
+    NSMutableData *key = [NSMutableData dataWithBytes:&n length:sizeof(n)];
+    [key appendBytes:b length:MIN(n, (size_t)65536)];
+    if (n > 65536) [key appendBytes:b + n - 65536 length:65536];
+    @synchronized (wq_ls_layout_cache_lock()) {
+        if ([cachedKey isEqualToData:key]) {
+            if (![cachedResult[@"ok"] boolValue]) return NO;
+            if (containersOut) *containersOut = cachedResult[@"containers"];
+            if (displayOut) *displayOut = cachedResult[@"display"];
+            if (description) *description = cachedResult[@"description"];
+            return YES;
+        }
+    }
+    NSDictionary *computedContainers = nil, *computedDisplay = nil;
+    NSString *computedDescription = nil;
+    BOOL ok = wq_ls_auto_layout_compute(b, n, heap, pathRefs, &computedContainers, &computedDisplay, &computedDescription);
+    @synchronized (wq_ls_layout_cache_lock()) {
+        cachedKey = key;
+        cachedResult = ok ? @{ @"ok": @YES, @"containers": computedContainers, @"display": computedDisplay,
+                               @"description": computedDescription } : @{ @"ok": @NO };
+    }
+    if (ok) {
+        if (containersOut) *containersOut = computedContainers;
+        if (displayOut) *displayOut = computedDisplay;
+        if (description) *description = computedDescription;
+    }
+    return ok;
+}
+
+// Records of a given type ((size << 16) | container offset) that point at a
+// container path, collected in one pass; strings those records refer to.
+static NSArray<NSData *> *wq_ls_auto_collect(const uint8_t *b, size_t n, size_t heap, const uint32_t *refs, NSUInteger pathCount,
+                                            NSArray<NSNumber *> *keys, NSMutableDictionary<NSNumber *, NSString *> *strings,
+                                            NSMutableDictionary<NSNumber *, id> *paths)
+{
+    enum { kMaxTypes = 16 };
+    NSUInteger count = MIN(keys.count, (NSUInteger)kMaxTypes);
+    uint32_t sizes[kMaxTypes], coffs[kMaxTypes];
+    NSMutableArray<NSMutableData *> *records = [NSMutableArray new];
+    for (NSUInteger c = 0; c < count; c++) {
+        sizes[c] = (uint32_t)(keys[c].unsignedLongLongValue >> 16);
+        coffs[c] = (uint32_t)(keys[c].unsignedLongLongValue & 0xffff);
+        [records addObject:[NSMutableData new]];
+    }
+    const uint32_t kIDs = kWQLSMaxStringID;
+    uint8_t *need = calloc(kIDs / 8, 1);
+    if (!need) return @[];
+    NSUInteger total = 0;
+    for (size_t o = 0; o + 8 <= n && total < 200000; o += 4) {
+        uint32_t size = wq_rd32(b + o + 4);
+        for (NSUInteger c = 0; c < count; c++) {
+            if (size != sizes[c] || o + 8 + size > n || coffs[c] + 4 > size) continue;
+            uint32_t ref = wq_rd32(b + o + 8 + coffs[c]);
+            if (!ref || (ref & 3) || !bsearch(&ref, refs, pathCount, sizeof(uint32_t), wq_u32_cmp)) continue;
+            uint32_t at = (uint32_t)(o + 8);
+            [records[c] appendBytes:&at length:sizeof(at)];
+            total++;
+            for (uint32_t k = 0; k + 4 <= size; k += 4) {
+                uint32_t r = wq_rd32(b + o + 8 + k);
+                if (r && !(r & 3) && (r >> 2) < kIDs) need[(r >> 2) / 8] |= 1 << ((r >> 2) % 8);
+            }
+        }
+    }
+    for (size_t o = 0; o + 8 <= n && strings.count < kWQLSMaxDecodedStrings; o += 4) {
+        uint32_t sid = wq_rd32(b + o);
+        if (!sid || sid >= kIDs || !(need[sid / 8] & (1 << (sid % 8)))) continue;
+        uint32_t len = wq_rd32(b + o + 4);
+        if (!len || len >= 0x800) continue;
+        BOOL pathShaped = o + 8 < n && b[o + 8] == '/';
+        if (!pathShaped && strings[@(sid)] && o < heap) continue;
+        NSString *str = wq_cs_string(b, n, o);
+        if (!str) continue;
+        if (pathShaped) {
+            if ([str containsString:@"/mobile/Containers/Data/"]) {
+                id previous = paths[@(sid)];
+                if (!previous) paths[@(sid)] = str;
+                else if (![previous isEqual:str]) paths[@(sid)] = NSNull.null;
+            }
+            continue;
+        }
+        if (!strings[@(sid)] || o >= heap) strings[@(sid)] = str;
+    }
+    free(need);
+    return records;
+}
+
+static NSString *wq_ls_os_build(void)
+{
+    char build[64] = {0};
+    size_t len = sizeof(build);
+    return sysctlbyname("kern.osversion", build, &len, NULL, 0) == 0 ? @(build) : @"";
+}
+
+// The worked-out layout of this iOS build, so later launches skip the search.
+static NSString *const kWQLSAutoLayoutKey = @"WQLaunchServicesWorkedOutLayout";
+
+static BOOL wq_ls_auto_layout_compute(const uint8_t *b, size_t n, size_t heap, NSData *pathRefs,
+                                      NSDictionary **containersOut, NSDictionary **displayOut, NSString **description)
+{
+    const uint32_t *refs = pathRefs.bytes;
+    NSUInteger pathCount = pathRefs.length / sizeof(uint32_t);
+    if (pathCount < 20) return NO;
+    NSUInteger minVotes = MAX((NSUInteger)10, pathCount / 50);
+    NSString *osBuild = wq_ls_os_build();
+
+    // A layout worked out before on this iOS build: types with their offsets.
+    NSDictionary *remembered = [NSUserDefaults.standardUserDefaults dictionaryForKey:kWQLSAutoLayoutKey];
+    NSArray<NSDictionary *> *types = nil;
+    BOOL fromMemory = NO;
+    if ([remembered[@"build"] isEqual:osBuild] && [remembered[@"types"] isKindOfClass:NSArray.class]) {
+        types = remembered[@"types"];
+        fromMemory = types.count > 0;
+    }
+
+    NSMutableDictionary<NSNumber *, NSString *> *strings = [NSMutableDictionary new];
+    NSMutableDictionary<NSNumber *, id> *paths = [NSMutableDictionary new];
+    NSArray<NSData *> *candidateRecords = nil;
+    NSArray<NSNumber *> *ranked = nil;
+    if (fromMemory) {
+        NSMutableArray *keys = [NSMutableArray new];
+        for (NSDictionary *t in types) [keys addObject:@([t[@"size"] unsignedLongLongValue] << 16 | [t[@"container"] unsignedLongLongValue])];
+        ranked = keys;
+    } else {
+        BOOL cutOff = NO;
+        NSCountedSet<NSNumber *> *votes = wq_ls_layout_votes(b, n, refs, pathCount, NULL, &cutOff);
+        ranked = [[votes.allObjects filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:
+            ^BOOL(NSNumber *key, NSDictionary *__unused bindings) { return [votes countForObject:key] >= minVotes; }]]
+            sortedArrayUsingComparator:^NSComparisonResult(NSNumber *x, NSNumber *y) {
+                NSUInteger cx = [votes countForObject:x], cy = [votes countForObject:y];
+                return cx > cy ? NSOrderedAscending : cx < cy ? NSOrderedDescending : [x compare:y];
+            }];
+        if (ranked.count > 10) ranked = [ranked subarrayWithRange:NSMakeRange(0, 10)];
+    }
+    if (!ranked.count) return NO;
+    candidateRecords = wq_ls_auto_collect(b, n, heap, refs, pathCount, ranked, strings, paths);
+    if (candidateRecords.count != ranked.count) return NO;
+    NSString *(^pathFor)(uint32_t) = ^NSString *(uint32_t ref) {
+        id path = paths[@(ref >> 2)];
+        if (![path isKindOfClass:NSString.class]) return nil;
+        NSString *clean = wq_ls_clean_path(path);
+        return wq_is_data_container_path(clean) ? clean : nil;
+    };
+    // Container -> bundle id for one record type and bundle id offset.
+    NSMutableDictionary *(^mapFor)(NSUInteger, uint32_t, uint32_t) = ^NSMutableDictionary *(NSUInteger c, uint32_t coff, uint32_t boff) {
+        const uint32_t *at = candidateRecords[c].bytes;
+        NSUInteger count = candidateRecords[c].length / sizeof(uint32_t);
+        NSMutableDictionary<NSString *, id> *map = [NSMutableDictionary new];
+        for (NSUInteger i = 0; i < count; i++) {
+            uint32_t bref = wq_rd32(b + at[i] + boff), cref = wq_rd32(b + at[i] + coff);
+            if (!bref || (bref & 3)) continue;
+            NSString *bid = strings[@(bref >> 2)], *path = pathFor(cref);
+            if (!path || !wq_looks_like_bundle_id(bid)) continue;
+            id known = map[path];
+            if (!known) map[path] = bid;
+            else if (![known isEqual:bid]) map[path] = NSNull.null;
+        }
+        for (NSString *path in map.allKeys) if (map[path] == NSNull.null) [map removeObjectForKey:path];
+        return map;
+    };
+
+    // Per type: the bundle id offset (searched, or remembered).
+    NSMutableArray<NSDictionary *> *results = [NSMutableArray new];
+    for (NSUInteger c = 0; c < ranked.count; c++) {
+        uint32_t size = (uint32_t)(ranked[c].unsignedLongLongValue >> 16), coff = (uint32_t)(ranked[c].unsignedLongLongValue & 0xffff);
+        NSDictionary *best = nil;
+        if (fromMemory) {
+            uint32_t boff = [types[c][@"bundle"] unsignedIntValue];
+            if (boff + 4 > size) continue;
+            NSMutableDictionary *map = mapFor(c, coff, boff);
+            best = @{ @"map": map, @"distinct": @([NSSet setWithArray:map.allValues].count), @"size": @(size), @"container": @(coff),
+                      @"bundle": @(boff), @"index": @(c), @"name": types[c][@"name"] ?: @(-1), @"used": types[c][@"used"] ?: @NO };
+        } else {
+            for (uint32_t boff = 0; boff + 4 <= size; boff += 4) {
+                if (boff == coff) continue;
+                NSMutableDictionary *map = mapFor(c, coff, boff);
+                NSUInteger distinct = [NSSet setWithArray:map.allValues].count;
+                if (distinct * 10 < map.count * 9) continue;
+                if (distinct > [best[@"distinct"] unsignedIntegerValue])
+                    best = @{ @"map": map, @"distinct": @(distinct), @"size": @(size), @"container": @(coff), @"bundle": @(boff), @"index": @(c) };
+            }
+        }
+        if (best && [best[@"map"] count] >= minVotes) [results addObject:best];
+    }
+    [results sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+        NSUInteger cx = [x[@"map"] count], cy = [y[@"map"] count];
+        return cx > cy ? NSOrderedAscending : cx < cy ? NSOrderedDescending : NSOrderedSame;
+    }];
+    if (!results.count) {
+        if (fromMemory) [NSUserDefaults.standardUserDefaults removeObjectForKey:kWQLSAutoLayoutKey];
+        return NO;
+    }
+
+    // Plausibility: the best one or two types must map at least half the paths.
+    NSMutableDictionary<NSString *, id> *containers = [results[0][@"map"] mutableCopy];
+    NSMutableArray<NSDictionary *> *used = [NSMutableArray arrayWithObject:results[0]];
+    for (NSUInteger r = 1; r < results.count && used.count < 2; r++) {
+        NSDictionary *other = results[r];
+        if ([other[@"size"] isEqual:results[0][@"size"]]) continue;
+        NSUInteger added = 0, conflicts = 0;
+        NSDictionary *map = other[@"map"];
+        for (NSString *path in map) {
+            id known = containers[path];
+            if (!known) added++;
+            else if (![known isEqual:map[path]]) conflicts++;
+        }
+        if (conflicts * 20 > map.count || added < minVotes) continue;
+        for (NSString *path in map) {
+            id known = containers[path];
+            if (!known) containers[path] = map[path];
+            else if (![known isEqual:map[path]]) containers[path] = NSNull.null;
+        }
+        [used addObject:other];
+    }
+    for (NSString *path in containers.allKeys) if (containers[path] == NSNull.null) [containers removeObjectForKey:path];
+    if (containers.count * 2 < pathCount) {
+        if (fromMemory) [NSUserDefaults.standardUserDefaults removeObjectForKey:kWQLSAutoLayoutKey];
+        return NO;
+    }
+
+    // Names: per type, the offset whose string is a known Apple app name.
+    NSDictionary<NSString *, NSString *> *builtin = wq_builtin_names();
+    NSMutableDictionary<NSString *, NSString *> *display = [NSMutableDictionary new];
+    NSMutableArray<NSString *> *parts = [NSMutableArray new];
+    NSMutableArray<NSDictionary *> *rememberTypes = [NSMutableArray new];
+    for (NSDictionary *result in results) {
+        NSUInteger c = [result[@"index"] unsignedIntegerValue];
+        uint32_t size = [result[@"size"] unsignedIntValue], boff = [result[@"bundle"] unsignedIntValue];
+        const uint32_t *at = candidateRecords[c].bytes;
+        NSUInteger count = candidateRecords[c].length / sizeof(uint32_t);
+        int64_t bestName = -1;
+        NSUInteger bestMatches = 0;
+        int64_t rememberedName = fromMemory ? [result[@"name"] longLongValue] : -1;
+        for (uint32_t noff = 0; noff + 4 <= size; noff += 4) {
+            if (noff == boff) continue;
+            if (fromMemory && (int64_t)noff != rememberedName) continue;
+            NSUInteger matches = 0;
+            for (NSUInteger i = 0; i < count; i++) {
+                uint32_t bref = wq_rd32(b + at[i] + boff), nref = wq_rd32(b + at[i] + noff);
+                if ((bref & 3) || (nref & 3) || !nref) continue;
+                NSString *known = builtin[strings[@(bref >> 2)] ?: @""];
+                if (known && [strings[@(nref >> 2)] isEqualToString:known]) matches++;
+            }
+            if (matches > bestMatches) { bestMatches = matches; bestName = noff; }
+        }
+        BOOL named = bestMatches >= 3;
+        if (named) {
+            for (NSUInteger i = 0; i < count; i++) {
+                uint32_t bref = wq_rd32(b + at[i] + boff), nref = wq_rd32(b + at[i] + (uint32_t)bestName);
+                if ((bref & 3) || (nref & 3) || !nref) continue;
+                NSString *bid = strings[@(bref >> 2)], *name = wq_safe_name(strings[@(nref >> 2)]);
+                if (wq_looks_like_bundle_id(bid) && name && !display[bid]) display[bid] = name;
+            }
+        }
+        BOOL isUsed = [used containsObject:result];
+        if (isUsed || named) {
+            [parts addObject:[NSString stringWithFormat:@"0x%x-byte records (container +0x%x, bundle id +0x%x, name %@): %lu",
+                              size, [result[@"container"] unsignedIntValue], boff,
+                              named ? [NSString stringWithFormat:@"+0x%llx", bestName] : @"not found",
+                              (unsigned long)[result[@"map"] count]]];
+            [rememberTypes addObject:@{ @"size": @(size), @"container": result[@"container"], @"bundle": @(boff),
+                                        @"name": @(named ? bestName : -1), @"used": @(isUsed) }];
+        }
+    }
+    if (!fromMemory)
+        [NSUserDefaults.standardUserDefaults setObject:@{ @"build": osBuild, @"types": rememberTypes } forKey:kWQLSAutoLayoutKey];
+    // Container list: every data container path these records point at, no
+    // app attached (NSNull). Identity still comes from the folder's own id.
+    NSMutableDictionary<NSString *, id> *listed = [NSMutableDictionary new];
+    for (id path in paths.allValues) {
+        if (![path isKindOfClass:NSString.class]) continue;
+        NSString *clean = wq_ls_clean_path(path);
+        if (wq_is_data_container_path(clean)) listed[clean] = NSNull.null;
+    }
+    if (containersOut) *containersOut = [listed copy];
+    if (displayOut) *displayOut = [display copy];
+    if (description) *description = [NSString stringWithFormat:@"%@%@; %lu of %lu container paths, %lu names",
+                                      fromMemory ? @"(remembered for this iOS build) " : @"",
+                                      [parts componentsJoinedByString:@" + "], (unsigned long)containers.count,
+                                      (unsigned long)pathCount, (unsigned long)display.count];
+    return YES;
 }
 
 static BOOL wq_parse_ls_store(NSData *data, NSDictionary **displayOut,
@@ -603,7 +928,18 @@ static BOOL wq_parse_ls_store(NSData *data, NSDictionary **displayOut,
         anyPlugins += layoutPlugins[l].length / (2 * sizeof(uint32_t));
     }
     if (!anyRecords) {
-        wq_ls_log_summary(b, n, wq_ls_container_path_refs(b, n), @"none", 0, anyPlugins, 0, 0);
+        NSData *refs = wq_ls_container_path_refs(b, n);
+        wq_ls_log_summary(b, n, refs, @"none", 0, anyPlugins, 0, 0);
+        NSDictionary *autoContainers = nil, *autoDisplay = nil;
+        NSString *autoDescription = nil;
+        if (wq_ls_auto_layout(b, n, heap, refs, &autoContainers, &autoDisplay, &autoDescription)) {
+            wq_log(@"names: unknown layout worked out from the store: %@", autoDescription);
+            if (displayOut) *displayOut = autoDisplay;
+            if (bundleNameOut) *bundleNameOut = @{};
+            if (containersOut) *containersOut = autoContainers;   // paths only, no identities
+            if (bundlePathsOut) *bundlePathsOut = @{};
+            return YES;
+        }
         wq_log(@"names: LaunchServices store contains no bundle records");
         return NO;
     }
@@ -692,8 +1028,18 @@ static BOOL wq_parse_ls_store(NSData *data, NSDictionary **displayOut,
     NSUInteger storePaths = pathRefs.length / sizeof(uint32_t);
     if (storePaths >= 20 && containers.count * 2 < storePaths) {
         if (newSummary)
-            wq_log(@"names: layout %s maps only %lu of %lu container paths; this iOS version's database layout isn't known, so it isn't used",
+            wq_log(@"names: layout %s maps only %lu of %lu container paths; trying auto layout",
                    kWQLSLayouts[chosen].label, (unsigned long)containers.count, (unsigned long)storePaths);
+        NSDictionary *autoContainers = nil, *autoDisplay = nil;
+        NSString *autoDescription = nil;
+        if (wq_ls_auto_layout(b, n, heap, pathRefs, &autoContainers, &autoDisplay, &autoDescription)) {
+            wq_log(@"names: unknown layout worked out from the store: %@", autoDescription);
+            if (bundlePathsOut) *bundlePathsOut = @{};
+            if (displayOut) *displayOut = autoDisplay;
+            if (bundleNameOut) *bundleNameOut = @{};
+            if (containersOut) *containersOut = autoContainers;
+            return YES;
+        }
         return NO;
     }
     if (bundlePathsOut) *bundlePathsOut = [bundlePaths copy];
