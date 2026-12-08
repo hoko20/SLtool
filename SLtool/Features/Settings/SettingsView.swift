@@ -3,6 +3,8 @@ import SideSign
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
+    /// 「账号」标题右侧的添加账号按钮：直接拉起登录，登录后自动存入保险库。
+    @State private var showSignIn = false
 
     var body: some View {
         NavigationStack {
@@ -29,6 +31,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
             .navigationTitle("设置")
+            .sheet(isPresented: $showSignIn) { SignInView() }
         }
     }
 
@@ -70,7 +73,21 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
             }
         } header: {
-            Text("账号")
+            HStack {
+                Text("账号")
+                Spacer(minLength: 8)
+                Button {
+                    showSignIn = true
+                } label: {
+                    Image(systemName: "person.crop.circle.badge.plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+                        .frame(width: 26, height: 26)
+                        .background(SLTheme.accent.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

@@ -363,11 +363,17 @@ struct MyAppsView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "shippingbox.fill")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(12)
-                    .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                // 右上角立方体：账号中心快捷入口，点一下直接进「账号与授权」。
+                NavigationLink {
+                    AccountCenterView()
+                } label: {
+                    Image(systemName: "shippingbox.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(12)
+                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 8) {
