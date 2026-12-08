@@ -5,6 +5,8 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     /// 「账号」标题右侧的添加账号按钮：直接拉起登录，登录后自动存入保险库。
     @State private var showSignIn = false
+    /// 沙盒访问日志弹窗：状态放在稳定的根视图，避免 List cell 重建导致弹出后自动关闭。
+    @State private var showSandboxLog = false
 
     var body: some View {
         NavigationStack {
@@ -23,6 +25,7 @@ struct SettingsView: View {
             .background(SLTheme.background)
             .navigationTitle("设置")
             .sheet(isPresented: $showSignIn) { SignInView() }
+            .sheet(isPresented: $showSandboxLog) { SandboxAccessLogView() }
             .sandboxHealthHosting(SandboxHealthStore.shared)
             .task {
                 await SandboxHealthStore.shared.loadIfNeeded()
@@ -329,7 +332,7 @@ struct SettingsView: View {
             capabilityRow(icon: "doc.text.magnifyingglass",
                           tint: Color(red: 0.20, green: 0.68, blue: 0.60),
                           title: "查看器 / 编辑器",
-                          detail: "文本编辑、图片、视频、plist、SQLite")
+                          detail: "文本编辑、图片、音频、视频、plist、SQLite")
             capabilityRow(icon: "wifi",
                           tint: Color(red: 0.95, green: 0.52, blue: 0.24),
                           title: "Wi-Fi 共享",
@@ -339,7 +342,7 @@ struct SettingsView: View {
             capabilityRow(icon: "shippingbox.fill",
                           tint: Color(red: 0.42, green: 0.36, blue: 0.86),
                           title: "沙盒容器访问",
-                          detail: "检查 / 重置 / 日志 · WQFiles 与替换文件共用")
+                          detail: "检查 / 重置 / 日志 · APP 应用与语音转发共用")
         } header: {
             Text("共享能力")
         } footer: {
@@ -350,7 +353,7 @@ struct SettingsView: View {
 
     /// 沙盒检查卡片 + 说明：直接铺在设置页，和检查中心复用同一份状态。
     private var sandboxHealthSection: some View {
-        SandboxHealthContent()
+        SandboxHealthContent { showSandboxLog = true }
     }
 
 
@@ -416,15 +419,18 @@ struct SettingsView: View {
         }
     }
 
-    /// 关于固定在最下方，版本号并入这一组。
+    /// 关于固定在最下方。版本号放 footer，不再占一个 cell，
+    /// 避免版本号那行与卡片之间出现割裂和多余的分隔线。
     private var aboutSection: some View {
-        Section("关于") {
+        Section {
             NavigationLink {
                 AboutView()
             } label: {
                 SLRow(icon: "info.circle", title: "关于 SLtool", subtitle: "版本与说明")
             }
-
+        } header: {
+            Text("关于")
+        } footer: {
             HStack {
                 Spacer()
                 Text("SLtool \(AppVersion.marketing) (\(AppVersion.build))")
@@ -432,7 +438,6 @@ struct SettingsView: View {
                     .foregroundStyle(.tertiary)
                 Spacer()
             }
-            .listRowBackground(Color.clear)
         }
     }
 }

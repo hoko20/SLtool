@@ -10,10 +10,12 @@ import SwiftUI
 /// 设置页的共享能力区也直接铺开同一份内容，两处结论永远一致。
 struct SandboxAccessView: View {
     @ObservedObject private var store = SandboxHealthStore.shared
+    /// 日志弹窗状态放在页面根层，不在 List cell 里，避免刷新时自动关闭。
+    @State private var showLog = false
 
     var body: some View {
         List {
-            SandboxHealthContent()
+            SandboxHealthContent { showLog = true }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -33,6 +35,7 @@ struct SandboxAccessView: View {
         .task {
             await store.loadIfNeeded()
         }
+        .sheet(isPresented: $showLog) { SandboxAccessLogView() }
         .sandboxHealthHosting(store)
     }
 }

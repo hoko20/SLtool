@@ -5,12 +5,13 @@ import SwiftUI
 /// 设置页的共享能力区直接铺开这份内容，沙盒检查中心也复用它；
 /// 两者绑定同一个 `SandboxHealthStore.shared`，扫描结果与进度只维护一份。
 ///
-/// 日志弹窗、失败提示都是**本视图的局部状态**，不放在共享 store 里：
-/// 共享 `showLog` 会让设置页与 WQFiles 检查中心同时响应同一个开关，
-/// 出现「一直弹」或「点了不弹」的串台问题。
+/// 日志弹窗由承载页面提供 `onLog` 回调：
+/// 不能把 sheet 的 `@State` 放在本视图里——它被嵌进 `List` 的 cell，
+/// 检查心跳刷新时 cell 会被重建、`@State` 归零，表现为「点日志弹出后又自己关」。
+/// 状态提到稳定的承载页后，两个入口各自独立，也不会串台。
 struct SandboxHealthContent: View {
     @ObservedObject private var store = SandboxHealthStore.shared
-    @State private var showLog = false
+    var onLog: (() -> Void)? = nil
 
     var body: some View {
         Group {
@@ -22,7 +23,7 @@ struct SandboxHealthContent: View {
                                   scanTotal: store.scanTotal,
                                   onCheck: { Task { await store.refresh() } },
                                   onReset: { store.resetCache() },
-                                  onLog: { showLog = true })
+                                  onLog: { onLog?() })
                     .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                     .listRowBackground(Color.clear)
             } header: {
@@ -48,9 +49,6 @@ struct SandboxHealthContent: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
-        }
-        .sheet(isPresented: $showLog) {
-            SandboxAccessLogView()
         }
     }
 }

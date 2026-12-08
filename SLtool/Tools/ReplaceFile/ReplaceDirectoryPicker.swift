@@ -77,7 +77,7 @@ struct ReplaceDirectoryPicker: View {
                 pathCard
 
                 if !favorites.isEmpty {
-                    section("WQFiles 收藏") {
+                    section("已收藏目录") {
                         ForEach(favorites) { item in
                             quickRow(title: item.title, path: item.path, icon: "star.fill")
                         }

@@ -129,7 +129,7 @@ struct ReplaceFileView: View {
                 .buttonStyle(.plain)
 
                 if introExpanded {
-                    Text("① 选目标目录（可浏览 App 容器或用 WQFiles 收藏），只列 *.aud_tmp   ② 选源音频（沙盒目录 / 导入单文件或 zip / ipa）   ③ 确认后只替换内容，目标文件名保持原样。原文件会自动备份。")
+                    Text("① 选目标目录（可浏览 App 容器或已收藏目录），只列 *.aud_tmp   ② 选源音频（沙盒目录 / 导入单文件或 zip / ipa）   ③ 确认后只替换内容，目标文件名保持原样。原文件会自动备份。")
                         .font(.system(size: 12))
                         .foregroundStyle(WQPalette.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -149,7 +149,7 @@ struct ReplaceFileView: View {
                     Button { pickTarget = true } label: {
                         directoryRow(icon: "folder.badge.minus",
                                      title: model.targetDir == nil ? "选择目标目录" : model.targetDirTitle,
-                                     subtitle: model.targetDir ?? "可浏览任意 App 容器或 WQFiles 收藏目录")
+                                     subtitle: model.targetDir ?? "可浏览任意 App 容器或已收藏目录")
                     }
                     .buttonStyle(.plain)
 

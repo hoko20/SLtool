@@ -24,7 +24,7 @@ struct SLFilePreviewView: View {
     @State private var shareItems: [URL] = []
 
     enum Kind: Equatable {
-        case loading, text, plistBinary, image, media, sqlite, binary, quicklook, failed
+        case loading, text, plistBinary, image, media, voice, sqlite, binary, quicklook, failed
     }
 
     private var isEdited: Bool { kind == .text && text != originalText }
@@ -43,8 +43,9 @@ struct SLFilePreviewView: View {
                 case .image:
                     imageView
                 case .media:
-                    VideoPlayer(player: AVPlayer(url: url))
-                        .ignoresSafeArea(edges: .bottom)
+                    AudioPlayerView(url: url)
+                case .voice:
+                    VoicePlayerView(url: url)
                 case .sqlite:
                     SLSQLiteView(url: url)
                 case .binary:
@@ -219,7 +220,12 @@ struct SLFilePreviewView: View {
         if ["png", "jpg", "jpeg", "heic", "gif", "webp", "tiff"].contains(ext) {
             return Inspected(kind: .image)
         }
-        if ["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aac", "flac"].contains(ext) {
+        // 微信语音（SILK v3 / AMR）不能直接用系统播放器，走内置解码转换。
+        if SLVoiceConverter.voiceExtensions.contains(ext) {
+            return Inspected(kind: .voice)
+        }
+        if ["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aac", "flac",
+            "aiff", "aif", "caf", "ogg", "opus", "amr"].contains(ext) {
             return Inspected(kind: .media)
         }
         if ["sqlite", "db", "sqlite3"].contains(ext) || hasSQLiteHeader(url) {
@@ -351,6 +357,103 @@ struct SLFilePreviewView: View {
                         withAnimation { self.toast = nil }
                     }
             }
+        }
+    }
+}
+
+// MARK: - 音频 / 语音播放
+
+/// 常规音频与视频：持有稳定的 AVPlayer，避免视图重建导致播放中断。
+private struct AudioPlayerView: View {
+    let url: URL
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player)
+                    .ignoresSafeArea(edges: .bottom)
+            } else {
+                ProgressView("正在加载…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: url) {
+            let p = AVPlayer(url: url)
+            await MainActor.run { player = p }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
+/// 微信语音：先把 SILK 解码成 WAV，再交给系统播放器播放。
+/// 解码在后台进行，结果落磁盘缓存，重复打开不会反复解码。
+private struct VoicePlayerView: View {
+    let url: URL
+    @State private var player: AVPlayer?
+    @State private var status: Status = .converting
+
+    private enum Status {
+        case converting, ready, failed(String)
+    }
+
+    var body: some View {
+        Group {
+            switch status {
+            case .converting:
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在转换语音…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                    Text("首次转换需要解码，之后会直接播放缓存。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .ready:
+                if let player {
+                    VStack(spacing: 0) {
+                        VideoPlayer(player: player)
+                            .frame(height: 180)
+                        VStack(spacing: 6) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 30))
+                                .foregroundStyle(SLTheme.accent)
+                            Text("微信语音 · 已转换为可播放音频")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 24)
+                        Spacer()
+                    }
+                }
+            case .failed(let message):
+                SLEmptyState(icon: "exclamationmark.triangle",
+                             title: "无法播放这段语音",
+                             message: message)
+            }
+        }
+        .task(id: url) {
+            status = .converting
+            let result = await SLVoiceConverter.convert(url)
+            switch result {
+            case .success(let converted):
+                let p = AVPlayer(url: converted.wavURL)
+                await MainActor.run {
+                    player = p
+                    status = .ready
+                }
+            case .failure(let message):
+                await MainActor.run { status = .failed(message) }
+            }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
         }
     }
 }

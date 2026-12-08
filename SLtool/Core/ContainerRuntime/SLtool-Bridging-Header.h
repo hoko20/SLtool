@@ -8,3 +8,5 @@
 #import "LiveProcessLauncher.h"
 #import "../SandboxAccess/SLCrossAppAccess.h"
 #import "../../Tools/ReplaceFile/SLReplaceFileOps.h"
+// 微信语音（SILK v3）解码为 WAV，供查看器播放与音频转换工具复用。
+#import "../AudioCodec/SLVoiceDecode.h"

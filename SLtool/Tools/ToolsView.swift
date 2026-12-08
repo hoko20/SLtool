@@ -35,6 +35,13 @@ struct ToolsView: View {
                 VoiceForwardToolCard()
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                AudioConvertView()
+            } label: {
+                AudioConvertToolCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -135,6 +142,61 @@ private struct VoiceForwardToolCard: View {
                 chip("沙盒", "shield.lefthalf.filled")
                 chip("导入", "square.and.arrow.down")
                 chip("替换", "arrow.triangle.2.circlepath")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func chip(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+            Text(title).font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(Color(red: 0.30, green: 0.52, blue: 0.98))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(red: 0.30, green: 0.52, blue: 0.98).opacity(0.10), in: Capsule())
+    }
+}
+
+/// 音频转换工具入口卡片：微信语音 .aud / .amr 转可播放 WAV。
+private struct AudioConvertToolCard: View {
+    private let tint = Color(red: 0.18, green: 0.62, blue: 0.58)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("音频转换")
+                            .font(.system(size: 17, weight: .semibold))
+                        SLBadge(text: "已启用", color: SLTheme.success)
+                    }
+                    Text(".aud / .amr 微信语音转 WAV · 试听 · 分享")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 6) {
+                chip("解码", "waveform")
+                chip("转换", "arrow.triangle.2.circlepath")
+                chip("分享", "square.and.arrow.up")
             }
         }
         .padding(16)

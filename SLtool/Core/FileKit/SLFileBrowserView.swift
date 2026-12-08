@@ -340,7 +340,7 @@ struct SLFileBrowserView: View {
         if enablesFavorite {
             Button {
                 let added = WQFilesFavoriteStore.toggle(path: entry.url.path, title: entry.name)
-                show(added ? "已收藏，可在 WQFiles 首页快速打开" : "已取消收藏")
+                show(added ? "已收藏，可在 APP 应用首页快速打开" : "已取消收藏")
             } label: {
                 Label(WQFilesFavoriteStore.contains(entry.url.path) ? "取消收藏" : "收藏路径",
                       systemImage: WQFilesFavoriteStore.contains(entry.url.path) ? "star.slash" : "star")

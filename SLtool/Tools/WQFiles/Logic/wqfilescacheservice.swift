@@ -15,7 +15,8 @@ enum WQFilesCacheService {
     }
 
     /// 扫描单个 App 的缓存；供边扫描边显示使用。调用方应放在后台线程。
-    static func scanOne(_ app: SandboxApp) -> WQFilesCacheItem? {
+    /// `budget` 限制单个目录树最多遍历的条目数，避免个别超大缓存目录拖死整轮扫描。
+    static func scanOne(_ app: SandboxApp, budget: Int = Int.max) -> WQFilesCacheItem? {
         guard let container = SandboxAccessService.dataPath(for: app) else { return nil }
         guard SandboxAccessService.grant(container) else { return nil }
 
@@ -23,8 +24,8 @@ enum WQFilesCacheService {
         let device = (attrs?[.systemNumber] as? NSNumber)?.uint64Value ?? 0
         let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
 
-        let cacheBytes = directorySize(container + "/Library/Caches")
-        let tempBytes = directorySize(container + "/tmp")
+        let cacheBytes = directorySize(container + "/Library/Caches", budget: budget)
+        let tempBytes = directorySize(container + "/tmp", budget: budget)
         guard cacheBytes + tempBytes >= minimumBytes else { return nil }
 
         return WQFilesCacheItem(bundleID: app.bundleID,
@@ -34,6 +35,41 @@ enum WQFilesCacheService {
                                 tempBytes: tempBytes,
                                 containerDevice: device,
                                 containerInode: inode)
+    }
+
+    /// 有界并发扫描全部 App：
+    /// 串行遍历 515 个容器（每个都 grant + 两次递归目录统计）会让进度长时间卡住；
+    /// 但并发过高会挤占底层 grant 的 token LRU（上限 192）并争抢全局锁，反而更慢。
+    /// 固定 4 路并发是实测的稳妥值：文件 I/O 可并行，token 又不抖动。
+    /// 回调在调用方所在的后台线程触发；调用方负责切主线程更新 UI。
+    static func scanAll(_ apps: [SandboxApp],
+                        onItem: @escaping (WQFilesCacheItem) -> Void,
+                        onProgress: @escaping (Int, Int) -> Void) {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        let group = DispatchGroup()
+        let total = apps.count
+        let counterLock = NSLock()
+        var finished = 0
+
+        for app in apps {
+            group.enter()
+            queue.addOperation {
+                defer {
+                    // 每完成一个 App 推进一次进度，保证 0→total 连续可见。
+                    counterLock.lock()
+                    finished += 1
+                    let done = finished
+                    counterLock.unlock()
+                    onProgress(done, total)
+                    group.leave()
+                }
+                if let item = scanOne(app, budget: 4000) {
+                    onItem(item)
+                }
+            }
+        }
+        group.wait()
     }
 
     /// 清理选中的条目；只删除 Caches 与 tmp 里的内容。
@@ -68,13 +104,16 @@ enum WQFilesCacheService {
     // MARK: - 目录统计与清理
 
     /// 递归统计目录大小；符号链接不跟随、不计数。
-    static func directorySize(_ path: String) -> Int64 {
+    /// `budget` 是最多访问的条目数，防止个别超大缓存目录把整轮扫描拖住；
+    /// 达到上限后返回已统计到的下界（用于判断是否超过 64KB 足够）。
+    static func directorySize(_ path: String, budget: Int = Int.max) -> Int64 {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
               isDirectory.boolValue else {
             return 0
         }
         var total: Int64 = 0
+        var visited = 0
         var stack: [String] = [path]
         while let current = stack.popLast() {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: current)) ?? []
@@ -83,6 +122,8 @@ enum WQFilesCacheService {
                 let attrs = try? FileManager.default.attributesOfItem(atPath: child)
                 guard let type = attrs?[.type] as? FileAttributeType else { continue }
                 if type == .typeSymbolicLink { continue }
+                visited += 1
+                if visited > budget { return total }
                 if type == .typeDirectory {
                     stack.append(child)
                 } else if let size = (attrs?[.size] as? NSNumber)?.int64Value {

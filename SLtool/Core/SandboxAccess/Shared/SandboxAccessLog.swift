@@ -19,7 +19,7 @@ enum SandboxAccessLog {
             lines.removeFirst(lines.count - limit)
         }
         lock.unlock()
-        NSLog("[WQFiles] %@", text)
+        NSLog("[SandboxAccess] %@", text)
     }
 
     static var text: String {

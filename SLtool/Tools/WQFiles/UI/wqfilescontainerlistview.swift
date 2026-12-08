@@ -180,10 +180,12 @@ struct WQFilesContainerListView: View {
         }
         .onAppear { sortOrder = SortOrder(rawValue: savedSortOrder) ?? .nameAsc }
         .onChange(of: sortOrder) { newValue in savedSortOrder = newValue.rawValue }
-        .task { await load() }
-        // 首页重置访问缓存后重新枚举容器，避免沿用旧的容器列表。
+        // 从子页面（文件浏览 / Wi-Fi）返回时 SwiftUI 会再次触发 .task：
+        // 已有容器列表就直接复用，不再显示「正在读取容器列表」重新枚举一遍。
+        .task { await loadIfNeeded() }
+        // 首页重置访问缓存后强制重新枚举容器，避免沿用旧的容器列表。
         .onReceive(NotificationCenter.default.publisher(for: SandboxAccessService.didResetNotification)) { _ in
-            Task { await load() }
+            Task { await load(force: true) }
         }
         // 子页面同样推入导航栈，避免 sheet 套 NavigationStack 时工具栏显示异常。
         .navigationDestination(item: $route) { active in
@@ -325,7 +327,13 @@ struct WQFilesContainerListView: View {
         .contentShape(Rectangle())
     }
 
-    private func load() async {
+    /// 首次进入才读取；返回本页时复用已加载的列表，避免重复显示加载动画。
+    private func loadIfNeeded() async {
+        guard entries.isEmpty else { return }
+        await load()
+    }
+
+    private func load(force: Bool = false) async {
         loading = true
         let parent = root.path
         let list = await Task.detached(priority: .userInitiated) {

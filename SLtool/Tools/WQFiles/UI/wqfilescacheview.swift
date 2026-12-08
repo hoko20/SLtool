@@ -279,9 +279,9 @@ struct WQFilesCacheView: View {
 
         // 分两步，避免和共享检查的进度回调串台：
         // 1) 先拿完整 App 列表（命中进程内缓存时直接返回，不发回调）；
-        // 2) 再逐个 grant + 统计缓存，进度由本页自己的循环驱动。
-        // 之前把 scanOne 放在原生 onAppFound 回调里同步执行，grant 会与
-        // 共享检查争抢 Caches 符号链接交换，结果列表出不来、进度停在 0。
+        // 2) 再有界并发 grant + 统计缓存，进度由本页自己的回调驱动。
+        // 之前串行逐个 scanOne，515 个容器每次都 grant + 两次递归遍历，
+        // 进度会长时间卡在几十；改成 4 路并发并给目录遍历加预算后明显加快。
         struct ScanResult {
             var items: [WQFilesCacheItem]
             var total: Int
@@ -297,23 +297,30 @@ struct WQFilesCacheView: View {
                 return ScanResult(items: [], total: 0, error: reason)
             }
 
-            // 逐 App 回传进度：用下标统计，保证 0→total 连续推进。
+            let total = apps.count
+            let listLock = NSLock()
             var snapshot: [WQFilesCacheItem] = []
-            for (index, app) in apps.enumerated() {
-                if let item = WQFilesCacheService.scanOne(app) {
+
+            WQFilesCacheService.scanAll(apps,
+                onItem: { item in
+                    listLock.lock()
                     snapshot.append(item)
-                }
-                let current = snapshot.sorted { $0.totalBytes > $1.totalBytes }
-                await MainActor.run {
-                    items = current
-                    scanDone = index + 1
-                    scanTotal = apps.count
-                    scanFound = apps.count
-                }
-            }
-            return ScanResult(items: snapshot.sorted { $0.totalBytes > $1.totalBytes },
-                              total: apps.count,
-                              error: nil)
+                    let current = snapshot.sorted { $0.totalBytes > $1.totalBytes }
+                    listLock.unlock()
+                    Task { @MainActor in items = current }
+                },
+                onProgress: { done, all in
+                    Task { @MainActor in
+                        scanDone = done
+                        scanTotal = all
+                        scanFound = all
+                    }
+                })
+
+            listLock.lock()
+            let final = snapshot.sorted { $0.totalBytes > $1.totalBytes }
+            listLock.unlock()
+            return ScanResult(items: final, total: total, error: nil)
         }.value
 
         if let error = result.error { errorText = error }
