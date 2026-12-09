@@ -68,27 +68,28 @@ final class AnisetteService {
         let at: Date
     }
     private let freshLock = NSLock()
-    private var freshAnisette: FreshAnisette?
+    /// 按 scope 分槽：登录那份不会被校验踢掉，避免用途交替时反复打节点。
+    private var freshByScope: [Scope: FreshAnisette] = [:]
     private let freshTTL: TimeInterval = 5 * 60
 
-    private func cachedAnisette(identity: String) -> AnisetteData? {
+    private func cachedAnisette(identity: String, scope: Scope) -> AnisetteData? {
         freshLock.lock()
         defer { freshLock.unlock() }
-        guard let fresh = freshAnisette,
+        guard let fresh = freshByScope[scope],
               fresh.identity == identity,
               Date().timeIntervalSince(fresh.at) < freshTTL else { return nil }
         return fresh.data
     }
 
-    private func rememberAnisette(_ data: AnisetteData, identity: String) {
+    private func rememberAnisette(_ data: AnisetteData, identity: String, scope: Scope) {
         freshLock.lock()
-        freshAnisette = FreshAnisette(data: data, identity: identity, at: Date())
+        freshByScope[scope] = FreshAnisette(data: data, identity: identity, at: Date())
         freshLock.unlock()
     }
 
-    private func forgetAnisette() {
+    private func forgetAnisette(scope: Scope? = nil) {
         freshLock.lock()
-        freshAnisette = nil
+        if let scope { freshByScope[scope] = nil } else { freshByScope.removeAll() }
         freshLock.unlock()
     }
 
@@ -119,13 +120,13 @@ final class AnisetteService {
     // MARK: - 获取数据
 
     /// - Parameter scope: 本次用途。不同用途的缓存互相隔离：登录那份不会被校验/续期/业务复用。
-    /// - Parameter forceFresh: 明确要求换一份（校验、续期、freshen、被 Apple 拒绝后重试）。
-    ///   只有同一 scope 内的短间隔重复调用才复用 5 分钟缓存。
+    /// - Parameter forceFresh: 明确要求换一份（仅登录与被 Apple 拒绝后重试使用）。
+    ///   只清当前 scope 的缓存，不影响其他用途已有的那份。
     func fetch(settings: Settings, scope: Scope = .operation, forceFresh: Bool = false) async throws -> AnisetteData {
         let identity = identityKey(settings: settings, scope: scope)
         if forceFresh {
-            forgetAnisette()
-        } else if let cached = cachedAnisette(identity: identity) {
+            forgetAnisette(scope: scope)
+        } else if let cached = cachedAnisette(identity: identity, scope: scope) {
             LogStore.shared.info("Anisette 命中 5 分钟内的复用缓存，跳过网络请求")
             return cached
         }
@@ -170,7 +171,7 @@ final class AnisetteService {
                     }
                     current.lastServer = address
                     store.write(current, to: stateKey)
-                    rememberAnisette(result.data, identity: identity)
+                    rememberAnisette(result.data, identity: identity, scope: scope)
                     LogStore.shared.info("Anisette 获取成功：\(url.host ?? address)")
                     return result.data
                 } catch {
