@@ -592,6 +592,8 @@ struct SignInView: View {
         guard !vm.loading else { return }
         if resetDevice {
             AnisetteService.shared.resetForLoginRetry()
+            // 新一轮登录：允许再次自动走受信任设备，避免重试时被迫手动选验证方式
+            vm.didAutoRequestTrustedDevice = false
         }
         vm.loading = true
         vm.authRetryNotice = false

@@ -16,15 +16,14 @@ final class AuthService {
 
     private var portal = DeveloperPortal()
 
-    /// 链路计数：定位"一次登录到底打了几次请求 / 2FA 回调"。
-    private static let metricsLock = NSLock()
-    private static var requestCount = 0
-    private static var twoFactorCount = 0
-    private static func bumpRequest() { metricsLock.lock(); requestCount += 1; metricsLock.unlock() }
-    private static func bumpTwoFactor() { metricsLock.lock(); twoFactorCount += 1; metricsLock.unlock() }
-    private static func readMetrics() -> (Int, Int) {
-        metricsLock.lock(); defer { metricsLock.unlock() }
-        return (requestCount, twoFactorCount)
+    /// 单次登录的链路计数：定位"这次登录打了几次请求 / 2FA 回调"，不跨次累加。
+    private final class AuthMetrics: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requests = 0
+        private var twoFactors = 0
+        func bumpRequest() { lock.lock(); requests += 1; lock.unlock() }
+        func bumpTwoFactor() { lock.lock(); twoFactors += 1; lock.unlock() }
+        func snapshot() -> (Int, Int) { lock.lock(); defer { lock.unlock() }; return (requests, twoFactors) }
     }
 
     func signIn(appleID: String,
@@ -39,16 +38,17 @@ final class AuthService {
         let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .login, forceFresh: true)
         portal = Self.makePortal(settings: settings)
         let gate = TwoFactorGate()
+        let metrics = AuthMetrics()
         let guardedVerification: DeveloperPortal.VerificationHandler? = verification.map { base in
             { request in
                 gate.mark()
-                Self.bumpTwoFactor()
+                metrics.bumpTwoFactor()
                 return try await base(request)
             }
         }
 
         func attempt(_ data: AnisetteData) async throws -> AuthSession {
-            Self.bumpRequest()
+            metrics.bumpRequest()
             return try await Self.withNetworkRetry("Apple 登录", canRetry: { !gate.isEntered }) {
                 try await portal.authenticate(appleID: trimmed,
                                               password: password,
@@ -61,7 +61,7 @@ final class AuthService {
         LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
         do {
             let auth = try await attempt(anisette)
-            let (requests, callbacks) = Self.readMetrics()
+            let (requests, callbacks) = metrics.snapshot()
             LogStore.shared.info("登录成功：\(auth.account.appleID) · 认证请求 \(requests) 次 / 2FA 回调 \(callbacks) 次")
             return (auth.account, auth.session)
         } catch {
@@ -69,7 +69,7 @@ final class AuthService {
             // 又让 UI 的 continuation 收到"验证请求已更新"。把决定权交还用户，由失败卡片的
             // 「重试登录」显式重置设备身份后重新走一遍，行为可预期。
             if Self.isAuthRetryable(error) {
-                let (requests, callbacks) = Self.readMetrics()
+                let (requests, callbacks) = metrics.snapshot()
                 LogStore.shared.warn("Apple 暂时拒绝本次认证（认证请求 \(requests) 次 / 2FA 回调 \(callbacks) 次），交由用户重试：\(error.localizedDescription)")
                 if let onAuthRetry { await MainActor.run { onAuthRetry() } }
             } else {
