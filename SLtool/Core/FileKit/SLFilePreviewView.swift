@@ -20,8 +20,7 @@ struct SLFilePreviewView: View {
     @State private var largeText = false
     @State private var errorText: String?
     @State private var toast: String?
-    @State private var showShare = false
-    @State private var shareItems: [URL] = []
+    @State private var shareItem: SLShareItem?
 
     enum Kind: Equatable {
         case loading, text, plistBinary, image, media, audio, voice, sqlite, binary, quicklook, failed
@@ -96,11 +95,9 @@ struct SLFilePreviewView: View {
             }
             .overlay(alignment: .top) { toastView }
             .task { load() }
-            .sheet(isPresented: $showShare, onDismiss: {
-                SLShareExport.clean(shareItems)
-                shareItems = []
-            }) {
-                SLShareSheet(items: shareItems)
+            .sheet(item: $shareItem) { item in
+                SLShareSheet(item: item)
+                    .onDisappear { item.cleanup?() }
             }
         }
     }
@@ -363,8 +360,9 @@ struct SLFilePreviewView: View {
                     show("导出失败，无法分享")
                     return
                 }
-                shareItems = exported
-                showShare = true
+                shareItem = SLShareItem(exported) {
+                    SLShareExport.clean(exported)
+                }
             }
         }
     }

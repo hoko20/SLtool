@@ -188,9 +188,42 @@ final class DeviceService: ObservableObject {
     }
 
     /// 为已安装应用启用 JIT（attach 调试器后由系统放开内存限制）
+    ///
+    /// 对齐 SideStore `EnableJITOperation` 已验证的 minimuxer 防护：
+    /// 前置就绪探测 + 失败重建通道重试（3 次）。
+    ///
+    /// 注意 SideStore 还会在每次尝试前后切蜂窝数据来刷新 RPPairing 端口，
+    /// 这 SLtool 上**不能照搬**：本机走 LocalDevVPN，切蜂窝数据会直接断掉
+    /// utun 隧道，反而必然失败。等价手段是重建整条调试通道。
     func enableJIT(bundleID: String) async throws {
-        try await Minimuxer.shared.core.debugApp(appId: bundleID)
-        LogStore.shared.info("已为 \(bundleID) 启用 JIT")
+        // state == .ready 只说明"上次连接成功"，隧道此刻可能已经断了。
+        // 用一次轻量探测确认设备真可达；关掉 WiFi-only 检查以兼容数据网。
+        switch await Minimuxer.shared.core.isReady(withNetworkCheck: false, withDDIMountCheck: false) {
+        case .success(true):
+            break
+        case .success(false):
+            throw SLToolError.deviceUnavailable("设备无响应，请确认 LocalDevVPN 已连接后再启用 JIT")
+        case .failure(let error):
+            throw SLToolError.deviceUnavailable("设备通道不可用：\(error.localizedDescription)")
+        }
+
+        var lastError: Error?
+        for attempt in 0..<3 {
+            do {
+                try await Minimuxer.shared.core.debugApp(appId: bundleID)
+                LogStore.shared.info("已为 \(bundleID) 启用 JIT（第 \(attempt + 1) 次尝试）")
+                return
+            } catch {
+                lastError = error
+                guard attempt < 2 else { break }
+                LogStore.shared.warn("JIT attach 第 \(attempt + 1) 次失败，重建设备通道后重试：\(error.localizedDescription)")
+                // 等价于 SideStore 的 RPPairing 端口漂移重试：换一条全新的调试通道。
+                try? await reconnectTunnel()
+                // 短暂退避，避免连续 attach 撞上 Apple 的临时拒绝。
+                try? await Task.sleep(nanoseconds: 600_000_000 * UInt64(attempt + 1))
+            }
+        }
+        throw lastError ?? SLToolError.deviceUnavailable("JIT 启用失败")
     }
 
     func remove(bundleID: String) async throws {

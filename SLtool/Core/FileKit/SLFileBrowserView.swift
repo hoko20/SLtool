@@ -46,8 +46,7 @@ struct SLFileBrowserView: View {
     @State private var renameText = ""
     @State private var confirmDelete = false
     @State private var clipboard: Clipboard?
-    @State private var showShare = false
-    @State private var shareItems: [URL] = []
+    @State private var shareItem: SLShareItem?
 
     struct PreviewItem: Identifiable {
         let id = UUID()
@@ -160,11 +159,9 @@ struct SLFileBrowserView: View {
         .sheet(item: $info) { entry in
             SLFileInfoView(entry: entry)
         }
-        .sheet(isPresented: $showShare, onDismiss: {
-            SLShareExport.clean(shareItems)
-            shareItems = []
-        }) {
-            SLShareSheet(items: shareItems)
+        .sheet(item: $shareItem) { item in
+            SLShareSheet(item: item)
+                .onDisappear { item.cleanup?() }
         }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.item],
@@ -858,8 +855,9 @@ struct SLFileBrowserView: View {
                     show("导出失败，无法分享")
                     return
                 }
-                shareItems = exported
-                showShare = true
+                shareItem = SLShareItem(exported) {
+                    SLShareExport.clean(exported)
+                }
             }
         }
     }

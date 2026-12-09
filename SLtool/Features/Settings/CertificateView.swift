@@ -37,7 +37,7 @@ struct CertificateView: View {
     /// 导入的证书跟本机已有证书是同一张：不用导入，直接用它重签宿主即可对齐
     @State private var pendingSameAsLocal: ImportedCertificate?
     /// 导出后弹系统分享面板，用户可直接「存储到文件」，不必去沙盒里翻
-    @State private var showShareSheet = false
+    @State private var shareItem: SLShareItem?
     @State private var error: String?
     @State private var toast: String?
     /// 正在用自建证书重签并覆盖安装 SLtool 本体
@@ -79,11 +79,9 @@ struct CertificateView: View {
                 .presentationDetents([.height(280)])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showShareSheet) {
-            if let exportedBundle {
-                ActivityShareSheet(items: [exportedBundle])
-                    .ignoresSafeArea()
-            }
+        .sheet(item: $shareItem) { item in
+            SLShareSheet(item: item)
+                .ignoresSafeArea()
         }
         .onAppear {
             imported = ImportedCertificateStore.load()
@@ -348,7 +346,7 @@ struct CertificateView: View {
             exportedBundle = output
             // 直接弹系统分享面板：用户可「存储到文件」或发给安装器，
             // 不必再去「文件」App 里翻沙盒目录（之前只弹一句 toast，多数人找不到）。
-            showShareSheet = true
+            shareItem = SLShareItem([output])
             withAnimation { toast = "已导出 \(name)，可直接存储到「文件」" }
             LogStore.shared.info("已导出证书包：\(name)")
         } catch {

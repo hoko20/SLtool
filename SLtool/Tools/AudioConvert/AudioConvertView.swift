@@ -22,8 +22,7 @@ struct AudioConvertView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var busy = false
     @State private var notice: String?
-    @State private var showShare = false
-    @State private var shareItems: [URL] = []
+    @State private var shareItem: SLShareItem?
     @State private var playing: ConvertEntry?
     @State private var renaming: ConvertEntry?
     @State private var nameDraft = ""
@@ -160,11 +159,9 @@ struct AudioConvertView: View {
                 notice = "没有选择文件"
             }
         }
-        .sheet(isPresented: $showShare, onDismiss: {
-            SLShareExport.clean(shareItems)
-            shareItems = []
-        }) {
-            SLShareSheet(items: shareItems)
+        .sheet(item: $shareItem) { item in
+            SLShareSheet(item: item)
+                .onDisappear { item.cleanup?() }
         }
         .sheet(item: $playing) { entry in
             NavigationStack {
@@ -528,8 +525,9 @@ struct AudioConvertView: View {
             notice = "导出失败，无法分享"
             return
         }
-        shareItems = exported
-        showShare = true
+        shareItem = SLShareItem(exported) {
+            SLShareExport.clean(exported)
+        }
     }
 
     private func shareAll() {
@@ -566,8 +564,7 @@ private struct AudioConvertPlayer: View {
     let fileURL: URL
     let title: String
     @Environment(\.dismiss) private var dismiss
-    @State private var showShare = false
-    @State private var shareItems: [URL] = []
+    @State private var shareItem: SLShareItem?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -594,8 +591,9 @@ private struct AudioConvertPlayer: View {
                     Button {
                         let exported = SLShareExport.prepare([fileURL])
                         guard !exported.isEmpty else { return }
-                        shareItems = exported
-                        showShare = true
+                        shareItem = SLShareItem(exported) {
+                            SLShareExport.clean(exported)
+                        }
                     } label: {
                         Image(systemName: "square.and.arrow.up")
                     }
@@ -603,11 +601,9 @@ private struct AudioConvertPlayer: View {
                 }
             }
         }
-        .sheet(isPresented: $showShare, onDismiss: {
-            SLShareExport.clean(shareItems)
-            shareItems = []
-        }) {
-            SLShareSheet(items: shareItems)
+        .sheet(item: $shareItem) { item in
+            SLShareSheet(item: item)
+                .onDisappear { item.cleanup?() }
         }
     }
 }

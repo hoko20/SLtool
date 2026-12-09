@@ -209,7 +209,7 @@ struct ContainerAppSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("带 JIT 启动")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("启动前先给宿主启用 JIT，只对经典启动生效；独立窗口不支持。启用失败会自动回退 JITLess，不会挡住启动。")
+                            Text("启动前尝试给宿主附加调试器。经典启动会重启进程，附加状态不会带过去，因此容器通常仍走 JITLess；此开关不能保证经典 JIT 生效，也不影响独立窗口。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

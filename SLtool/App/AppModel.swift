@@ -287,11 +287,15 @@ final class AppModel: ObservableObject {
         }
         pairing = PairingService.shared.current
 
+        // 旧版固定文件名 `SLtool-账号授权.json` 迁到按账号命名；多账号各一份互不覆盖。
+        AccountArchiveStore.migrateLegacyFiles()
         if account == nil, let restored = AccountArchiveStore.loadFromDocuments() {
             account = restored.state
             store.write(restored.state, to: "account")
             LogStore.shared.info("已从授权文件恢复登录：\(restored.appleID)")
         }
+        // 让无参的文件 API 指向当前账号，兼容旧调用点。
+        AccountArchiveStore.bindCurrentAccount(account?.account.appleID)
 
         // 证书可能已缓存但 JITLess 密码未同步（例如升级/重装后），冷启动时补齐一次
         syncContainerCertificateIfAvailable()
@@ -833,9 +837,14 @@ final class AppModel: ObservableObject {
         account.map { AccountArchive(state: $0) }
     }
 
-    /// 把当前登录态写成 Documents 下的授权文件，重装后可再导入
+    /// 把当前登录态写成 Documents 下的授权文件，重装后可再导入。
+    /// 每次账号变化都会走到这里，顺带更新"当前账号"绑定，保证导出指向正确的那份文件。
     func syncArchive() {
-        guard let archive else { return }
+        guard let archive else {
+            AccountArchiveStore.bindCurrentAccount(nil)
+            return
+        }
+        AccountArchiveStore.bindCurrentAccount(archive.appleID)
         if AccountArchiveStore.saveToDocuments(archive) {
             LogStore.shared.info("账号授权文件已更新")
         }
@@ -852,10 +861,13 @@ final class AppModel: ObservableObject {
         return text
     }
 
-    /// 导出用文件地址（会先写一遍最新内容）
+    /// 导出用文件地址（会先写一遍最新内容）。
+    /// 指向当前账号自己的那份；多账号时不会导错成别的账号。
     func archiveFileURL() -> URL? {
         syncArchive()
-        return AccountArchiveStore.existsInDocuments ? AccountArchiveStore.documentsURL : nil
+        guard let id = account?.account.appleID else { return nil }
+        let url = AccountArchiveStore.documentsURL(for: id)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func restoreArchive(from url: URL) async throws {
@@ -911,9 +923,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 账号中心手动清理：删除本 App 的全部授权文件（含所有账号 + 旧文件名）。
+    /// 与退出登录只删当前账号不同，这是卖机/送修前的彻底清理入口。
     func deleteArchiveFile() {
+        let count = AccountArchiveStore.allDocumentURLs().count
         AccountArchiveStore.removeFromDocuments()
-        banner = "授权文件已删除"
+        AccountArchiveStore.bindCurrentAccount(account?.account.appleID)
+        banner = count > 0 ? "已删除 \(count) 份授权文件" : "没有可删除的授权文件"
     }
 
     func switchTeam(_ team: Team) {
@@ -1024,10 +1040,12 @@ final class AppModel: ObservableObject {
         // 配对文件是「这台设备 + 这台 Mac」的，不属于某个 Apple ID：
         // 退出/换账号后必须保留，否则每次重新登录都要重新导一遍，
         // 安装/刷新会直接卡在"请先导入配对文件"。
-        // Documents 里那份明文授权文件必须一起删：
-        // 否则重启时 load() 发现 account == nil，会从这个文件把登录态恢复回来，
-        // 表现就是"退出登录 → 重启 → 又登录了"。卖机/送修前尤其要命。
-        AccountArchiveStore.removeFromDocuments()
+        // 当前账号的明文授权文件必须一起删：否则重启时 load() 发现 account == nil，
+        // 会从这个文件把登录态恢复回来，表现就是"退出登录 → 重启 → 又登录了"。
+        // 现在按账号分文件，只删退出的这一个，其它账号的授权文件保留。
+        // 卖机/送修前要清全部，请用账号中心的"删除本机授权文件"。
+        AccountArchiveStore.removeFromDocuments(appleID: signedOutID)
+        AccountArchiveStore.bindCurrentAccount(nil)
         device.reset()
         sessionCheck = .unknown
         banner = "已退出当前账号，会话与证书已清除；配对文件会保留，保险库中的其它账号仍可切换"

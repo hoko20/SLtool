@@ -54,7 +54,7 @@ struct AccountCenterView: View {
             case .clearPassword:
                 return "清除后无法自动续期，登录过期时需要手动重新登录。不会退出当前登录，也不影响保险库里的账号。"
             case .deleteArchive:
-                return "会移除本机这份明文登录态备份，重装后不再自动恢复登录。不会退出当前会话，之后可以重新导出。"
+                return "会移除本机所有账号的明文登录态备份（每个 Apple ID 各一份），重装后不再自动恢复登录。不会退出当前会话，也不会删除保险库里的凭据，之后可以重新导出。"
             case .deleteVault:
                 return "只删除本机保险库里的这一份凭据，不会影响 Apple ID 本身，也不会卸载应用。"
             }
@@ -410,7 +410,7 @@ struct AccountCenterView: View {
                             SLRow(icon: "trash",
                                   tint: SLTheme.danger,
                                   title: "删除本机授权文件",
-                                  subtitle: "本机不再保留这份明文备份",
+                                  subtitle: "清除所有账号的明文备份（每个 Apple ID 各一份）",
                                   showsChevron: false)
                         }
                         .buttonStyle(.plain)
@@ -454,7 +454,7 @@ struct AccountCenterView: View {
     // MARK: - 说明
 
     private var note: some View {
-        Text("「已保存账号」存在 iOS 钥匙串里，每个 Apple ID 一份完整凭据（会话、团队、Anisette、p12 与密码），切换即生效，不参与 iCloud 同步。「授权文件」只是当前账号的一份明文 JSON，放在「文件」App → SLtool 里，用于重装后恢复；两者可以同时使用，导入授权文件后也会自动存入保险库。凭据包含 p12 私钥，等同于账号临时钥匙，不要发给他人。")
+        Text("「已保存账号」存在 iOS 钥匙串里，每个 Apple ID 一份完整凭据（会话、团队、Anisette、p12 与密码），切换即生效，不参与 iCloud 同步。「授权文件」是明文 JSON，放在「文件」App → SLtool 里，每个 Apple ID 各自一份（文件名是账号标识，不含邮箱），多账号互不覆盖，用于重装后恢复；两者可以同时使用，导入授权文件后也会自动存入保险库。凭据包含 p12 私钥，等同于账号临时钥匙，不要发给他人。")
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 2)

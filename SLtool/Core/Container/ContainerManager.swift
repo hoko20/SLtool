@@ -1027,9 +1027,13 @@ final class ContainerManager: ObservableObject {
         guard let hostID = Bundle.main.bundleIdentifier else { return }
         do {
             try await device.enableJIT(bundleID: hostID)
-            LogStore.shared.info("\(app.title)：宿主 JIT 已启用，按 JIT 模式启动")
+            // attach 成功 ≠ guest 吃到了 JIT：CS_DEBUGGED 是进程级标志，
+            // 而经典启动随后会 SelfRelaunch 换进程，标志不会带过去。
+            // 实际加载模式由 LCBootstrap 依证书密码 / 签名现状判定，这里只报"已尝试"，
+            // 不再谎称"按 JIT 模式启动"——那句话曾把排查方向整个带偏。
+            LogStore.shared.info("\(app.title)：宿主调试器 attach 已尝试；实际加载模式由 guest 启动时判定（多半仍走 JITLess）")
         } catch {
-            LogStore.shared.warn("\(app.title)：JIT 启用失败，回退 JITLess：\(error.localizedDescription)")
+            LogStore.shared.warn("\(app.title)：宿主 JIT attach 失败，按 JITLess 启动：\(error.localizedDescription)")
         }
     }
 
