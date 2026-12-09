@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import AVKit
+import AVFoundation
+import Combine
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -89,8 +91,10 @@ struct AudioConvertView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("清空") {
+                                playing = nil
                                 results = []
                                 SLMediaConverter.clearCache()
+                                SLVoiceConverter.clearCache()
                             }
                             .font(.system(size: 12))
                         }
@@ -404,41 +408,190 @@ struct AudioConvertView: View {
 }
 
 /// 音频转换结果试听页。
+///
+/// SILK 语音（.aud / .amr / .slk）系统播放器无法解码，先经共享解码器转成
+/// WAV 再播；M4A / WAV 等标准格式直接播放。解码与播放状态都在这里闭环，
+/// 失败时给出明确原因，不再出现黑框 + 斜杠图标。
 private struct AudioConvertPlayer: View {
     let fileURL: URL
     let title: String
     @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
+
+    @State private var status: Status = .preparing
+    @State private var player: AVAudioPlayer?
+    @State private var isPlaying = false
+    @State private var progress: Double = 0
+    @State private var ticker = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
+
+    private enum Status {
+        case preparing, ready, failed(String)
+    }
+
+    private var duration: TimeInterval {
+        player?.duration ?? 0
+    }
 
     var body: some View {
-        VStack(spacing: 24) {
-            if let player {
-                VideoPlayer(player: player)
-                    .frame(height: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            } else {
-                ProgressView()
-            }
-            Image(systemName: "waveform")
-                .font(.system(size: 44))
-                .foregroundStyle(SLTheme.accent)
+        VStack(spacing: 20) {
+            audioCard
+                .padding(.top, 12)
+
             Text(title)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+                .multilineTextAlignment(.center)
+
             Spacer()
         }
         .padding(20)
         .navigationTitle("试听")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarLeading) {
                 Button("完成") { dismiss() }
             }
         }
-        .task {
-            player = AVPlayer(url: fileURL)
+        .task(id: fileURL) {
+            await prepare()
         }
-        .onDisappear { player?.pause() }
+        .onReceive(ticker) { _ in
+            guard let player, player.isPlaying else { return }
+            progress = player.currentTime
+        }
+        .onDisappear {
+            player?.stop()
+            player = nil
+        }
+    }
+
+    private var audioCard: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(SLTheme.accent.opacity(0.10))
+                Image(systemName: "waveform")
+                    .font(.system(size: 44, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+            }
+            .frame(width: 96, height: 96)
+
+            switch status {
+            case .preparing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在准备播放…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(height: 44)
+            case .failed(let message):
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(SLTheme.warning)
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minHeight: 44)
+            case .ready:
+                if let player {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 14) {
+                            Button {
+                                toggle(player)
+                            } label: {
+                                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 34))
+                                    .foregroundStyle(SLTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+
+                            Slider(value: Binding(
+                                get: { progress },
+                                set: { newValue in
+                                    progress = newValue
+                                    player.currentTime = newValue
+                                }
+                            ), in: 0...max(duration, 0.1))
+
+                            Text("\(Self.timeText(progress)) / \(Self.timeText(duration))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 86, alignment: .trailing)
+                        }
+
+                        Text("点按播放可循环试听，拖动进度条可定位。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(height: 56)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(20)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private static func timeText(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    private func toggle(_ player: AVAudioPlayer) {
+        if player.isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            if progress >= duration - 0.1 {
+                progress = 0
+                player.currentTime = 0
+            }
+            player.numberOfLoops = -1
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    private func prepare() async {
+        status = .preparing
+        progress = 0
+        isPlaying = false
+        player?.stop()
+        player = nil
+
+        let playable: URL
+        if SLVoiceConverter.voiceExtensions.contains(fileURL.pathExtension.lowercased()) {
+            switch await SLVoiceConverter.convert(fileURL) {
+            case .success(let converted):
+                playable = converted.wavURL
+            case .failure(let error):
+                await MainActor.run { status = .failed(error.localizedDescription) }
+                return
+            }
+        } else {
+            playable = fileURL
+        }
+
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .default)
+            try? session.setActive(true)
+            let p = try AVAudioPlayer(contentsOf: playable)
+            p.prepareToPlay()
+            await MainActor.run {
+                player = p
+                status = .ready
+            }
+        } catch {
+            await MainActor.run {
+                status = .failed("系统无法播放这个音频：\(error.localizedDescription)")
+            }
+        }
     }
 }

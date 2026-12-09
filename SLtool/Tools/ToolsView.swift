@@ -107,7 +107,7 @@ private struct AppToolCard: View {
 /// 语音转发工具入口卡片（原「替换文件」）。
 /// 用 .aud / .amr 语音覆盖目标 .aud_tmp，保留文件名并自动备份。
 private struct VoiceForwardToolCard: View {
-    private let tint = Color(red: 0.72, green: 0.35, blue: 0.30)
+    private let tint = SLTheme.accent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -154,16 +154,16 @@ private struct VoiceForwardToolCard: View {
             Image(systemName: icon).font(.system(size: 9, weight: .semibold))
             Text(title).font(.system(size: 10.5, weight: .medium))
         }
-        .foregroundStyle(Color(red: 0.30, green: 0.52, blue: 0.98))
+        .foregroundStyle(SLTheme.accent)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Color(red: 0.30, green: 0.52, blue: 0.98).opacity(0.10), in: Capsule())
+        .background(SLTheme.accent.opacity(0.10), in: Capsule())
     }
 }
 
 /// 音频转换工具入口卡片：mp3/mp4 转 SILK 语音 / M4A，也可把微信语音转可播放 WAV。
 private struct AudioConvertToolCard: View {
-    private let tint = Color(red: 0.18, green: 0.62, blue: 0.58)
+    private let tint = SLTheme.accent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -209,9 +209,9 @@ private struct AudioConvertToolCard: View {
             Image(systemName: icon).font(.system(size: 9, weight: .semibold))
             Text(title).font(.system(size: 10.5, weight: .medium))
         }
-        .foregroundStyle(Color(red: 0.30, green: 0.52, blue: 0.98))
+        .foregroundStyle(SLTheme.accent)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Color(red: 0.30, green: 0.52, blue: 0.98).opacity(0.10), in: Capsule())
+        .background(SLTheme.accent.opacity(0.10), in: Capsule())
     }
 }

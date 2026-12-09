@@ -112,7 +112,7 @@ struct ReplaceFileView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(WQPalette.ink)
+                            .foregroundStyle(SLTheme.accent)
                         Text("用 .aud / .amr 覆盖 .aud_tmp")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(WQPalette.ink)
@@ -163,7 +163,7 @@ struct ReplaceFileView: View {
                                     .font(.system(size: 13))
                                     .foregroundStyle(WQPalette.ink)
                             }
-                            .tint(WQPalette.ink)
+                            .tint(SLTheme.accent)
 
                             Spacer(minLength: 4)
                             Text("\(model.targets.count)")
@@ -176,14 +176,14 @@ struct ReplaceFileView: View {
                             } label: {
                                 Image(systemName: "doc.on.doc")
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(WQPalette.secondary)
+                                    .foregroundStyle(SLTheme.accent)
                             }
                             .buttonStyle(.plain)
 
                             Button { model.loadTargets() } label: {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(WQPalette.secondary)
+                                    .foregroundStyle(SLTheme.accent)
                             }
                             .buttonStyle(.plain)
                             .disabled(model.busy)
@@ -283,7 +283,7 @@ struct ReplaceFileView: View {
                                 .font(.system(size: 13))
                                 .foregroundStyle(WQPalette.ink)
                         }
-                        .tint(WQPalette.ink)
+                        .tint(SLTheme.accent)
 
                         Spacer(minLength: 4)
                         Text("\(model.sources.count)")
@@ -293,7 +293,7 @@ struct ReplaceFileView: View {
                         Button { model.loadSources() } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(WQPalette.secondary)
+                                .foregroundStyle(SLTheme.accent)
                         }
                         .buttonStyle(.plain)
                         .disabled(model.busy)
@@ -505,7 +505,7 @@ struct ReplaceFileView: View {
                     .fill(WQPalette.placeholder)
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(SLTheme.accent)
             }
             .frame(width: 34, height: 34)
 
@@ -574,7 +574,7 @@ struct ReplaceFileView: View {
         .padding(.vertical, 16)
     }
 
-    private func replacePill(_ title: String, _ system: String, tone: Color = WQPalette.ink) -> some View {
+    private func replacePill(_ title: String, _ system: String, tone: Color = SLTheme.accent) -> some View {
         HStack(spacing: 6) {
             Image(systemName: system).font(.system(size: 12, weight: .semibold))
             Text(title).font(.system(size: 12, weight: .medium))
@@ -589,7 +589,7 @@ struct ReplaceFileView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: result.ok ? "checkmark.seal" : "exclamationmark.triangle")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(result.ok ? WQPalette.ink : WQPalette.danger)
+                .foregroundStyle(result.ok ? SLTheme.accent : WQPalette.danger)
             VStack(alignment: .leading, spacing: 4) {
                 Text(result.title)
                     .font(.system(size: 14, weight: .semibold))
@@ -789,7 +789,7 @@ private struct ReplacePickRow: View {
             HStack(spacing: 11) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                     .font(.system(size: 17))
-                    .foregroundStyle(selected ? WQPalette.ink : WQPalette.tertiary)
+                    .foregroundStyle(selected ? SLTheme.accent : WQPalette.tertiary)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.name)
@@ -819,7 +819,7 @@ private struct ReplacePickRow: View {
                 if selected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(SLTheme.accent)
                 }
             }
             .padding(.horizontal, 16)

@@ -139,7 +139,7 @@ struct ReplaceDirectoryPicker: View {
                                             .fill(WQPalette.placeholder)
                                         Image(systemName: "shippingbox")
                                             .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(WQPalette.ink)
+                                            .foregroundStyle(SLTheme.accent)
                                     }
                                     .frame(width: 30, height: 30)
 
@@ -245,7 +245,7 @@ struct ReplaceDirectoryPicker: View {
                         .fill(WQPalette.placeholder)
                     Image(systemName: icon)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(SLTheme.accent)
                 }
                 .frame(width: 30, height: 30)
 
