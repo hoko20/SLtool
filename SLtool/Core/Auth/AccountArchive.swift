@@ -116,7 +116,7 @@ enum AccountArchiveStore {
         let fm = FileManager.default
         let docs = AppPaths.documents
         guard let names = try? fm.contentsOfDirectory(atPath: docs.path) else { return [] }
-        return names.compactMap { name in
+        return names.compactMap { name -> (URL, Date)? in
             let isLegacy = name == legacyFileName
             // 新命名必须严格是 SLtool-<8位hex>.json，避免把别的 SLtool-*.json 一起删掉。
             var isNew = false
