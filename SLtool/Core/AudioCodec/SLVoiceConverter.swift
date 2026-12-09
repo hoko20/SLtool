@@ -40,6 +40,9 @@ enum SLVoiceConverter {
         return dir
     }()
 
+    /// 语音解码缓存目录，供缓存清理页展示与清理。
+    static var cacheDirectory: URL { cacheDir }
+
     /// 语音文件扩展名集合（大小写不敏感）。
     static let voiceExtensions: Set<String> = ["aud", "amr", "slk", "silk"]
 

@@ -17,6 +17,9 @@ struct WQFilesHomeView: View {
     @State private var errorText: String?
     @State private var showGoToPath = false
     @State private var goToPath = ""
+    /// 重命名只作用于收藏记录的显示名，不会碰真实路径。
+    @State private var renamingFavorite: WQFilesFavorite?
+    @State private var favoriteDraft = ""
     /// 工具内不再做检查，只提供直达设置页共享中心的人口。
     @State private var showAccessCenter = false
 
@@ -93,6 +96,20 @@ struct WQFilesHomeView: View {
             Button("好", role: .cancel) { errorText = nil }
         } message: {
             Text(errorText ?? "")
+        }
+        .alert("重命名收藏", isPresented: Binding(get: { renamingFavorite != nil },
+                                                set: { if !$0 { renamingFavorite = nil } })) {
+            TextField("显示名称", text: $favoriteDraft)
+            Button("保存") {
+                if let item = renamingFavorite {
+                    WQFilesFavoriteStore.rename(path: item.path, to: favoriteDraft)
+                    favorites = WQFilesFavoriteStore.items
+                }
+                renamingFavorite = nil
+            }
+            Button("取消", role: .cancel) { renamingFavorite = nil }
+        } message: {
+            Text("只修改这条收藏记录的显示名称，不会修改真实的文件夹或文件名。")
         }
     }
 
@@ -230,11 +247,24 @@ struct WQFilesHomeView: View {
                         } label: {
                             Label("Wi-Fi 共享", systemImage: "wifi")
                         }
+                        Button {
+                            startRename(item)
+                        } label: {
+                            Label("重命名显示", systemImage: "pencil")
+                        }
                         Button(role: .destructive) {
                             removeFavorite(item)
                         } label: {
                             Label("取消收藏", systemImage: "star.slash")
                         }
+                    }
+                    .swipeActions(edge: .leading) {
+                        Button {
+                            startRename(item)
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        .tint(SLTheme.accent)
                     }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
@@ -249,7 +279,7 @@ struct WQFilesHomeView: View {
             Text("收藏夹")
         } footer: {
             if !favorites.isEmpty {
-                Text("收藏只记录目录路径，不会复制其中的文件。")
+                Text("收藏只记录目录路径，不会复制其中的文件。左滑或长按可重命名显示，仅改记录名称。")
                     .font(.system(size: 11))
             }
         }
@@ -331,6 +361,11 @@ struct WQFilesHomeView: View {
     private func removeFavorite(_ item: WQFilesFavorite) {
         WQFilesFavoriteStore.remove(item)
         favorites = WQFilesFavoriteStore.items
+    }
+
+    private func startRename(_ item: WQFilesFavorite) {
+        favoriteDraft = item.title
+        renamingFavorite = item
     }
 
     // MARK: - 打开

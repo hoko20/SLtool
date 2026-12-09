@@ -178,11 +178,17 @@ enum IPAPreflight {
         var infoEntry: Entry?
         var appRoots = Set<String>()
         for entry in archive {
-            let parts = entry.path.components(separatedBy: "/")
-            guard parts.first == "Payload", parts.count >= 2,
-                  parts[1].hasSuffix(".app") else { continue }
-            appRoots.insert(parts[1])
-            if parts.count == 3, parts[2] == "Info.plist" { infoEntry = entry }
+            let path = entry.path
+            // 避免对每个 ZIP 条目都做 components(separatedBy:) 数组分配：
+            // 自身更新包只需定位 Payload/*.app/Info.plist，字符串切片即可。
+            guard path.hasPrefix("Payload/") else { continue }
+            let rest = path.dropFirst("Payload/".count)
+            guard let slash = rest.firstIndex(of: "/") else { continue }
+            let appName = String(rest[..<slash])
+            guard appName.hasSuffix(".app") else { continue }
+            appRoots.insert(appName)
+            let afterApp = rest[rest.index(after: slash)...]
+            if afterApp == "Info.plist" { infoEntry = entry }
         }
         guard appRoots.count == 1, let infoEntry else {
             throw SLToolError.message("IPA 结构不正确（缺少唯一的 Payload/*.app/Info.plist）")

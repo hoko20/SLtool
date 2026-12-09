@@ -17,9 +17,15 @@ struct WQFilesCacheView: View {
     /// 正在统计缓存的 App 数 / 本轮扫描发现的 App 总数。
     @State private var scanDone = 0
     @State private var scanTotal = 0
+    /// 本工具自身产生的缓存：按功能展示，说明属于哪个工具。
+    @State private var toolCaches: [ToolCacheItem] = []
+    @State private var pendingToolCache: ToolCacheItem?
+    @State private var confirmToolCacheClean = false
+    @State private var toolResultText: String?
 
     private var totalBytes: Int64 {
         items.reduce(0) { $0 + $1.totalBytes }
+            + toolCaches.reduce(0) { $0 + $1.bytes }
     }
 
     private var pendingBytes: Int64 {
@@ -38,6 +44,7 @@ struct WQFilesCacheView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                toolCacheSection
                 content
                 footer
             }
@@ -59,6 +66,19 @@ struct WQFilesCacheView: View {
             Button("清理", role: .destructive) { clean() }
         } message: {
             Text("将清空 \(pending.count) 个 App 的 Library/Caches 与 tmp，约 \(WQFilesPathText.size(pendingBytes))。清理前建议先关闭对应 App。")
+        }
+        .alert("清理工具缓存？", isPresented: $confirmToolCacheClean) {
+            Button("取消", role: .cancel) { pendingToolCache = nil }
+            Button("清理", role: .destructive) {
+                if let item = pendingToolCache {
+                    let freed = ToolCacheRegistry.clean(item)
+                    toolResultText = "已清理「\(item.name)」缓存，释放 \(WQFilesPathText.size(freed))"
+                    toolCaches = ToolCacheRegistry.items
+                }
+                pendingToolCache = nil
+            }
+        } message: {
+            Text("将清理「\(pendingToolCache?.name ?? "")」产生的缓存文件。\(pendingToolCache?.detail ?? "")")
         }
         .alert("操作失败", isPresented: Binding(get: { errorText != nil },
                                              set: { if !$0 { errorText = nil } })) {
@@ -92,7 +112,7 @@ struct WQFilesCacheView: View {
 
             Text(scanning
                  ? "正在扫描 \(scanDone)/\(max(scanTotal, 1))"
-                 : "\(items.count) 个应用 · 缓存 / 临时文件 / 日志")
+                 : "\(items.count) 个应用 · \(toolCaches.count) 项工具缓存")
                 .font(.system(size: 14))
                 .foregroundStyle(WQPalette.secondary)
                 .lineLimit(1)
@@ -141,6 +161,68 @@ struct WQFilesCacheView: View {
                 .background(tint.opacity(0.10), in: Capsule())
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - 工具自身缓存
+
+    private var toolCacheSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("工具缓存")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            if let toolResultText {
+                Label(toolResultText, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(SLTheme.success)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(toolCaches) { item in
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(SLTheme.accent.opacity(0.12))
+                        Image(systemName: item.id == "audio-convert" ? "waveform" : "waveform.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                    .frame(width: 38, height: 38)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(item.name)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(WQFilesPathText.size(item.bytes))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(item.detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        pendingToolCache = item
+                        confirmToolCacheClean = true
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(WQPalette.danger)
+                            .frame(width: 32, height: 32)
+                            .background(WQPalette.placeholder,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(item.bytes <= 0)
+                }
+                .padding(12)
+                .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
         }
     }
 
@@ -239,7 +321,7 @@ struct WQFilesCacheView: View {
             Label("清理前会核对容器身份", systemImage: "checkmark.shield")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(SLTheme.accent)
-            Text("只清空缓存和临时文件，保留目录本身；符号链接不跟随。App 卸载重装后对应记录会自动跳过。")
+            Text("上面「工具缓存」按功能列出本工具产生的文件（音频转换输出、语音解码 WAV），可单独清理；下面是其他 App 的缓存与临时文件。只清空内容、保留目录本身，符号链接不跟随。App 卸载重装后对应记录会自动跳过。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -272,6 +354,7 @@ struct WQFilesCacheView: View {
         scanning = true
         scanned = true
         resultText = nil
+        toolCaches = ToolCacheRegistry.items
         scanFound = 0
         scanDone = 0
         scanTotal = 0

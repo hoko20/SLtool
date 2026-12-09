@@ -220,28 +220,65 @@ final class InstallPipeline: ObservableObject {
         return ipa
     }
 
+    /// 下载自身更新包：直接流式落盘，不在内存里堆整份 IPA。
+    /// 之前 `data(for:)` 把几十 MB 读成 Data，再写一次盘，慢且吃内存；
+    /// 现在由 URLSession 写入临时文件，完成后一次 move，并给网络抖动一次重试。
     private func download(from url: URL, to workspace: URL) async throws -> URL {
         var request = URLRequest(url: url)
         request.timeoutInterval = 45
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("SLtool/\(AppVersion.marketing)", forHTTPHeaderField: "User-Agent")
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: request)
-        } catch {
-            throw SLToolError.message("下载 SLtool 失败：\(error.localizedDescription)。检查「自身更新地址」是否可访问，或改回留空用当前包续签")
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-        guard (200...299).contains(status), !data.isEmpty else {
-            throw SLToolError.message("下载失败（HTTP \(status)）：检查「自身更新地址」，或改回留空用当前包续签")
-        }
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 45
+        config.timeoutIntervalForResource = 180
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
 
-        advance(.unpack, "下载完成，正在校验安装包…")
-        let target = workspace.appendingPathComponent("downloaded.ipa")
-        try await PipelineIO.writeData(data, to: target)
-        return target
+        var lastError: Error?
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                advance(.unpack, "网络抖动，正在重试下载（2/2）…")
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+            do {
+                let (tempURL, response): (URL, URLResponse) = try await withCheckedThrowingContinuation { continuation in
+                    let task = session.downloadTask(with: request) { temp, resp, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else if let temp, let resp {
+                            continuation.resume(returning: (temp, resp))
+                        } else {
+                            continuation.resume(throwing: SLToolError.message("下载返回空内容"))
+                        }
+                    }
+                    task.resume()
+                }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                guard (200...299).contains(status) else {
+                    throw SLToolError.message("下载失败（HTTP \(status)）：检查「自身更新地址」，或改回留空用当前包续签")
+                }
+                let size = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard size > 0 else {
+                    throw SLToolError.message("下载到的安装包是空的，请检查「自身更新地址」")
+                }
+
+                let target = workspace.appendingPathComponent("downloaded.ipa")
+                if FileManager.default.fileExists(atPath: target.path) {
+                    try? FileManager.default.removeItem(at: target)
+                }
+                try FileManager.default.moveItem(at: tempURL, to: target)
+                advance(.unpack, "下载完成，正在校验安装包…")
+                return target
+            } catch {
+                lastError = error
+                let transient = AnisetteService.isTransientNetworkError(error)
+                if !transient || attempt == 1 { break }
+                LogStore.shared.warn("自身更新包下载遇到网络抖动，准备重试：\(error.localizedDescription)")
+            }
+        }
+        throw SLToolError.message("下载 SLtool 失败：\(lastError?.localizedDescription ?? "未知错误")。检查网络 / VPN 或「自身更新地址」，也可改回留空用当前包续签")
     }
 
     /// 确认下载到的包确实是 SLtool，避免把别的应用当自身装进去。

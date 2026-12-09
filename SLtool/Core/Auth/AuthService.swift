@@ -20,11 +20,13 @@ final class AuthService {
 
         LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
         do {
-            let auth = try await portal.authenticate(appleID: trimmed,
-                                                     password: password,
-                                                     anisetteData: anisette,
-                                                     xcodeVersion: settings.xcodeVersion,
-                                                     verificationHandler: verification)
+            let auth = try await Self.withNetworkRetry("Apple 登录") {
+                try await portal.authenticate(appleID: trimmed,
+                                              password: password,
+                                              anisetteData: anisette,
+                                              xcodeVersion: settings.xcodeVersion,
+                                              verificationHandler: verification)
+            }
             LogStore.shared.info("登录成功：\(auth.account.appleID)")
             return (auth.account, auth.session)
         } catch {
@@ -56,7 +58,9 @@ final class AuthService {
         renewed.anisetteData = anisette
 
         do {
-            let fresh = try await portal.fetchAccount(session: renewed)
+            let fresh = try await Self.withNetworkRetry("账号授权校验") {
+                try await portal.fetchAccount(session: renewed)
+            }
             LogStore.shared.info("会话校验通过：\(fresh.appleID)")
             return (fresh, renewed)
         } catch {
@@ -78,9 +82,11 @@ final class AuthService {
 
         if session.hasGrandSlamTicket {
             do {
-                let renewed = try await portal.refreshSession(session,
-                                                              anisetteData: anisette,
-                                                              xcodeVersion: settings.xcodeVersion)
+                let renewed = try await Self.withNetworkRetry("长效票据续期") {
+                    try await portal.refreshSession(session,
+                                                    anisetteData: anisette,
+                                                    xcodeVersion: settings.xcodeVersion)
+                }
                 LogStore.shared.info("长效票据续期成功（免密码、免验证码）")
                 return (account, renewed)
             } catch {
@@ -98,11 +104,13 @@ final class AuthService {
 
         LogStore.shared.info("令牌已过期，用本机凭据静默续期：\(saved.appleID)")
         do {
-            let auth = try await portal.authenticate(appleID: saved.appleID,
-                                                     password: saved.password,
-                                                     anisetteData: anisette,
-                                                     xcodeVersion: settings.xcodeVersion,
-                                                     verificationHandler: nil)
+            let auth = try await Self.withNetworkRetry("静默续期") {
+                try await portal.authenticate(appleID: saved.appleID,
+                                              password: saved.password,
+                                              anisetteData: anisette,
+                                              xcodeVersion: settings.xcodeVersion,
+                                              verificationHandler: nil)
+            }
             LogStore.shared.info("静默续期成功：\(auth.account.appleID)")
             return (auth.account, auth.session)
         } catch {
@@ -132,6 +140,31 @@ final class AuthService {
         var renewed = session
         renewed.anisetteData = try await AnisetteService.shared.fetch(settings: settings)
         return renewed
+    }
+
+    /// Apple 认证请求也做有限次瞬时网络重试。
+    ///
+    /// 之前只有 Anisette 节点会重试，真正登录 / 校验那一下遇到连接重置就直接报错，
+    /// 于是日志里写着「已自动重试」，用户却仍然失败。这里把重试补到业务请求上，
+    /// 只对连接中断 / 超时生效，账号密码错误或 2FA 不会重复提交。
+    private static func withNetworkRetry<T>(_ label: String,
+                                            _ body: () async throws -> T) async throws -> T {
+        var lastError: Error?
+        for attempt in 0..<3 {
+            do {
+                return try await body()
+            } catch {
+                lastError = error
+                guard isTransientNetwork(error), attempt < 2 else { throw error }
+                LogStore.shared.warn("\(label) 遇到网络抖动，正在重试（\(attempt + 1)/2）：\(error.localizedDescription)")
+                try? await Task.sleep(nanoseconds: 600_000_000 * UInt64(attempt + 1))
+            }
+        }
+        throw lastError ?? SLToolError.message("\(label)失败")
+    }
+
+    private static func isTransientNetwork(_ error: Error) -> Bool {
+        AnisetteService.isTransientNetworkError(error)
     }
 
     /// 若同步过客户端信息，就用同一套 User-Agent 发往 Apple，保持指纹一致
@@ -172,13 +205,13 @@ final class AuthService {
             switch urlError.code {
             case .notConnectedToInternet, .networkConnectionLost, .timedOut,
                  .cannotFindHost, .cannotConnectToHost, .cannotLoadFromNetwork:
-                return SLToolError.message("网络连接中断，已自动重试仍未成功。请确认 LocalDevVPN 已连接、网络稳定后重试；若固定了 Anisette 节点，可到「Anisette 服务器」取消固定后重试")
+                return SLToolError.message("到 Apple / Anisette 节点的链路被当前网络中断，已自动重试仍未成功。开 VPN 后可以成功，说明是本地网络到苹果服务不稳定：请连接 VPN 或换网络重试；若固定了 Anisette 节点，也可到「Anisette 服务器」取消固定后重试")
             default:
                 break
             }
         }
         if raw.contains("网络连接已中断") || raw.contains("似乎已断开") {
-            return SLToolError.message("网络连接中断，已自动重试仍未成功。请确认 LocalDevVPN 已连接、网络稳定后重试；若固定了 Anisette 节点，可到「Anisette 服务器」取消固定后重试")
+            return SLToolError.message("到 Apple / Anisette 节点的链路被当前网络中断，已自动重试仍未成功。开 VPN 后可以成功，说明是本地网络到苹果服务不稳定：请连接 VPN 或换网络重试；若固定了 Anisette 节点，也可到「Anisette 服务器」取消固定后重试")
         }
         if let error = error as? DeveloperPortalError {
             return SLToolError.message(message(for: error))

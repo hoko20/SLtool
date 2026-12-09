@@ -24,7 +24,7 @@ struct SLFilePreviewView: View {
     @State private var shareItems: [URL] = []
 
     enum Kind: Equatable {
-        case loading, text, plistBinary, image, media, voice, sqlite, binary, quicklook, failed
+        case loading, text, plistBinary, image, media, audio, voice, sqlite, binary, quicklook, failed
     }
 
     private var isEdited: Bool { kind == .text && text != originalText }
@@ -43,9 +43,15 @@ struct SLFilePreviewView: View {
                 case .image:
                     imageView
                 case .media:
-                    AudioPlayerView(url: url)
+                    VideoPreviewView(url: url)
+                case .audio:
+                    SLAudioPlayerCard(url: url, hint: nil)
+                        .padding(.top, 12)
+                        .frame(maxWidth: .infinity, alignment: .top)
                 case .voice:
-                    VoicePlayerView(url: url)
+                    SLAudioPlayerCard(url: url, hint: "微信语音已解码为 WAV，可循环试听。")
+                        .padding(.top, 12)
+                        .frame(maxWidth: .infinity, alignment: .top)
                 case .sqlite:
                     SLSQLiteView(url: url)
                 case .binary:
@@ -64,26 +70,27 @@ struct SLFilePreviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("完成") {
-                        onClose?()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 14) {
-                        if kind == .text {
-                            Button {
-                                save()
-                            } label: {
-                                Text("保存").fontWeight(.semibold)
-                            }
-                            .disabled(!isEdited)
+                    HStack(spacing: 12) {
+                        Button("完成") {
+                            onClose?()
+                            dismiss()
                         }
                         Button {
                             share()
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                         }
+                        .accessibilityLabel("分享文件")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if kind == .text {
+                        Button {
+                            save()
+                        } label: {
+                            Text("保存").fontWeight(.semibold)
+                        }
+                        .disabled(!isEdited)
                     }
                 }
             }
@@ -224,9 +231,13 @@ struct SLFilePreviewView: View {
         if SLVoiceConverter.voiceExtensions.contains(ext) {
             return Inspected(kind: .voice)
         }
-        if ["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aac", "flac",
-            "aiff", "aif", "caf", "ogg", "opus", "amr"].contains(ext) {
+        if ["mp4", "mov", "m4v"].contains(ext) {
             return Inspected(kind: .media)
+        }
+        // 纯音频统一走共享播放卡片，UI 与音频转换试听一致。
+        if ["mp3", "m4a", "wav", "aac", "flac", "aiff", "aif", "caf",
+            "ogg", "opus"].contains(ext) {
+            return Inspected(kind: .audio)
         }
         if ["sqlite", "db", "sqlite3"].contains(ext) || hasSQLiteHeader(url) {
             return Inspected(kind: .sqlite)
@@ -361,10 +372,11 @@ struct SLFilePreviewView: View {
     }
 }
 
-// MARK: - 音频 / 语音播放
+// MARK: - 视频播放
 
-/// 常规音频与视频：持有稳定的 AVPlayer，避免视图重建导致播放中断。
-private struct AudioPlayerView: View {
+/// 视频（mp4 / mov / m4v）仍用系统播放器；纯音频与微信语音走 SLAudioPlayerCard。
+/// 持有稳定的 AVPlayer，避免视图重建导致播放中断。
+private struct VideoPreviewView: View {
     let url: URL
     @State private var player: AVPlayer?
 
@@ -381,75 +393,6 @@ private struct AudioPlayerView: View {
         .task(id: url) {
             let p = AVPlayer(url: url)
             await MainActor.run { player = p }
-        }
-        .onDisappear {
-            player?.pause()
-            player = nil
-        }
-    }
-}
-
-/// 微信语音：先把 SILK 解码成 WAV，再交给系统播放器播放。
-/// 解码在后台进行，结果落磁盘缓存，重复打开不会反复解码。
-private struct VoicePlayerView: View {
-    let url: URL
-    @State private var player: AVPlayer?
-    @State private var status: Status = .converting
-
-    private enum Status {
-        case converting, ready, failed(String)
-    }
-
-    var body: some View {
-        Group {
-            switch status {
-            case .converting:
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在转换语音…")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    Text("首次转换需要解码，之后会直接播放缓存。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .ready:
-                if let player {
-                    VStack(spacing: 0) {
-                        VideoPlayer(player: player)
-                            .frame(height: 180)
-                        VStack(spacing: 6) {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 30))
-                                .foregroundStyle(SLTheme.accent)
-                            Text("微信语音 · 已转换为可播放音频")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 24)
-                        Spacer()
-                    }
-                }
-            case .failed(let message):
-                SLEmptyState(icon: "exclamationmark.triangle",
-                             title: "无法播放这段语音",
-                             message: message)
-            }
-        }
-        .task(id: url) {
-            status = .converting
-            let result = await SLVoiceConverter.convert(url)
-            switch result {
-            case .success(let converted):
-                let p = AVPlayer(url: converted.wavURL)
-                await MainActor.run {
-                    player = p
-                    status = .ready
-                }
-            case .failure(let error):
-                await MainActor.run { status = .failed(error.localizedDescription) }
-            }
         }
         .onDisappear {
             player?.pause()

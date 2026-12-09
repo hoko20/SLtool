@@ -75,7 +75,9 @@ final class AppModel: ObservableObject {
     /// 又不会让每次操作都触发一次重登。
     private static let renewLeadTime: TimeInterval = 45 * 60
     /// operationAccount 结果的复用窗口：批量刷新时不必每个应用都换一次 anisette
-    private static let operationSessionTTL: TimeInterval = 30
+    /// 批量刷新时复用同一份会话，避免每个应用都换一次 Anisette。
+    /// 真过期由 1100 自动重登兜底，不会因缓存变长而卡死。
+    private static let operationSessionTTL: TimeInterval = 120
     private var cachedOperationAccount: (state: AccountState, at: Date)?
 
     /// 原始 Bundle ID 被占用，询问用户是否改用团队 ID 标识重新安装
@@ -1199,6 +1201,9 @@ final class AppModel: ObservableObject {
         if let first = targets.first {
             activeTask = InstallTask(kind: .refresh(first), title: first.name)
         }
+        // 批量刷新前只准备一次账号：Anisette 有 5 分钟复用缓存，后续应用直接命中。
+        // 这一步失败也不阻断——真正的业务请求会在 1100 时走自动重登重试。
+        await prepareAccountForBatch()
 
         var succeeded = 0
         var failures: [String] = []
@@ -1283,6 +1288,7 @@ final class AppModel: ObservableObject {
 
         bulkDone = 0
         bulkTotal = targets.count + (renewSelf ? 1 : 0)
+        await prepareAccountForBatch()
         var done = 0
         /// 注入被系统拒绝后改为覆盖安装的数量
         var healed = 0
@@ -1673,6 +1679,15 @@ final class AppModel: ObservableObject {
                 throw error
             }
         }
+    }
+
+    /// 批量操作前把账号准备一次：优先复用 5 分钟内的 Anisette，
+    /// 并把「正在准备账号授权」显示到任务卡，避免用户以为卡在第一步。
+    private func prepareAccountForBatch() async {
+        guard account != nil else { return }
+        setTaskSubtitle("正在准备账号授权…")
+        _ = try? await operationAccount()
+        setTaskSubtitle("账号已就绪，正在处理应用…")
     }
 
     /// 一次 Apple 侧操作该用哪份会话。

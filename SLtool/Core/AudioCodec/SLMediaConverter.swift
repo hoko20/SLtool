@@ -125,6 +125,9 @@ enum SLMediaConverter {
         supportedExtensions.contains(url.pathExtension.lowercased())
     }
 
+    /// 音频转换输出目录，供缓存清理页展示与清理。
+    static var cacheDirectory: URL { outputDir }
+
     static func clearCache() {
         try? FileManager.default.removeItem(at: outputDir)
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)

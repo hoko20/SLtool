@@ -47,6 +47,49 @@ final class AnisetteService {
     private let stateKey = "anisette"
     private var lastTestAt: Date?
 
+    /// 短时复用同一份 Anisette。
+    ///
+    /// 「设置 → 账号 → 校验」成功后紧接着刷新安装，之前仍会再向节点要一份数据；
+    /// 这一步既慢又容易撞上网络抖动，用户看到的就是「校验有效，但刷新第一步卡住/报错」。
+    /// Apple 只在时间戳偏差几小时后才拒绝，5 分钟内复用是完全安全的，
+    /// 而且能省掉一次真实网络请求。清缓存 / 换指纹 / 换节点会立即失效。
+    private struct FreshAnisette {
+        let data: AnisetteData
+        let identity: String
+        let at: Date
+    }
+    private let freshLock = NSLock()
+    private var freshAnisette: FreshAnisette?
+    private let freshTTL: TimeInterval = 5 * 60
+
+    private func cachedAnisette(identity: String) -> AnisetteData? {
+        freshLock.lock()
+        defer { freshLock.unlock() }
+        guard let fresh = freshAnisette,
+              fresh.identity == identity,
+              Date().timeIntervalSince(fresh.at) < freshTTL else { return nil }
+        return fresh.data
+    }
+
+    private func rememberAnisette(_ data: AnisetteData, identity: String) {
+        freshLock.lock()
+        freshAnisette = FreshAnisette(data: data, identity: identity, at: Date())
+        freshLock.unlock()
+    }
+
+    private func forgetAnisette() {
+        freshLock.lock()
+        freshAnisette = nil
+        freshLock.unlock()
+    }
+
+    /// 客户端信息或固定节点变化后，旧指纹不能再复用。
+    private func identityKey(settings: Settings) -> String {
+        let manual = settings.anisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(settings.anisetteOverrides)"
+    }
+
     private var state: State {
         get { store.read(State.self, from: stateKey) ?? State() }
         set { store.write(newValue, to: stateKey) }
@@ -67,6 +110,12 @@ final class AnisetteService {
     // MARK: - 获取数据
 
     func fetch(settings: Settings) async throws -> AnisetteData {
+        let identity = identityKey(settings: settings)
+        if let cached = cachedAnisette(identity: identity) {
+            LogStore.shared.info("Anisette 命中 5 分钟内的复用缓存，跳过网络请求")
+            return cached
+        }
+
         let addresses = await resolveAddresses(settings: settings)
         guard !addresses.isEmpty else { throw SLToolError.message("没有可用的 Anisette 服务器") }
 
@@ -107,6 +156,7 @@ final class AnisetteService {
                     }
                     current.lastServer = address
                     store.write(current, to: stateKey)
+                    rememberAnisette(result.data, identity: identity)
                     LogStore.shared.info("Anisette 获取成功：\(url.host ?? address)")
                     return result.data
                 } catch {
@@ -160,6 +210,7 @@ final class AnisetteService {
     }
 
     func clearCache() {
+        forgetAnisette()
         store.remove(stateKey)
         UserDefaults.standard.removeObject(forKey: "sl.anisette.identifier")
         // 内存里还可能留着上一次的 Anisette，不清掉会立刻被下一次请求复用
@@ -169,6 +220,7 @@ final class AnisetteService {
 
     /// 客户端信息是全局覆盖：换指纹后，所有节点当初签发的 ADI 都不再匹配。
     func clearAllBlobs() {
+        forgetAnisette()
         var current = state
         if !current.blobs.isEmpty {
             current.blobs.removeAll()
@@ -298,22 +350,27 @@ final class AnisetteService {
 
     /// 瞬时网络错误：连接被中断、超时、DNS / 网关抖动。
     /// 这类错误重试通常就能成功，不重试会直接把偶发抖动显示成「登录失败」。
-    private static func isTransientNetworkError(_ error: Error) -> Bool {
+    static func isTransientNetworkError(_ error: Error) -> Bool {
         if let urlError = error as? URLError {
             switch urlError.code {
             case .notConnectedToInternet, .networkConnectionLost, .timedOut,
-                 .cannotFindHost, .cannotConnectToHost,
+                 .cannotFindHost, .cannotConnectToHost, .secureConnectionFailed,
                  .resourceUnavailable, .cannotLoadFromNetwork:
                 return true
             default:
                 break
             }
+            // 用原始错误码兜底：不同 Foundation 版本对部分 URLError.Code 的命名不一致。
+            let transientCodes = [-1001, -1003, -1004, -1005, -1009, -1200]
+            if transientCodes.contains(urlError.errorCode) { return true }
         }
         let raw = error.localizedDescription
         return raw.localizedCaseInsensitiveContains("network connection")
             || raw.localizedCaseInsensitiveContains("internet connection")
             || raw.localizedCaseInsensitiveContains("timed out")
             || raw.localizedCaseInsensitiveContains("time out")
+            || raw.localizedCaseInsensitiveContains("connection reset")
+            || raw.localizedCaseInsensitiveContains("econnreset")
             || raw.contains("网络连接已中断")
             || raw.contains("似乎已断开")
     }

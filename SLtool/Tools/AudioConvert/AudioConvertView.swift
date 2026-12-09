@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 /// - 转语音：mp3 / mp4 / m4a 等 → NB / WB / aud(SILK v3) / M4A
 /// - 转可播放：微信语音 .aud / .amr → WAV（复用文件查看器的解码器）
 ///
-/// 转换在后台进行，结果落磁盘缓存；列表只持有 URL，避免高内存。
+/// 转换在后台进行，结果落磁盘缓存；列表只持有路径与显示名，不持有音频数据。
+/// 列表持久化到 UserDefaults，退出 App 不会自动清理；只在缓存清理页或这里主动清空。
 struct AudioConvertView: View {
     @State private var mode: ToolMode = .toVoice
     @State private var outputFormat: SLMediaConverter.OutputFormat = .aud
@@ -24,17 +25,28 @@ struct AudioConvertView: View {
     @State private var showShare = false
     @State private var shareItems: [URL] = []
     @State private var playing: ConvertEntry?
+    @State private var renaming: ConvertEntry?
+    @State private var nameDraft = ""
+    @State private var showClearConfirm = false
 
     private enum ToolMode: String, CaseIterable {
         case toVoice = "转语音"
         case toPlayable = "转可播放"
     }
 
-    private struct ConvertEntry: Identifiable {
-        let id = UUID()
-        let title: String
+    private struct ConvertEntry: Codable, Identifiable, Hashable {
+        let id: UUID
+        var title: String
         let subtitle: String
-        let url: URL
+        let path: String
+        let date: Date
+
+        var url: URL { URL(fileURLWithPath: path) }
+        var dateText: String {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM-dd HH:mm:ss"
+            return formatter.string(from: date)
+        }
     }
 
     var body: some View {
@@ -89,14 +101,21 @@ struct AudioConvertView: View {
                             Text("输出文件 · 共 \(results.count) 个")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("清空") {
-                                playing = nil
-                                results = []
-                                SLMediaConverter.clearCache()
-                                SLVoiceConverter.clearCache()
+                            Spacer(minLength: 8)
+                            Button {
+                                showClearConfirm = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "trash")
+                                    Text("清空")
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(SLTheme.danger)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(SLTheme.danger.opacity(0.10), in: Capsule())
                             }
-                            .font(.system(size: 12))
+                            .buttonStyle(.plain)
                         }
 
                         LazyVStack(spacing: 10) {
@@ -130,6 +149,7 @@ struct AudioConvertView: View {
         .background(SLTheme.background)
         .navigationTitle("音频转换")
         .navigationBarTitleDisplayMode(.inline)
+        .task { results = Self.loadEntries() }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.audio, .movie],
                       allowsMultipleSelection: false) { result in
@@ -153,6 +173,30 @@ struct AudioConvertView: View {
         }
         .task(id: photoItem) {
             await loadPhoto()
+        }
+        .alert("重命名显示名称", isPresented: Binding(get: { renaming != nil },
+                                                  set: { if !$0 { renaming = nil } })) {
+            TextField("名称", text: $nameDraft)
+            Button("保存") {
+                if let entry = renaming,
+                   let index = results.firstIndex(where: { $0.id == entry.id }) {
+                    let name = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty {
+                        results[index].title = name
+                        Self.saveEntries(results)
+                    }
+                }
+                renaming = nil
+            }
+            Button("取消", role: .cancel) { renaming = nil }
+        } message: {
+            Text("只改列表里的显示名称，不修改磁盘上的文件名。")
+        }
+        .alert("清空输出文件？", isPresented: $showClearConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清空全部", role: .destructive) { clearAll() }
+        } message: {
+            Text("会删除列表中全部 \(results.count) 个转换结果文件，并清理音频转换缓存。这个操作不可撤销。")
         }
     }
 
@@ -208,7 +252,7 @@ struct AudioConvertView: View {
                  : sourcePath)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(sourcePath.isEmpty ? Color.secondary.opacity(0.6) : Color.secondary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -267,39 +311,112 @@ struct AudioConvertView: View {
     }
 
     private func resultRow(_ entry: ConvertEntry) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(SLTheme.accent.opacity(0.12))
-                Image(systemName: "waveform")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SLTheme.accent)
-            }
-            .frame(width: 38, height: 38)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(SLTheme.accent.opacity(0.12))
+                    Image(systemName: "waveform")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(SLTheme.accent)
+                }
+                .frame(width: 38, height: 38)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Text(entry.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(entry.dateText) · \(entry.subtitle)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 6)
+
+                Button {
+                    playing = entry
+                } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 24))
+                        .foregroundStyle(SLTheme.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("试听")
             }
 
-            Spacer(minLength: 6)
-
-            Button {
-                playing = entry
-            } label: {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(SLTheme.accent)
-            }
-            .buttonStyle(.plain)
+            // 路径完整显示：不截断、可长按选择复制。
+            Text(entry.path)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(SLTheme.background.opacity(0.7),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .padding(12)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contextMenu {
+            Button {
+                playing = entry
+            } label: {
+                Label("试听", systemImage: "play.circle")
+            }
+            Button {
+                share([entry.url])
+            } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                nameDraft = entry.title
+                renaming = entry
+            } label: {
+                Label("重命名显示", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                delete(entry)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                delete(entry)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            Button {
+                nameDraft = entry.title
+                renaming = entry
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(SLTheme.accent)
+        }
+    }
+
+    // MARK: - 持久化
+
+    private static let entriesKey = "sl.audioconvert.entries.v1"
+
+    private static func loadEntries() -> [ConvertEntry] {
+        guard let data = UserDefaults.standard.data(forKey: entriesKey),
+              let list = try? JSONDecoder().decode([ConvertEntry].self, from: data) else { return [] }
+        // 缓存目录被系统清掉时，自动隐藏失效记录，不把坏链接留在列表里。
+        return list.filter { FileManager.default.fileExists(atPath: $0.path) }
+            .sorted { $0.date > $1.date }
+    }
+
+    private static func saveEntries(_ list: [ConvertEntry]) {
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        UserDefaults.standard.set(data, forKey: entriesKey)
+    }
+
+    /// 缓存清理页清掉音频转换缓存时，同步移除列表记录，避免留下失效文件。
+    static func clearPersistedEntries() {
+        UserDefaults.standard.removeObject(forKey: entriesKey)
     }
 
     // MARK: - Actions
@@ -370,9 +487,11 @@ struct AudioConvertView: View {
                 case .toVoice:
                     let converted = try await SLMediaConverter.convert(source: source,
                                                                         format: outputFormat)
-                    entry = ConvertEntry(title: converted.url.lastPathComponent,
+                    entry = ConvertEntry(id: UUID(),
+                                         title: converted.url.lastPathComponent,
                                          subtitle: "\(converted.format.title) · \(converted.durationText) · \(converted.sizeText)",
-                                         url: converted.url)
+                                         path: converted.url.path,
+                                         date: Date())
                 case .toPlayable:
                     let result = await SLVoiceConverter.convert(source)
                     switch result {
@@ -380,15 +499,19 @@ struct AudioConvertView: View {
                         let fileBytes = (try? converted.wavURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                         let pcmBytes = max(0, fileBytes - 44)
                         let seconds = Double(pcmBytes) / (Double(converted.sampleRate) * 2.0)
-                        entry = ConvertEntry(title: converted.wavURL.lastPathComponent,
+                        entry = ConvertEntry(id: UUID(),
+                                             title: converted.wavURL.lastPathComponent,
                                              subtitle: "WAV · \(String(format: "%.1f 秒", seconds)) · \(converted.sampleRate / 1000) kHz",
-                                             url: converted.wavURL)
+                                             path: converted.wavURL.path,
+                                             date: Date())
                     case .failure(let error):
                         throw error
                     }
                 }
                 await MainActor.run {
-                    results.append(entry)
+                    // 最新转换排在第一个。
+                    results.insert(entry, at: 0)
+                    Self.saveEntries(results)
                     busy = false
                 }
             } catch {
@@ -400,41 +523,56 @@ struct AudioConvertView: View {
         }
     }
 
-    private func shareAll() {
-        let exported = SLShareExport.prepare(results.map { $0.url })
+    private func share(_ urls: [URL]) {
+        let exported = SLShareExport.prepare(urls)
+        guard !exported.isEmpty else {
+            notice = "导出失败，无法分享"
+            return
+        }
         shareItems = exported
-        showShare = !exported.isEmpty
+        showShare = true
+    }
+
+    private func shareAll() {
+        share(results.map { $0.url })
+    }
+
+    private func delete(_ entry: ConvertEntry) {
+        guard let index = results.firstIndex(where: { $0.id == entry.id }) else { return }
+        results.remove(at: index)
+        Self.saveEntries(results)
+        if playing?.id == entry.id { playing = nil }
+        Self.removeCachedFile(entry.url)
+    }
+
+    private func clearAll() {
+        for entry in results { Self.removeCachedFile(entry.url) }
+        playing = nil
+        results = []
+        Self.saveEntries(results)
+        SLMediaConverter.clearCache()
+        SLVoiceConverter.clearCache()
+    }
+
+    /// 只删除自己创建的转换缓存，绝不碰用户源文件。
+    private static func removeCachedFile(_ url: URL) {
+        let path = url.path
+        guard path.contains("SLMediaConvertCache") || path.contains("SLVoiceCache") else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
-/// 音频转换结果试听页。
-///
-/// SILK 语音（.aud / .amr / .slk）系统播放器无法解码，先经共享解码器转成
-/// WAV 再播；M4A / WAV 等标准格式直接播放。解码与播放状态都在这里闭环，
-/// 失败时给出明确原因，不再出现黑框 + 斜杠图标。
+/// 音频转换结果试听页：与共享文件查看器使用同一张播放卡片，左上角补一个分享入口。
 private struct AudioConvertPlayer: View {
     let fileURL: URL
     let title: String
     @Environment(\.dismiss) private var dismiss
-
-    @State private var status: Status = .preparing
-    @State private var player: AVAudioPlayer?
-    @State private var isPlaying = false
-    @State private var progress: Double = 0
-    @State private var ticker = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
-
-    private enum Status {
-        case preparing, ready, failed(String)
-    }
-
-    private var duration: TimeInterval {
-        player?.duration ?? 0
-    }
+    @State private var showShare = false
+    @State private var shareItems: [URL] = []
 
     var body: some View {
         VStack(spacing: 20) {
-            audioCard
-                .padding(.top, 12)
+            SLAudioPlayerCard(url: fileURL)
 
             Text(title)
                 .font(.system(size: 14, weight: .medium))
@@ -449,149 +587,25 @@ private struct AudioConvertPlayer: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("完成") { dismiss() }
-            }
-        }
-        .task(id: fileURL) {
-            await prepare()
-        }
-        .onReceive(ticker) { _ in
-            guard let player, player.isPlaying else { return }
-            progress = player.currentTime
-        }
-        .onDisappear {
-            player?.stop()
-            player = nil
-        }
-    }
-
-    private var audioCard: some View {
-        VStack(spacing: 16) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(SLTheme.accent.opacity(0.10))
-                Image(systemName: "waveform")
-                    .font(.system(size: 44, weight: .semibold))
-                    .foregroundStyle(SLTheme.accent)
-            }
-            .frame(width: 96, height: 96)
-
-            switch status {
-            case .preparing:
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在准备播放…")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(height: 44)
-            case .failed(let message):
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 20))
-                        .foregroundStyle(SLTheme.warning)
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(minHeight: 44)
-            case .ready:
-                if let player {
-                    VStack(spacing: 10) {
-                        HStack(spacing: 14) {
-                            Button {
-                                toggle(player)
-                            } label: {
-                                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 34))
-                                    .foregroundStyle(SLTheme.accent)
-                            }
-                            .buttonStyle(.plain)
-
-                            Slider(value: Binding(
-                                get: { progress },
-                                set: { newValue in
-                                    progress = newValue
-                                    player.currentTime = newValue
-                                }
-                            ), in: 0...max(duration, 0.1))
-
-                            Text("\(Self.timeText(progress)) / \(Self.timeText(duration))")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 86, alignment: .trailing)
-                        }
-
-                        Text("点按播放可循环试听，拖动进度条可定位。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
+                HStack(spacing: 12) {
+                    Button("完成") { dismiss() }
+                    Button {
+                        let exported = SLShareExport.prepare([fileURL])
+                        guard !exported.isEmpty else { return }
+                        shareItems = exported
+                        showShare = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
                     }
-                    .frame(height: 56)
+                    .accessibilityLabel("分享文件")
                 }
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(20)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    private static func timeText(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let total = Int(seconds)
-        return String(format: "%d:%02d", total / 60, total % 60)
-    }
-
-    private func toggle(_ player: AVAudioPlayer) {
-        if player.isPlaying {
-            player.pause()
-            isPlaying = false
-        } else {
-            if progress >= duration - 0.1 {
-                progress = 0
-                player.currentTime = 0
-            }
-            player.numberOfLoops = -1
-            player.play()
-            isPlaying = true
-        }
-    }
-
-    private func prepare() async {
-        status = .preparing
-        progress = 0
-        isPlaying = false
-        player?.stop()
-        player = nil
-
-        let playable: URL
-        if SLVoiceConverter.voiceExtensions.contains(fileURL.pathExtension.lowercased()) {
-            switch await SLVoiceConverter.convert(fileURL) {
-            case .success(let converted):
-                playable = converted.wavURL
-            case .failure(let error):
-                await MainActor.run { status = .failed(error.localizedDescription) }
-                return
-            }
-        } else {
-            playable = fileURL
-        }
-
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .default)
-            try? session.setActive(true)
-            let p = try AVAudioPlayer(contentsOf: playable)
-            p.prepareToPlay()
-            await MainActor.run {
-                player = p
-                status = .ready
-            }
-        } catch {
-            await MainActor.run {
-                status = .failed("系统无法播放这个音频：\(error.localizedDescription)")
-            }
+        .sheet(isPresented: $showShare, onDismiss: {
+            SLShareExport.clean(shareItems)
+            shareItems = []
+        }) {
+            SLShareSheet(items: shareItems)
         }
     }
 }
