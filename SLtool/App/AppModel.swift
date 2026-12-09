@@ -79,6 +79,10 @@ final class AppModel: ObservableObject {
     /// 真过期由 1100 自动重登兜底，不会因缓存变长而卡死。
     private static let operationSessionTTL: TimeInterval = 120
     private var cachedOperationAccount: (state: AccountState, at: Date)?
+    /// 自动重登的冷却：连续失败时不要每来一个操作就完整重登一次，
+    /// 那会把认证请求堆到 Apple 风控阈值上。用户显式点登录/校验不受此限制。
+    private var lastSilentReauthAt = Date.distantPast
+    private static let silentReauthCooldown: TimeInterval = 60
 
     /// 原始 Bundle ID 被占用，询问用户是否改用团队 ID 标识重新安装
     struct BundleIDConflict: Identifiable {
@@ -957,6 +961,7 @@ final class AppModel: ObservableObject {
 
         cachedOperationAccount = nil
         lastSessionRefresh = .distantPast
+        lastSilentReauthAt = .distantPast
         renewInFlight?.cancel()
         renewInFlight = nil
 
@@ -1017,6 +1022,7 @@ final class AppModel: ObservableObject {
         certificateExpiry = nil
         store.remove("account")
         lastSessionRefresh = .distantPast
+        lastSilentReauthAt = .distantPast
         renewInFlight?.cancel()
         renewInFlight = nil
         CertificateService.shared.clearCache()
@@ -1796,6 +1802,19 @@ final class AppModel: ObservableObject {
     /// 没有可用凭据时抛一个**操作级**错误，不把全局 `sessionCheck` 打成失效——
     /// 账号、证书、安装记录都还在，只是这一次需要用户重新验证。
     private func silentReauthenticate(_ current: AccountState, reason: String) async throws -> AccountState {
+        // 60 秒内已经完整重登过就别再来一次：密集重登本身就是 1100 / -22421 的触发器。
+        // 这里抛的是操作级错误，账号、证书、安装记录都保留。
+        let elapsed = Date().timeIntervalSince(lastSilentReauthAt)
+        if elapsed < Self.silentReauthCooldown {
+            let wait = Int(ceil(Self.silentReauthCooldown - elapsed))
+            LogStore.shared.warn("\(Int(elapsed)) 秒内已重登过，跳过本次自动重登（还需 \(wait) 秒冷却）")
+            throw SLToolError.message("""
+            Apple 认证请求过于频繁，已暂停自动重登 \(wait) 秒，避免触发风控。
+            账号、证书和已安装应用都在。稍后点「校验」或重新登录一次即可。
+            """)
+        }
+        let reauthStartedAt = Date()
+        lastSilentReauthAt = reauthStartedAt
         do {
             let renewed = try await AuthService.shared.renew(account: current.account,
                                                              session: current.session,
@@ -1806,6 +1825,9 @@ final class AppModel: ObservableObject {
             LogStore.shared.info("登录态已续期（\(reason)），无需重新登录")
             return updated
         } catch {
+            // 重登没成功就退回冷却起点：失败是网络/验证码等可立刻重试的原因，
+            // 不该让用户白等 60 秒；只有成功才真正占用冷却窗口。
+            lastSilentReauthAt = reauthStartedAt - Self.silentReauthCooldown
             LogStore.shared.warn("自动续期失败：\(error.localizedDescription)")
             let raw = error.localizedDescription
             if raw.contains("双重验证") || raw.contains("验证码")

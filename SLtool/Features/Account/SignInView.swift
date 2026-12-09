@@ -486,7 +486,7 @@ struct SignInView: View {
     private var hint: String {
         guard let request = vm.twoFactor else { return "" }
         if vm.authRetryNotice {
-            return "Apple 拒绝了上一次验证，已自动换新设备信息重试。请再提交一次验证码，账号密码不用改。"
+            return "Apple 暂时拒绝了这次登录。账号密码不用改，用下面的「重试登录」重新验证即可。"
         }
         switch request {
         case .trustedDevice: return "已在受信任设备上弹出确认，请批准后继续。"
@@ -511,7 +511,7 @@ struct SignInView: View {
                        title: "登录失败",
                        message: message,
                        color: SLTheme.danger,
-                       retryAction: { Task { await signIn() } })
+                       retryAction: { Task { await signIn(resetDevice: true) } })
         }
     }
 
@@ -588,8 +588,11 @@ struct SignInView: View {
         }
     }
 
-    private func signIn() async {
+    private func signIn(resetDevice: Bool = false) async {
         guard !vm.loading else { return }
+        if resetDevice {
+            AnisetteService.shared.resetForLoginRetry()
+        }
         vm.loading = true
         vm.authRetryNotice = false
         startedAt = Date()
@@ -616,8 +619,16 @@ struct SignInView: View {
                 dismiss()
             }
         } catch {
+            let raw = error.localizedDescription
+            // 内部 continuation 冲突不该暴露给用户，换成可操作的文案
+            let message: String
+            if raw.contains("验证请求已更新") || raw.contains("验证请求已取消") || raw.contains("验证中断") {
+                message = "验证码请求已刷新，请重新输入一次验证码；账号密码不用改。"
+            } else {
+                message = raw
+            }
             withAnimation {
-                outcome = .failure(error.localizedDescription)
+                outcome = .failure(message)
             }
         }
     }

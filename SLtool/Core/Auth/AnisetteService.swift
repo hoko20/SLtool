@@ -7,6 +7,15 @@ import AnisetteKit
 final class AnisetteService {
     static let shared = AnisetteService()
 
+    /// 一份 Anisette 只能用于它被取回时的那条链路。
+    /// 登录 / 校验 / 续期 / 日常业务各自独立，避免"登录那份被刷新安装复用"。
+    enum Scope: String {
+        case login
+        case verify
+        case renew
+        case operation
+    }
+
     struct State: Codable {
         /// 旧版全局 ADI，仅用于兼容旧文件，不再复用（跨服务器复用会导致 Apple 侧拒绝）
         var adiBlob: String? = nil
@@ -83,11 +92,11 @@ final class AnisetteService {
         freshLock.unlock()
     }
 
-    /// 客户端信息或固定节点变化后，旧指纹不能再复用。
-    private func identityKey(settings: Settings) -> String {
+    /// 客户端信息、固定节点或用途变化后，旧指纹不能再复用。
+    private func identityKey(settings: Settings, scope: Scope) -> String {
         let manual = settings.anisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
         let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(settings.anisetteOverrides)"
+        return "\(scope.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(settings.anisetteOverrides)"
     }
 
     private var state: State {
@@ -109,10 +118,11 @@ final class AnisetteService {
 
     // MARK: - 获取数据
 
-    /// - Parameter forceFresh: Apple 拒绝本次认证（如 -22421）时要求换一份设备数据重试。
-    ///   正常路径继续复用 5 分钟缓存，避免无谓的节点请求。
-    func fetch(settings: Settings, forceFresh: Bool = false) async throws -> AnisetteData {
-        let identity = identityKey(settings: settings)
+    /// - Parameter scope: 本次用途。不同用途的缓存互相隔离：登录那份不会被校验/续期/业务复用。
+    /// - Parameter forceFresh: 明确要求换一份（校验、续期、freshen、被 Apple 拒绝后重试）。
+    ///   只有同一 scope 内的短间隔重复调用才复用 5 分钟缓存。
+    func fetch(settings: Settings, scope: Scope = .operation, forceFresh: Bool = false) async throws -> AnisetteData {
+        let identity = identityKey(settings: settings, scope: scope)
         if forceFresh {
             forgetAnisette()
         } else if let cached = cachedAnisette(identity: identity) {
@@ -220,6 +230,23 @@ final class AnisetteService {
         // 内存里还可能留着上一次的 Anisette，不清掉会立刻被下一次请求复用
         manager.clearCache()
         LogStore.shared.info("Anisette 缓存已清除")
+    }
+
+    /// 登录被 -22421/-22411 拒绝后，用户点「重试登录」时调用。
+    /// 与 clearCache 的区别：保留节点清单和上次成功节点（不打断整体配置），
+    /// 但清掉全部 ADI blob 并跳过上次失败节点，让 Apple 看到一份真正不同的设备身份。
+    /// 仅手动重试调用，不会在后台续期里触发，因此不会莫名其妙要求重新 2FA。
+    func resetForLoginRetry() {
+        forgetAnisette()
+        var current = state
+        if !current.blobs.isEmpty {
+            current.blobs.removeAll()
+        }
+        // 上次节点正是返回拒绝的那台，跳过它换一台试
+        current.lastServer = nil
+        store.write(current, to: stateKey)
+        manager.clearCache()
+        LogStore.shared.info("登录重试：已重置全部 ADI 并跳过上次节点，将重新配置设备身份")
     }
 
     /// 客户端信息是全局覆盖：换指纹后，所有节点当初签发的 ADI 都不再匹配。

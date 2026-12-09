@@ -1,11 +1,31 @@
 import Foundation
 import SideSign
 
+/// 2FA 是否已触发的门闩。进入验证后禁止任何认证层网络重试：
+/// 重试会重跑整个 authenticate、再次要验证码，并把 UI 的 continuation 搞乱。
+private final class TwoFactorGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entered = false
+    func mark() { lock.lock(); entered = true; lock.unlock() }
+    var isEntered: Bool { lock.lock(); defer { lock.unlock() }; return entered }
+}
+
 /// Apple ID 登录、2FA、团队列表。
 final class AuthService {
     static let shared = AuthService()
 
     private var portal = DeveloperPortal()
+
+    /// 链路计数：定位"一次登录到底打了几次请求 / 2FA 回调"。
+    private static let metricsLock = NSLock()
+    private static var requestCount = 0
+    private static var twoFactorCount = 0
+    private static func bumpRequest() { metricsLock.lock(); requestCount += 1; metricsLock.unlock() }
+    private static func bumpTwoFactor() { metricsLock.lock(); twoFactorCount += 1; metricsLock.unlock() }
+    private static func readMetrics() -> (Int, Int) {
+        metricsLock.lock(); defer { metricsLock.unlock() }
+        return (requestCount, twoFactorCount)
+    }
 
     func signIn(appleID: String,
                 password: String,
@@ -16,43 +36,46 @@ final class AuthService {
         guard !trimmed.isEmpty else { throw SLToolError.message("请输入 Apple ID") }
         guard !password.isEmpty else { throw SLToolError.message("请输入密码") }
 
-        let anisette = try await AnisetteService.shared.fetch(settings: settings)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .login, forceFresh: true)
         portal = Self.makePortal(settings: settings)
+        let gate = TwoFactorGate()
+        let guardedVerification: DeveloperPortal.VerificationHandler? = verification.map { base in
+            { request in
+                gate.mark()
+                Self.bumpTwoFactor()
+                return try await base(request)
+            }
+        }
 
         func attempt(_ data: AnisetteData) async throws -> AuthSession {
-            try await Self.withNetworkRetry("Apple 登录") {
+            Self.bumpRequest()
+            return try await Self.withNetworkRetry("Apple 登录", canRetry: { !gate.isEntered }) {
                 try await portal.authenticate(appleID: trimmed,
                                               password: password,
                                               anisetteData: data,
                                               xcodeVersion: settings.xcodeVersion,
-                                              verificationHandler: verification)
+                                              verificationHandler: guardedVerification)
             }
         }
 
         LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
         do {
             let auth = try await attempt(anisette)
-            LogStore.shared.info("登录成功：\(auth.account.appleID)")
+            let (requests, callbacks) = Self.readMetrics()
+            LogStore.shared.info("登录成功：\(auth.account.appleID) · 认证请求 \(requests) 次 / 2FA 回调 \(callbacks) 次")
             return (auth.account, auth.session)
         } catch {
-            // -22421 / -22411 是 Apple 对本次设备指纹 / 认证会话的临时拒绝：
-            // 输完验证码再报这个错，多数是 2FA 之后那次递归认证沿用了同一份
-            // Anisette。换一份设备数据重试，往往一次就过；不是密码错误，别让用户白改密码。
-            guard Self.isAuthRetryable(error) else {
+            // 不再自动换 Anisette 重跑：重跑必然再次触发 2FA，既重置了用户刚输的验证码，
+            // 又让 UI 的 continuation 收到"验证请求已更新"。把决定权交还用户，由失败卡片的
+            // 「重试登录」显式重置设备身份后重新走一遍，行为可预期。
+            if Self.isAuthRetryable(error) {
+                let (requests, callbacks) = Self.readMetrics()
+                LogStore.shared.warn("Apple 暂时拒绝本次认证（认证请求 \(requests) 次 / 2FA 回调 \(callbacks) 次），交由用户重试：\(error.localizedDescription)")
+                if let onAuthRetry { await MainActor.run { onAuthRetry() } }
+            } else {
                 LogStore.shared.error("登录失败：\(error.localizedDescription)")
-                throw Self.localize(error)
             }
-            LogStore.shared.warn("Apple 认证返回可被重试的错误，换一份 Anisette 重试：\(error.localizedDescription)")
-            if let onAuthRetry { await MainActor.run { onAuthRetry() } }
-            do {
-                let fresh = try await AnisetteService.shared.fetch(settings: settings, forceFresh: true)
-                let auth = try await attempt(fresh)
-                LogStore.shared.info("换 Anisette 后登录成功：\(auth.account.appleID)")
-                return (auth.account, auth.session)
-            } catch {
-                LogStore.shared.error("换 Anisette 重试后仍失败：\(error.localizedDescription)")
-                throw Self.localize(error)
-            }
+            throw Self.localize(error)
         }
     }
 
@@ -73,7 +96,7 @@ final class AuthService {
     /// 真正的省请求手段在上层（`AppModel.renewedAccount` 的节流），不在这里。
     func verify(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
         portal = Self.makePortal(settings: settings)
-        let anisette = try await AnisetteService.shared.fetch(settings: settings)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .verify, forceFresh: true)
 
         var renewed = session
         renewed.anisetteData = anisette
@@ -98,7 +121,7 @@ final class AuthService {
     ///   2. 票据缺失或被 Apple 拒绝，才降级用本机保存的密码静默重登；
     ///   3. 两者都不行，再把「需要重新验证」交给界面。
     func renew(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
-        let anisette = try await AnisetteService.shared.fetch(settings: settings)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .renew, forceFresh: true)
         portal = Self.makePortal(settings: settings)
 
         if session.hasGrandSlamTicket {
@@ -178,7 +201,7 @@ final class AuthService {
     /// 这里既不校验令牌、也不重登，只把这份一次性数据换新，成本是一次 anisette 节点请求。
     func freshen(_ session: Session, settings: Settings) async throws -> Session {
         var renewed = session
-        renewed.anisetteData = try await AnisetteService.shared.fetch(settings: settings)
+        renewed.anisetteData = try await AnisetteService.shared.fetch(settings: settings, scope: .operation, forceFresh: true)
         return renewed
     }
 
@@ -188,6 +211,7 @@ final class AuthService {
     /// 于是日志里写着「已自动重试」，用户却仍然失败。这里把重试补到业务请求上，
     /// 只对连接中断 / 超时生效，账号密码错误或 2FA 不会重复提交。
     private static func withNetworkRetry<T>(_ label: String,
+                                            canRetry: () -> Bool = { true },
                                             _ body: () async throws -> T) async throws -> T {
         var lastError: Error?
         for attempt in 0..<3 {
@@ -195,7 +219,8 @@ final class AuthService {
                 return try await body()
             } catch {
                 lastError = error
-                guard isTransientNetwork(error), attempt < 2 else { throw error }
+                // 已进入 2FA 后绝不重试：重跑会重新要验证码、重置 UI 的 continuation。
+                guard isTransientNetwork(error), attempt < 2, canRetry() else { throw error }
                 LogStore.shared.warn("\(label) 遇到网络抖动，正在重试（\(attempt + 1)/2）：\(error.localizedDescription)")
                 try? await Task.sleep(nanoseconds: 600_000_000 * UInt64(attempt + 1))
             }
@@ -230,8 +255,9 @@ final class AuthService {
         let raw = error.localizedDescription
         if let code = serverErrorCode(error), code == -22421 || code == -22411 {
             return SLToolError.message("""
-            Apple 暂时拒绝了这次登录（\(code)）。程序已自动换一份设备信息重试；若仍失败，
-            请等 1–2 分钟、换网络或到「Anisette 服务器」更换节点后重新登录。验证码需要重新输入，账号密码不用改。
+            Apple 暂时拒绝了这次登录（\(code)）。账号密码没有错，不用改。
+            点下面的「重试登录」会换一份设备信息后重新验证——验证码需要重新输入一次。
+            若重试仍失败，等 1–2 分钟、换网络或到「Anisette 服务器」更换节点。
             """)
         }
         if raw.contains("1100") || raw.localizedCaseInsensitiveContains("session has expired") {
