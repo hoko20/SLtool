@@ -85,9 +85,9 @@ struct AdvancedView: View {
 
                 field(label: "覆盖隧道对端 IP",
                       text: binding(\.overrideTunnelPeerIP),
-                      placeholder: "留空自动发现（常见 10.7.0.1）")
+                      placeholder: "默认 10.7.0.1")
 
-                Text("开关与输入即时生效，不用再点保存。")
+                Text("LocalDevVPN 一般为 10.7.0.1，已自动填好；只有换过隧道网段才需要改。开关与输入即时生效。")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
             }

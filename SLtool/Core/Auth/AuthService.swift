@@ -10,7 +10,8 @@ final class AuthService {
     func signIn(appleID: String,
                 password: String,
                 settings: Settings,
-                verification: DeveloperPortal.VerificationHandler?) async throws -> (account: Account, session: Session) {
+                verification: DeveloperPortal.VerificationHandler?,
+                onAuthRetry: (() -> Void)? = nil) async throws -> (account: Account, session: Session) {
         let trimmed = appleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SLToolError.message("请输入 Apple ID") }
         guard !password.isEmpty else { throw SLToolError.message("请输入密码") }
@@ -18,20 +19,40 @@ final class AuthService {
         let anisette = try await AnisetteService.shared.fetch(settings: settings)
         portal = Self.makePortal(settings: settings)
 
-        LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
-        do {
-            let auth = try await Self.withNetworkRetry("Apple 登录") {
+        func attempt(_ data: AnisetteData) async throws -> AuthSession {
+            try await Self.withNetworkRetry("Apple 登录") {
                 try await portal.authenticate(appleID: trimmed,
                                               password: password,
-                                              anisetteData: anisette,
+                                              anisetteData: data,
                                               xcodeVersion: settings.xcodeVersion,
                                               verificationHandler: verification)
             }
+        }
+
+        LogStore.shared.info("开始登录 \(trimmed)（Xcode \(settings.xcodeVersion)）")
+        do {
+            let auth = try await attempt(anisette)
             LogStore.shared.info("登录成功：\(auth.account.appleID)")
             return (auth.account, auth.session)
         } catch {
-            LogStore.shared.error("登录失败：\(error.localizedDescription)")
-            throw Self.localize(error)
+            // -22421 / -22411 是 Apple 对本次设备指纹 / 认证会话的临时拒绝：
+            // 输完验证码再报这个错，多数是 2FA 之后那次递归认证沿用了同一份
+            // Anisette。换一份设备数据重试，往往一次就过；不是密码错误，别让用户白改密码。
+            guard Self.isAuthRetryable(error) else {
+                LogStore.shared.error("登录失败：\(error.localizedDescription)")
+                throw Self.localize(error)
+            }
+            LogStore.shared.warn("Apple 认证返回可被重试的错误，换一份 Anisette 重试：\(error.localizedDescription)")
+            if let onAuthRetry { await MainActor.run { onAuthRetry() } }
+            do {
+                let fresh = try await AnisetteService.shared.fetch(settings: settings, forceFresh: true)
+                let auth = try await attempt(fresh)
+                LogStore.shared.info("换 Anisette 后登录成功：\(auth.account.appleID)")
+                return (auth.account, auth.session)
+            } catch {
+                LogStore.shared.error("换 Anisette 重试后仍失败：\(error.localizedDescription)")
+                throw Self.localize(error)
+            }
         }
     }
 
@@ -119,6 +140,25 @@ final class AuthService {
         }
     }
 
+    /// 从 Apple / SideSign 的错误里取出底层错误码。
+    /// `ServerError.underlyingError` 的文案形如 "This action could not be completed. Try again. (-22421)"，
+    /// 所以既要认枚举，也要能从文案尾巴兜底解析。
+    private static func serverErrorCode(_ error: Error) -> Int? {
+        if let serverError = error as? ServerError,
+           case .underlyingError(let code, _) = serverError {
+            return code
+        }
+        let raw = error.localizedDescription
+        guard let range = raw.range(of: #"\((-?\d+)\)\s*$"#, options: .regularExpression) else { return nil }
+        return Int(String(raw[range].dropFirst().dropLast()))
+    }
+
+    /// Apple 对当前认证会话 / 设备指纹的临时拒绝，换一份 Anisette 值得重试一次。
+    private static func isAuthRetryable(_ error: Error) -> Bool {
+        guard let code = serverErrorCode(error) else { return false }
+        return code == -22421 || code == -22411
+    }
+
     /// 这条错误是不是「令牌过期」。
     /// Apple 的原文是 `1100` / `session has expired`，中文是我们自己转换过的版本，
     /// 三种都要认，否则自动续期永远触发不了。
@@ -188,6 +228,12 @@ final class AuthService {
 
     static func localize(_ error: Error) -> Error {
         let raw = error.localizedDescription
+        if let code = serverErrorCode(error), code == -22421 || code == -22411 {
+            return SLToolError.message("""
+            Apple 暂时拒绝了这次登录（\(code)）。程序已自动换一份设备信息重试；若仍失败，
+            请等 1–2 分钟、换网络或到「Anisette 服务器」更换节点后重新登录。验证码需要重新输入，账号密码不用改。
+            """)
+        }
         if raw.contains("1100") || raw.localizedCaseInsensitiveContains("session has expired") {
             return SLToolError.message("Apple 判定会话已过期（1100）：令牌对账号接口失效，需要重新登录")
         }

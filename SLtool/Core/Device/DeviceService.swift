@@ -279,9 +279,9 @@ final class DeviceService: ObservableObject {
             return "下载开发者磁盘镜像（DDI）失败，通常是访问 GitHub 受限。到「设置 → 连接与高级」把 DDI 镜像切成 ghproxy 或填自定义前缀后重试"
         }
         if raw.contains("NoDevice") || raw.localizedCaseInsensitiveContains("tunnel peer IP") {
-            // 设置页那一行只有两行高度，长句会被截成半截、看起来像"一直挂着"。
-            // 完整操作步骤放到「连接与高级」，这里只给最短结论。
-            return "找不到设备地址 · 检查 LocalDevVPN 或覆盖 IP 10.7.0.1"
+            // 隧道其实已经建起来、但对端地址不对时也会报这个错。
+            // 提示里同时给出两个检查点，别再让用户以为只是"没开 VPN"。
+            return "找不到设备地址 · 确认 LocalDevVPN 隧道已连上、覆盖 IP 为 10.7.0.1 后点重试"
         }
         return raw
     }

@@ -7,6 +7,7 @@ struct WQFilesCacheView: View {
     @State private var items: [WQFilesCacheItem] = []
     @State private var scanning = true
     @State private var cleaning = false
+    @State private var cleaningCount = 0
     @State private var scanned = false
     @State private var pending: [WQFilesCacheItem] = []
     @State private var confirmClean = false
@@ -46,6 +47,29 @@ struct WQFilesCacheView: View {
         .background(WQPalette.background)
         .navigationTitle("缓存清理")
         .navigationBarTitleDisplayMode(.large)
+        .overlay {
+            if cleaning {
+                ZStack {
+                    Color.black.opacity(0.28).ignoresSafeArea()
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.white)
+                        Text("正在清理缓存…")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("文件较多时可能需要几秒，请勿关闭页面")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    .padding(24)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.horizontal, 48)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: cleaning)
         .task {
             guard !scanned else { return }
             await scan()
@@ -90,7 +114,9 @@ struct WQFilesCacheView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
-            Text(scanning
+            Text(cleaning
+                 ? "正在清理 \(cleaningCount) 个应用…"
+                 : scanning
                  ? "正在扫描 \(scanDone)/\(max(scanTotal, 1))"
                  : "\(items.count) 个应用 · 缓存 / 临时文件 / 日志")
                 .font(.system(size: 14))
@@ -335,6 +361,7 @@ struct WQFilesCacheView: View {
         let targets = pending
         guard !targets.isEmpty else { return }
         pending = []
+        cleaningCount = targets.count
         cleaning = true
 
         Task {
@@ -351,6 +378,7 @@ struct WQFilesCacheView: View {
             }
 
             cleaning = false
+            cleaningCount = 0
             await scan(force: true)
             resultText = text
         }

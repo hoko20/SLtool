@@ -12,6 +12,8 @@ final class SignInViewModel: ObservableObject {
     private var continuation: CheckedContinuation<TwoFactorResponse, Error>?
     /// 本轮登录是否已经自动切过一次受信任设备（切过一次就不再自动，避免死循环）
     @Published var didAutoRequestTrustedDevice = false
+    /// Apple 临时拒绝（-22421 等）后换了设备信息重试，验证码会再问一次，给用户一句说明。
+    @Published var authRetryNotice = false
 
     /// 登录时优先走「受信任设备」验证。默认开启。
     /// 很多账号默认是短信，而验证码经常收不到 —— 用户只能先发一条短信、等不到、
@@ -483,6 +485,9 @@ struct SignInView: View {
 
     private var hint: String {
         guard let request = vm.twoFactor else { return "" }
+        if vm.authRetryNotice {
+            return "Apple 拒绝了上一次验证，已自动换新设备信息重试。请再提交一次验证码，账号密码不用改。"
+        }
         switch request {
         case .trustedDevice: return "已在受信任设备上弹出确认，请批准后继续。"
         case .sms, .voice: return "验证码已发送，请输入 6 位验证码。"
@@ -505,11 +510,16 @@ struct SignInView: View {
             resultCard(icon: "xmark.octagon.fill",
                        title: "登录失败",
                        message: message,
-                       color: SLTheme.danger)
+                       color: SLTheme.danger,
+                       retryAction: { Task { await signIn() } })
         }
     }
 
-    private func resultCard(icon: String, title: String, message: String, color: Color) -> some View {
+    private func resultCard(icon: String,
+                            title: String,
+                            message: String,
+                            color: Color,
+                            retryAction: (() -> Void)? = nil) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
@@ -524,6 +534,18 @@ struct SignInView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let retryAction {
+                    Button {
+                        retryAction()
+                    } label: {
+                        Label("重试登录", systemImage: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(color)
+                    .controlSize(.small)
+                    .padding(.top, 4)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -569,6 +591,7 @@ struct SignInView: View {
     private func signIn() async {
         guard !vm.loading else { return }
         vm.loading = true
+        vm.authRetryNotice = false
         startedAt = Date()
         outcome = nil
         defer {
@@ -580,7 +603,9 @@ struct SignInView: View {
         do {
             try await model.signIn(appleID: vm.appleID,
                                    password: vm.password,
-                                   verification: vm.verification)
+                                   verification: vm.verification) {
+                vm.authRetryNotice = true
+            }
             let account = model.account?.account.appleID ?? vm.appleID
             let team = model.account?.team.name ?? ""
             withAnimation {

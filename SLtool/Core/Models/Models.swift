@@ -183,7 +183,9 @@ struct Settings: Codable {
     /// 全局启动方式。默认经典单开：独立窗口每个都要常驻一份完整 guest 运行时，
     /// 内存紧张时反而更容易被系统直接杀掉。
     var launchMode: ContainerLaunchMode = .classic
-    var overrideTunnelPeerIP: String = ""
+    /// LocalDevVPN 隧道对端地址。绝大多数环境固定为 10.7.0.1，
+    /// 之前默认留空让库自动发现，隧道已连上却探测失败时用户看不出该填什么。
+    var overrideTunnelPeerIP: String = "10.7.0.1"
     var remoteServerIP: String = "10.7.0.1"
     var deviceProbeTimeout: Int = 8000
 
@@ -247,7 +249,10 @@ struct Settings: Codable {
         multiTaskEnabled = try c.decodeIfPresent(Bool.self, forKey: .multiTaskEnabled) ?? false
         multiTaskLimit = try c.decodeIfPresent(Int.self, forKey: .multiTaskLimit) ?? 2
         launchMode = try c.decodeIfPresent(ContainerLaunchMode.self, forKey: .launchMode) ?? .classic
-        overrideTunnelPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
+        // 老版本存的是空串（自动发现），升级后统一补默认值；
+        // 用户显式填过其它地址时原样保留。
+        let decodedPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""
+        overrideTunnelPeerIP = decodedPeerIP.isEmpty ? "10.7.0.1" : decodedPeerIP
         remoteServerIP = try c.decodeIfPresent(String.self, forKey: .remoteServerIP) ?? "10.7.0.1"
         deviceProbeTimeout = try c.decodeIfPresent(Int.self, forKey: .deviceProbeTimeout) ?? 8000
     }

@@ -109,9 +109,13 @@ final class AnisetteService {
 
     // MARK: - 获取数据
 
-    func fetch(settings: Settings) async throws -> AnisetteData {
+    /// - Parameter forceFresh: Apple 拒绝本次认证（如 -22421）时要求换一份设备数据重试。
+    ///   正常路径继续复用 5 分钟缓存，避免无谓的节点请求。
+    func fetch(settings: Settings, forceFresh: Bool = false) async throws -> AnisetteData {
         let identity = identityKey(settings: settings)
-        if let cached = cachedAnisette(identity: identity) {
+        if forceFresh {
+            forgetAnisette()
+        } else if let cached = cachedAnisette(identity: identity) {
             LogStore.shared.info("Anisette 命中 5 分钟内的复用缓存，跳过网络请求")
             return cached
         }

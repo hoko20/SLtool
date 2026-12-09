@@ -487,11 +487,13 @@ final class AppModel: ObservableObject {
 
     func signIn(appleID: String,
                 password: String,
-                verification: DeveloperPortal.VerificationHandler?) async throws {
+                verification: DeveloperPortal.VerificationHandler?,
+                onAuthRetry: (() -> Void)? = nil) async throws {
         let (account, session) = try await AuthService.shared.signIn(appleID: appleID,
                                                                     password: password,
                                                                     settings: settings,
-                                                                    verification: verification)
+                                                                    verification: verification,
+                                                                    onAuthRetry: onAuthRetry)
         let teams = try await AuthService.shared.teams(for: account, session: session)
         guard let team = AuthService.preferredTeam(from: teams) else {
             throw SLToolError.noTeam
@@ -566,7 +568,7 @@ final class AppModel: ObservableObject {
     ///   只有「重签自身」这条会把宿主一起换掉的路径才允许传 true。
     @discardableResult
     func ensureCertificateForContainer(allowNewCertificate: Bool = false) async -> String? {
-        guard let current = account else {
+        guard account != nil else {
             certificateReady = false
             certificateError = "还没有登录 Apple ID，无法签发容器签名证书。"
             return certificateError
@@ -608,8 +610,13 @@ final class AppModel: ObservableObject {
         }
 
         do {
-            let record = try await CertificateService.shared.ensure(team: current.team,
-                                                                    session: current.session)
+            // 与其它门户操作一样走统一续期通道：重装后本地令牌可能已在 Apple 侧失效，
+            // 旧代码把 "Your session has expired (-1)" 直接甩到「重签失败」，
+            // 其实保险库里有凭据，静默重登一次就能继续。
+            let record = try await runWithRenewedSession { fresh in
+                try await CertificateService.shared.ensure(team: fresh.team,
+                                                           session: fresh.session)
+            }
             certificateExpiry = record.expiry
             try? SLContainerRuntime.setCertificatePassword(record.password)
             SLContainerRuntime.clearStaleContainerError()
@@ -1063,7 +1070,13 @@ final class AppModel: ObservableObject {
             do {
                 _ = try await device.connect(pairing: pairing, settings: settings)
             } catch {
-                throw SLToolError.message("设备未连接：\(error.localizedDescription)。请先打开 LocalDevVPN，等隧道连上后再试。")
+                let detail = error.localizedDescription
+                // 已开 VPN 却仍失败时，问题通常是对端 IP 或隧道没真正连上；
+                // 别再说一句"请先打开 VPN"让用户白折腾。
+                let hint = detail.contains("LocalDevVPN") || detail.contains("utun")
+                    ? "确认 LocalDevVPN 隧道已连上后点「重试」"
+                    : "请到「设置 → 连接与高级」核对覆盖隧道 IP（默认 10.7.0.1），再点「重试」"
+                throw SLToolError.message("设备未连接：\(detail)。\(hint)")
             }
         }
         if let account,

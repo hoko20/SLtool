@@ -123,6 +123,9 @@ final class CertificateService {
             do {
                 portalCertificates = try await portal.fetchCertificates(for: team, session: session)
             } catch {
+                if AuthService.isSessionExpired(error) {
+                    throw SLToolError.message("Apple 登录态已过期，无法核对门户里的证书：\(error.localizedDescription)。程序会自动续期并重试；已保留本地证书，未做任何吊销。")
+                }
                 throw SLToolError.message("无法确认证书状态（网络或门户异常）：\(error.localizedDescription)。已保留本地证书，未做任何吊销，稍后重试。")
             }
 
