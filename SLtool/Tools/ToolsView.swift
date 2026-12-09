@@ -161,7 +161,7 @@ private struct VoiceForwardToolCard: View {
     }
 }
 
-/// 音频转换工具入口卡片：微信语音 .aud / .amr 转可播放 WAV。
+/// 音频转换工具入口卡片：mp3/mp4 转 SILK 语音 / M4A，也可把微信语音转可播放 WAV。
 private struct AudioConvertToolCard: View {
     private let tint = Color(red: 0.18, green: 0.62, blue: 0.58)
 
@@ -183,7 +183,7 @@ private struct AudioConvertToolCard: View {
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }
-                    Text(".aud / .amr 微信语音转 WAV · 试听 · 分享")
+                    Text("mp3 / mp4 转 SILK 语音 / M4A · 试听 · 分享")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }

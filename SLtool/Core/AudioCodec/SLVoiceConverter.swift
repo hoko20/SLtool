@@ -2,8 +2,10 @@ import Foundation
 
 /// 微信语音（.aud / .amr）转 WAV 的共享服务。
 ///
-/// 底层是内置的 SILK v3 解码器（SLVoiceDecode.m），把微信语音真正解码成
-/// 16-bit PCM WAV，之后 AVAudioPlayer / AVPlayer 都能直接播放。
+/// 底层是内置的 SILK v3 解码器（SLVoiceDecode.m）。支持：
+/// - "#!SILK_V3"
+/// - 微信 0x02/0x03 + "#!SILK_V3"（0x02 = 16 kHz）
+/// - 裸 SILK 码流（16 kHz / 24 kHz 回退）
 /// 转换在后台线程进行，结果缓存到临时目录，避免重复解码和内存堆积。
 enum SLVoiceConverter {
 
@@ -17,7 +19,11 @@ enum SLVoiceConverter {
 
     final class ConvertResult {
         let wavURL: URL
-        init(wavURL: URL) { self.wavURL = wavURL }
+        let sampleRate: Int
+        init(wavURL: URL, sampleRate: Int) {
+            self.wavURL = wavURL
+            self.sampleRate = sampleRate
+        }
     }
 
     /// Result 的 Failure 必须是 Error；用本地化描述承载提示文案。
@@ -55,12 +61,26 @@ enum SLVoiceConverter {
         return Format(rawValue: Int(code)) ?? .unknown
     }
 
+    private static func detectedSampleRate(_ data: Data) -> Int {
+        data.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return 24000 }
+            let rate = Int(SLVoiceDetectedSampleRate(base.assumingMemoryBound(to: UInt8.self), raw.count))
+            return rate == 0 ? 24000 : rate
+        }
+    }
+
+    private static func hexPreview(_ data: Data) -> String {
+        let bytes = Array(data.prefix(12))
+        guard !bytes.isEmpty else { return "空文件" }
+        return bytes.map { String(format: "%02x", $0) }.joined(separator: " ")
+    }
+
     /// 把语音文件转成可播放的 WAV。结果落磁盘缓存，重复调用直接复用。
-    /// 返回 nil 表示无法转换（格式不支持或解码失败），并给出原因。
     static func convert(_ url: URL) async -> Result<ConvertResult, VoiceError> {
         let cacheURL = cacheDir.appendingPathComponent(cacheKey(for: url))
         if FileManager.default.fileExists(atPath: cacheURL.path) {
-            return .success(ConvertResult(wavURL: cacheURL))
+            let rate = wavSampleRate(cacheURL) ?? 24000
+            return .success(ConvertResult(wavURL: cacheURL, sampleRate: rate))
         }
 
         let source = url
@@ -71,45 +91,86 @@ enum SLVoiceConverter {
             }
             let fmt = Self.detectFormat(data)
             if fmt == .amr {
-                return .failure(VoiceError("这是 AMR 编码的语音，iOS 无法直接解码。请在源 App 里导出为 WAV，或转发 SILK 格式（.aud）后再试。"))
+                return .failure(VoiceError("这是真 AMR-NB 编码，iOS 无法直接解码。微信语音常把 SILK 数据命名为 .amr，若仍无法播放请从源 App 导出 WAV 后再试。"))
             }
             if fmt == .unknown {
-                return .failure(VoiceError("无法识别的语音格式（既不是 SILK v3 也不是 AMR）"))
+                return .failure(VoiceError("无法识别这段语音（前 12 字节：\(Self.hexPreview(data))）。它既不是标准 SILK v3，也不是 AMR。"))
+            }
+
+            let rate = Self.detectedSampleRate(data)
+            let offset = data.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return Int(SLVoicePayloadOffset(base.assumingMemoryBound(to: UInt8.self), raw.count))
             }
 
             var outPtr: UnsafeMutablePointer<UInt8>?
             var outLen: Int = 0
             let code = data.withUnsafeBytes { raw -> Int32 in
                 guard let base = raw.baseAddress else { return -1 }
-                return SLVoiceDecodeToWAV(
+                return SLVoiceDecodeToWAVWithRate(
                     base.assumingMemoryBound(to: UInt8.self),
                     raw.count,
+                    offset,
+                    Int32(rate),
                     &outPtr,
                     &outLen
                 )
             }
-            guard code == 0, let out = outPtr, outLen > 0 else {
-                if let p = outPtr { SLVoiceFreeWAV(p) }
-                return .failure(VoiceError("语音解码失败（错误码 \(code)），文件可能已损坏或不是微信语音"))
+            // 头里的采样率只作为首选；失败时让 C 层再按 16 kHz / 24 kHz 回退一次。
+            var finalCode = code
+            if code != 0 || outPtr == nil {
+                if let p = outPtr { SLVoiceFreeData(p) }
+                outPtr = nil
+                outLen = 0
+                finalCode = data.withUnsafeBytes { raw -> Int32 in
+                    guard let base = raw.baseAddress else { return -1 }
+                    return SLVoiceDecodeToWAV(
+                        base.assumingMemoryBound(to: UInt8.self),
+                        raw.count,
+                        &outPtr,
+                        &outLen
+                    )
+                }
             }
-            defer { SLVoiceFreeWAV(out) }
+            guard finalCode == 0, let out = outPtr, outLen > 0 else {
+                if let p = outPtr { SLVoiceFreeData(p) }
+                return .failure(VoiceError("语音解码失败（错误码 \(finalCode)，前 12 字节：\(Self.hexPreview(data))），文件可能已损坏或不是微信语音。"))
+            }
+            defer { SLVoiceFreeData(out) }
 
             let wav = Data(bytes: out, count: outLen)
+            let usedRate = Self.wavSampleRate(wav) ?? rate
             do {
                 try wav.write(to: cacheTarget, options: .atomic)
-                return .success(ConvertResult(wavURL: cacheTarget))
+                return .success(ConvertResult(wavURL: cacheTarget, sampleRate: usedRate))
             } catch {
                 return .failure(VoiceError("写入转换结果失败：\(error.localizedDescription)"))
             }
         }.value
     }
 
-    /// 用文件的路径 + 大小 + 修改时间做 key，内容变了 key 也变，避免读到旧缓存。
+    /// 从 44 字节标准 WAV 头读取采样率。
+    private static func wavSampleRate(_ url: URL) -> Int? {
+        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return nil }
+        return wavSampleRate(data)
+    }
+
+    private static func wavSampleRate(_ data: Data) -> Int? {
+        guard data.count >= 28 else { return nil }
+        let magic = Data(data.prefix(4))
+        guard magic == Data("RIFF".utf8) else { return nil }
+        return data.withUnsafeBytes { raw -> Int in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            return Int(bytes[24]) | (Int(bytes[25]) << 8) | (Int(bytes[26]) << 16) | (Int(bytes[27]) << 24)
+        }
+    }
+
+    /// 用路径 + 大小 + 修改时间 + 解码版本做 key，内容变了 key 也变。
     private static func cacheKey(for url: URL) -> String {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
         let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let raw = "\(url.path)|\(size)|\(Int64(mtime))"
+        let raw = "v2|\(url.path)|\(size)|\(Int64(mtime))"
         var hash = UInt64(14695981039346656037)
         for byte in raw.utf8 {
             hash ^= UInt64(byte)

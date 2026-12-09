@@ -1,27 +1,38 @@
 import SwiftUI
 import UIKit
 import AVKit
+import PhotosUI
 import UniformTypeIdentifiers
 
-/// 音频转换：把微信语音（.aud / .amr，SILK v3）转换成可播放的 WAV。
+/// 音频转换：
+/// - 转语音：mp3 / mp4 / m4a 等 → NB / WB / aud(SILK v3) / M4A
+/// - 转可播放：微信语音 .aud / .amr → WAV（复用文件查看器的解码器）
 ///
-/// 底层复用 Core/AudioCodec 的 SILK 解码器与 SLVoiceConverter，
-/// 转换在后台进行、结果落磁盘缓存，避免重复解码和内存堆积。
-/// 转换出的 WAV 可以试听、分享导出。
+/// 转换在后台进行，结果落磁盘缓存；列表只持有 URL，避免高内存。
 struct AudioConvertView: View {
+    @State private var mode: ToolMode = .toVoice
+    @State private var outputFormat: SLMediaConverter.OutputFormat = .aud
     @State private var results: [ConvertEntry] = []
+    @State private var sourceURL: URL?
+    @State private var sourcePath = ""
     @State private var showImporter = false
+    @State private var photoItem: PhotosPickerItem?
     @State private var busy = false
     @State private var notice: String?
     @State private var showShare = false
     @State private var shareItems: [URL] = []
     @State private var playing: ConvertEntry?
 
+    private enum ToolMode: String, CaseIterable {
+        case toVoice = "转语音"
+        case toPlayable = "转可播放"
+    }
+
     private struct ConvertEntry: Identifiable {
         let id = UUID()
-        let sourceName: String
-        let wavURL: URL
-        let durationText: String
+        let title: String
+        let subtitle: String
+        let url: URL
     }
 
     var body: some View {
@@ -29,34 +40,39 @@ struct AudioConvertView: View {
             VStack(alignment: .leading, spacing: 16) {
                 introCard
 
-                Button {
-                    showImporter = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("选择语音文件")
-                            .font(.system(size: 14, weight: .semibold))
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                Picker("", selection: $mode) {
+                    ForEach(ToolMode.allCases, id: \.self) { item in
+                        Text(item.rawValue).tag(item)
                     }
-                    .foregroundStyle(SLTheme.accent)
-                    .padding(16)
-                    .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .pickerStyle(.segmented)
+
+                sourceCard
+
+                if mode == .toVoice {
+                    formatCard
+                }
+
+                Button {
+                    start()
+                } label: {
+                    HStack(spacing: 8) {
+                        if busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        Text(busy ? "正在转换…" : "开始转换")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(busy ? Color.secondary : SLTheme.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(SLTheme.accent.opacity(busy ? 0.05 : 0.12),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .disabled(busy)
-
-                if busy {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在转换语音…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                .disabled(busy || sourceURL == nil)
 
                 if let notice {
                     Text(notice)
@@ -67,9 +83,17 @@ struct AudioConvertView: View {
 
                 if !results.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("转换结果 \(results.count)")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("输出文件 · 共 \(results.count) 个")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("清空") {
+                                results = []
+                                SLMediaConverter.clearCache()
+                            }
+                            .font(.system(size: 12))
+                        }
 
                         LazyVStack(spacing: 10) {
                             ForEach(results) { entry in
@@ -82,7 +106,7 @@ struct AudioConvertView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "square.and.arrow.up")
-                                Text("分享全部 WAV")
+                                Text("分享全部")
                             }
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(SLTheme.accent)
@@ -103,11 +127,13 @@ struct AudioConvertView: View {
         .navigationTitle("音频转换")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.item],
-                      allowsMultipleSelection: true) { result in
+                      allowedContentTypes: [.audio, .movie],
+                      allowsMultipleSelection: false) { result in
             switch result {
-            case .success(let urls): convert(urls)
-            case .failure: notice = "没有选择文件"
+            case .success(let urls):
+                if let first = urls.first { setSource(first) }
+            case .failure:
+                notice = "没有选择文件"
             }
         }
         .sheet(isPresented: $showShare, onDismiss: {
@@ -118,10 +144,15 @@ struct AudioConvertView: View {
         }
         .sheet(item: $playing) { entry in
             NavigationStack {
-                AudioConvertPlayer(wavURL: entry.wavURL, title: entry.sourceName)
+                AudioConvertPlayer(fileURL: entry.url, title: entry.title)
             }
         }
+        .task(id: photoItem) {
+            await loadPhoto()
+        }
     }
+
+    // MARK: - UI
 
     private var introCard: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -129,14 +160,99 @@ struct AudioConvertView: View {
                 Image(systemName: "waveform.circle.fill")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(SLTheme.accent)
-                Text("微信语音转 WAV")
+                Text("音频转换")
                     .font(.system(size: 15, weight: .semibold))
             }
-            Text("选择 .aud / .amr 语音文件，内置 SILK v3 解码器会把它转换成标准 WAV，之后可试听与分享。转换在后台进行，结果缓存复用。")
+            Text("把 mp3 / mp4 等音频转成 SILK 语音或 M4A；也可以把微信语音 .aud / .amr 转成可播放 WAV。转换在后台进行，结果缓存复用。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("注：真 AMR-NB 编码 iOS 无法直接解码，会在转换时给出提示；微信常见的 SILK 语音（.aud）可正常转换。")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var sourceCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("源文件")
+                .font(.system(size: 13, weight: .semibold))
+
+            HStack(spacing: 10) {
+                Button {
+                    showImporter = true
+                } label: {
+                    sourceButton("文件夹", "folder")
+                }
+                .buttonStyle(.plain)
+
+                PhotosPicker(selection: $photoItem, matching: .audiovisualMedia) {
+                    sourceButton("相册", "photo")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    pastePath()
+                } label: {
+                    sourceButton("粘贴路径", "doc.on.clipboard")
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(sourcePath.isEmpty
+                 ? (mode == .toVoice ? "mp3 / mp4 · 路径，或点上方按钮选择" : ".aud / .amr 路径，或点上方按钮选择")
+                 : sourcePath)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(sourcePath.isEmpty ? Color.secondary.opacity(0.6) : Color.secondary)
+                .lineLimit(2)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(SLTheme.card.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func sourceButton(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+        }
+        .foregroundStyle(SLTheme.accent)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(SLTheme.accent.opacity(0.10), in: Capsule())
+    }
+
+    private var formatCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("输出格式")
+                .font(.system(size: 13, weight: .semibold))
+
+            HStack(spacing: 8) {
+                ForEach(SLMediaConverter.OutputFormat.allCases) { format in
+                    Button {
+                        outputFormat = format
+                    } label: {
+                        Text(format.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(outputFormat == format ? SLTheme.accent : Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(outputFormat == format
+                                        ? SLTheme.accent.opacity(0.14)
+                                        : SLTheme.card.opacity(0.7),
+                                        in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(outputFormat.detail)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -158,12 +274,13 @@ struct AudioConvertView: View {
             .frame(width: 38, height: 38)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(entry.sourceName)
-                    .font(.system(size: 14, weight: .medium))
+                Text(entry.title)
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
-                Text("WAV · \(entry.durationText)")
+                Text(entry.subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 6)
@@ -176,60 +293,111 @@ struct AudioConvertView: View {
                     .foregroundStyle(SLTheme.accent)
             }
             .buttonStyle(.plain)
-
-            Button {
-                let exported = SLShareExport.prepare([entry.wavURL])
-                shareItems = exported
-                showShare = !exported.isEmpty
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
         }
         .padding(12)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func convert(_ urls: [URL]) {
-        let voices = urls.filter { SLVoiceConverter.isVoiceFile($0) }
-        if voices.isEmpty {
-            notice = "请选择 .aud / .amr / .slk 语音文件"
+    // MARK: - Actions
+
+    private func setSource(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let supported = mode == .toVoice
+            ? SLMediaConverter.isSupportedSource(url)
+            : SLVoiceConverter.isVoiceFile(url)
+        guard supported else {
+            notice = mode == .toVoice
+                ? "请选择 mp3 / mp4 / m4a / wav 等音频文件"
+                : "请选择 .aud / .amr / .slk 语音文件"
+            return
+        }
+        notice = nil
+        sourceURL = url
+        sourcePath = url.path
+    }
+
+    private func pastePath() {
+        guard var text = UIPasteboard.general.string?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            notice = "剪贴板里没有路径"
+            return
+        }
+        let url: URL
+        if text.hasPrefix("file://"), let parsed = URL(string: text) {
+            url = parsed
+        } else {
+            if text.hasPrefix("'") && text.hasSuffix("'") {
+                text = String(text.dropFirst().dropLast())
+            }
+            url = URL(fileURLWithPath: text)
+        }
+        setSource(url)
+    }
+
+    private func loadPhoto() async {
+        guard let photoItem else { return }
+        do {
+            guard let data = try await photoItem.loadTransferable(type: Data.self) else { return }
+            let ext = photoItem.supportedContentTypes.first?.preferredFilenameExtension ?? "m4a"
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SLPhoto-\(UUID().uuidString).\(ext)")
+            try data.write(to: temp)
+            await MainActor.run { setSource(temp) }
+        } catch {
+            await MainActor.run { notice = "读取相册文件失败：\(error.localizedDescription)" }
+        }
+    }
+
+    private func start() {
+        guard let source = sourceURL else {
+            notice = "请先选择源文件"
             return
         }
         busy = true
         notice = nil
+
         Task {
-            var added: [ConvertEntry] = []
-            var errors: [String] = []
-            for url in voices {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let result = await SLVoiceConverter.convert(url)
-                switch result {
-                case .success(let converted):
-                    // WAV 头 44 字节，16-bit 单声道 24kHz → 48000 字节/秒。
-                    let fileBytes = (try? converted.wavURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    let pcmBytes = max(0, fileBytes - 44)
-                    let dur = String(format: "%.1f 秒", Double(pcmBytes) / 48000.0)
-                    added.append(ConvertEntry(sourceName: url.lastPathComponent,
-                                              wavURL: converted.wavURL,
-                                              durationText: dur))
-                case .failure(let error):
-                    errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            do {
+                let entry: ConvertEntry
+                switch mode {
+                case .toVoice:
+                    let converted = try await SLMediaConverter.convert(source: source,
+                                                                        format: outputFormat)
+                    entry = ConvertEntry(title: converted.url.lastPathComponent,
+                                         subtitle: "\(converted.format.title) · \(converted.durationText) · \(converted.sizeText)",
+                                         url: converted.url)
+                case .toPlayable:
+                    let result = await SLVoiceConverter.convert(source)
+                    switch result {
+                    case .success(let converted):
+                        let fileBytes = (try? converted.wavURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        let pcmBytes = max(0, fileBytes - 44)
+                        let seconds = Double(pcmBytes) / (Double(converted.sampleRate) * 2.0)
+                        entry = ConvertEntry(title: converted.wavURL.lastPathComponent,
+                                             subtitle: "WAV · \(String(format: "%.1f 秒", seconds)) · \(converted.sampleRate / 1000) kHz",
+                                             url: converted.wavURL)
+                    case .failure(let error):
+                        throw error
+                    }
                 }
-            }
-            await MainActor.run {
-                results.append(contentsOf: added)
-                busy = false
-                if !errors.isEmpty { notice = errors.joined(separator: "\n") }
+                await MainActor.run {
+                    results.append(entry)
+                    busy = false
+                }
+            } catch {
+                await MainActor.run {
+                    notice = error.localizedDescription
+                    busy = false
+                }
             }
         }
     }
 
     private func shareAll() {
-        let exported = SLShareExport.prepare(results.map { $0.wavURL })
+        let exported = SLShareExport.prepare(results.map { $0.url })
         shareItems = exported
         showShare = !exported.isEmpty
     }
@@ -237,7 +405,7 @@ struct AudioConvertView: View {
 
 /// 音频转换结果试听页。
 private struct AudioConvertPlayer: View {
-    let wavURL: URL
+    let fileURL: URL
     let title: String
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
@@ -269,7 +437,7 @@ private struct AudioConvertPlayer: View {
             }
         }
         .task {
-            player = AVPlayer(url: wavURL)
+            player = AVPlayer(url: fileURL)
         }
         .onDisappear { player?.pause() }
     }

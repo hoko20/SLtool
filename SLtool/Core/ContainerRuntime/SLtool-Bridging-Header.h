@@ -10,3 +10,5 @@
 #import "../../Tools/ReplaceFile/SLReplaceFileOps.h"
 // 微信语音（SILK v3）解码为 WAV，供查看器播放与音频转换工具复用。
 #import "../AudioCodec/SLVoiceDecode.h"
+// 常规音频编码为 SILK v3（NB / WB / .aud），供音频转换工具复用。
+#import "../AudioCodec/SLSilkEncode.h"
