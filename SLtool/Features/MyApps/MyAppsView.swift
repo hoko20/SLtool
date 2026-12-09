@@ -34,6 +34,8 @@ struct MyAppsView: View {
     @State private var showProfilePicker = false
     /// 正在导出应用数据的目标（导出期间显示进度）
     @State private var exportingData: String?
+    /// 点完「刷新安装」先本地亮起反馈，不等菜单退场 / 异步任务第一次发布状态。
+    @State private var pendingRefresh = false
 
     /// .ipa 不是系统内建类型，动态生成的 UTType 会让文件变灰不可点；
     /// 这里用 Info.plist 声明的 UTI，并保留 public.data 兜底。
@@ -559,7 +561,13 @@ struct MyAppsView: View {
                 Spacer()
                 Menu {
                     Button {
-                        Task { await model.refreshAll() }
+                        // 先给即时反馈：菜单退场动画 + Task 启动期间原本是空窗，
+                        // 用户会以为点了没反应。
+                        pendingRefresh = true
+                        Task {
+                            await model.refreshAll()
+                            pendingRefresh = false
+                        }
                     } label: {
                         Label("刷新安装", systemImage: "arrow.down.app")
                     }
@@ -570,7 +578,10 @@ struct MyAppsView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        if model.bulkTotal > 0 {
+                        if pendingRefresh && model.bulkTotal == 0 {
+                            ProgressView().scaleEffect(0.6)
+                            Text("正在准备…")
+                        } else if model.bulkTotal > 0 {
                             ProgressView().scaleEffect(0.6)
                             Text("刷新中 \(model.bulkDone)/\(model.bulkTotal)")
                         } else {
@@ -582,7 +593,7 @@ struct MyAppsView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(model.bulkTotal > 0 ? Color.secondary : SLTheme.accent)
-                .disabled(model.isBusy || model.bulkTotal > 0)
+                .disabled(model.isBusy || model.bulkTotal > 0 || pendingRefresh)
             }
             .padding(.horizontal, 2)
 

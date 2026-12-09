@@ -161,7 +161,6 @@ struct SLFileBrowserView: View {
         }
         .sheet(item: $shareItem) { item in
             SLShareSheet(item: item)
-                .onDisappear { item.cleanup?() }
         }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.item],

@@ -97,7 +97,6 @@ struct SLFilePreviewView: View {
             .task { load() }
             .sheet(item: $shareItem) { item in
                 SLShareSheet(item: item)
-                    .onDisappear { item.cleanup?() }
             }
         }
     }

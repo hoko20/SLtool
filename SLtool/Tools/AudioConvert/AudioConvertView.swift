@@ -161,7 +161,6 @@ struct AudioConvertView: View {
         }
         .sheet(item: $shareItem) { item in
             SLShareSheet(item: item)
-                .onDisappear { item.cleanup?() }
         }
         .sheet(item: $playing) { entry in
             NavigationStack {
@@ -603,7 +602,6 @@ private struct AudioConvertPlayer: View {
         }
         .sheet(item: $shareItem) { item in
             SLShareSheet(item: item)
-                .onDisappear { item.cleanup?() }
         }
     }
 }

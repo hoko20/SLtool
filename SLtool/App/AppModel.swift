@@ -1187,7 +1187,9 @@ final class AppModel: ObservableObject {
         } else if var task = activeTask {
             task.kind = .refresh(app)
             task.title = app.name
-            task.subtitle = "准备中…"
+            // 批量刷新时第一个应用还要负责准备账号（Anisette 网络请求），
+            // 这里直接写明，避免任务卡停在"准备中…"几秒不动。
+            task.subtitle = bulkDone == 0 ? "正在准备账号授权…" : "准备中…"
             task.progress = 0
             activeTask = task
         }
@@ -1230,12 +1232,14 @@ final class AppModel: ObservableObject {
         // targets 可能为空（例如只装了 SLtool 自己）：此时不预先建任务卡，
         // 后面的 refreshSelf() 会用自己的任务卡接管，避免数组越界崩溃。
         if let first = targets.first {
-            activeTask = InstallTask(kind: .refresh(first), title: first.name)
+            activeTask = InstallTask(kind: .refresh(first),
+                                     title: first.name,
+                                     subtitle: "正在准备账号授权…")
         }
-        // 批量刷新前只准备一次账号：Anisette 有 5 分钟复用缓存，后续应用直接命中。
-        // 这一步失败也不阻断——真正的业务请求会在 1100 时走自动重登重试。
-        await prepareAccountForBatch()
-
+        // 之前这里会先 await 一次 Anisette 网络请求再进循环，任务卡虽然已经建好，
+        // 但进度要等它返回才动，用户看到的是"点完几秒没反应"。
+        // 现在账号准备交给第一个应用的 runWithRenewedSession：同样只请求一次，
+        // 结果缓存 120 秒给后续应用复用，少一次完整网络往返。
         var succeeded = 0
         var failures: [String] = []
         for app in targets {
@@ -1319,7 +1323,8 @@ final class AppModel: ObservableObject {
 
         bulkDone = 0
         bulkTotal = targets.count + (renewSelf ? 1 : 0)
-        await prepareAccountForBatch()
+        // 账号准备由下面第一次 runWithRenewedSession 完成并缓存 120 秒，
+        // 不再额外 await 一次 Anisette 请求拖慢批量操作的首屏反馈。
         var done = 0
         /// 注入被系统拒绝后改为覆盖安装的数量
         var healed = 0
@@ -1710,15 +1715,6 @@ final class AppModel: ObservableObject {
                 throw error
             }
         }
-    }
-
-    /// 批量操作前把账号准备一次：优先复用 5 分钟内的 Anisette，
-    /// 并把「正在准备账号授权」显示到任务卡，避免用户以为卡在第一步。
-    private func prepareAccountForBatch() async {
-        guard account != nil else { return }
-        setTaskSubtitle("正在准备账号授权…")
-        _ = try? await operationAccount()
-        setTaskSubtitle("账号已就绪，正在处理应用…")
     }
 
     /// 一次 Apple 侧操作该用哪份会话。
