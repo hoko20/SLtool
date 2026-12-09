@@ -207,7 +207,9 @@ enum SLMediaConverter {
                                                      totalLengthOut: &length,
                                                      dataPointerOut: &pointer)
             guard status == kCMBlockBufferNoErr, let pointer, length > 0 else { continue }
-            pcm.append(UnsafeRawPointer(pointer), count: length)
+            pointer.withMemoryRebound(to: UInt8.self, capacity: length) { bytes in
+                pcm.append(bytes, count: length)
+            }
             if pcm.count > maxBytes { throw ConvertError.tooLong }
         }
 
@@ -226,7 +228,12 @@ enum SLMediaConverter {
 
         var samples = [Int16](repeating: 0, count: count)
         pcm.withUnsafeBytes { raw in
-            raw.bindMemory(to: Int16.self).copyBytes(to: &samples)
+            let source = raw.bindMemory(to: Int16.self)
+            samples.withUnsafeMutableBufferPointer { destination in
+                if let src = source.baseAddress, let dst = destination.baseAddress {
+                    dst.update(from: src, count: min(source.count, destination.count))
+                }
+            }
         }
 
         var outPtr: UnsafeMutablePointer<UInt8>?
@@ -243,7 +250,7 @@ enum SLMediaConverter {
         }
         guard code == 0, let out = outPtr, outLength > 0 else {
             if let p = outPtr { SLSilkFreeData(p) }
-            throw ConvertError.encodeFailed(code)
+            throw ConvertError.encodeFailed(Int(code))
         }
         defer { SLSilkFreeData(out) }
 

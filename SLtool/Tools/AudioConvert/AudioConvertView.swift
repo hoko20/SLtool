@@ -186,7 +186,7 @@ struct AudioConvertView: View {
                 }
                 .buttonStyle(.plain)
 
-                PhotosPicker(selection: $photoItem, matching: .audiovisualMedia) {
+                PhotosPicker(selection: $photoItem, matching: .videos) {
                     sourceButton("相册", "photo")
                 }
                 .buttonStyle(.plain)
