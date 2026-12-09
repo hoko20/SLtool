@@ -91,12 +91,12 @@ final class AuthService {
 
     /// 校验已保存的会话。
     ///
-    /// 每次都换一份**新的** Anisette：Apple 对 `X-Apple-I-*` 里的时间戳很敏感，
-    /// 登录时那份几小时后就会因偏差被拒，用它去校验只会白白多一次失败。
-    /// 真正的省请求手段在上层（`AppModel.renewedAccount` 的节流），不在这里。
+    /// 用 `.verify` scope 复用 5 分钟内的 Anisette：Apple 容忍小时级时间戳偏差，
+    /// 短时复用是安全的，还能避开节点抖动。scope 隔离保证不会拿到登录/续期那几份
+    /// 已被拒绝过的数据。真正的省请求手段在上层（`AppModel.renewedAccount` 的节流）。
     func verify(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
         portal = Self.makePortal(settings: settings)
-        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .verify, forceFresh: true)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .verify)
 
         var renewed = session
         renewed.anisetteData = anisette
@@ -121,7 +121,7 @@ final class AuthService {
     ///   2. 票据缺失或被 Apple 拒绝，才降级用本机保存的密码静默重登；
     ///   3. 两者都不行，再把「需要重新验证」交给界面。
     func renew(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
-        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .renew, forceFresh: true)
+        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .renew)
         portal = Self.makePortal(settings: settings)
 
         if session.hasGrandSlamTicket {
@@ -193,15 +193,15 @@ final class AuthService {
             || raw.contains("会话已失效")
     }
 
-    /// 只换一份新的 Anisette，不动令牌。
+    /// 换新一份 Anisette，不动令牌。
     ///
-    /// 为什么需要：Apple 会核对 `X-Apple-I-MD*` 里的时间戳与机器标识。
-    /// 几小时前那次校验留下的 anisette 拿去请求开发者接口，很容易被判 1100
-    /// （用户看到的就是"登录失效"，再点一次又好了 —— 第二次刚好赶上新的 anisette）。
-    /// 这里既不校验令牌、也不重登，只把这份一次性数据换新，成本是一次 anisette 节点请求。
+    /// Apple 会核对 `X-Apple-I-MD*` 里的时间戳与机器标识；几小时前的那份拿去请求
+    /// 开发者接口容易被判 1100。这里只把这份一次性数据换新，不校验令牌、也不重登。
+    /// 按 `.operation` scope 复用 5 分钟：批量刷新由上层 120 秒会话缓存再兜一层，
+    /// 既不重复请求节点，也不会拿到登录/校验那几份已被拒绝的数据。
     func freshen(_ session: Session, settings: Settings) async throws -> Session {
         var renewed = session
-        renewed.anisetteData = try await AnisetteService.shared.fetch(settings: settings, scope: .operation, forceFresh: true)
+        renewed.anisetteData = try await AnisetteService.shared.fetch(settings: settings, scope: .operation)
         return renewed
     }
 
