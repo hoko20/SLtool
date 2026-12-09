@@ -311,89 +311,88 @@ struct AudioConvertView: View {
     }
 
     private func resultRow(_ entry: ConvertEntry) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(SLTheme.accent.opacity(0.12))
-                    Image(systemName: "waveform")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(SLTheme.accent)
+        // 自定义左滑：ScrollView + LazyVStack 里的系统 swipeActions 在真机上
+        // 经常不响应，只有长按菜单可靠。这里用 DragGesture 自己实现，
+        // 左滑露出「重命名 / 删除」，同时保留长按菜单。
+        AudioSwipeRow(
+            onRename: {
+                nameDraft = entry.title
+                renaming = entry
+            },
+            onDelete: {
+                delete(entry)
+            }
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(SLTheme.accent.opacity(0.12))
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                    .frame(width: 38, height: 38)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.title)
+                            .font(.system(size: 13, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("\(entry.dateText) · \(entry.subtitle)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Button {
+                        playing = entry
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 24))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("试听")
                 }
-                .frame(width: 38, height: 38)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.title)
-                        .font(.system(size: 13, weight: .medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("\(entry.dateText) · \(entry.subtitle)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 6)
-
+                // 路径完整显示：不截断、可长按选择复制。
+                Text(entry.path)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(SLTheme.background.opacity(0.7),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .padding(12)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contextMenu {
                 Button {
                     playing = entry
                 } label: {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundStyle(SLTheme.accent)
+                    Label("试听", systemImage: "play.circle")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("试听")
+                Button {
+                    share([entry.url])
+                } label: {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    nameDraft = entry.title
+                    renaming = entry
+                } label: {
+                    Label("重命名显示", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    delete(entry)
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
             }
-
-            // 路径完整显示：不截断、可长按选择复制。
-            Text(entry.path)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(SLTheme.background.opacity(0.7),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .padding(12)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contextMenu {
-            Button {
-                playing = entry
-            } label: {
-                Label("试听", systemImage: "play.circle")
-            }
-            Button {
-                share([entry.url])
-            } label: {
-                Label("分享", systemImage: "square.and.arrow.up")
-            }
-            Button {
-                nameDraft = entry.title
-                renaming = entry
-            } label: {
-                Label("重命名显示", systemImage: "pencil")
-            }
-            Button(role: .destructive) {
-                delete(entry)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                delete(entry)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-            Button {
-                nameDraft = entry.title
-                renaming = entry
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            .tint(SLTheme.accent)
         }
     }
 
@@ -571,18 +570,21 @@ private struct AudioConvertPlayer: View {
     @State private var shareItems: [URL] = []
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 16) {
             SLAudioPlayerCard(url: fileURL)
 
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
 
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
         .navigationTitle("试听")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -607,5 +609,90 @@ private struct AudioConvertPlayer: View {
         }) {
             SLShareSheet(items: shareItems)
         }
+    }
+}
+
+/// 自定义左滑行：左滑露出「重命名 / 删除」两个按钮，点按后自动复位。
+/// 只在水平位移占优时接管手势，纵向滑动仍交给外层 ScrollView。
+private struct AudioSwipeRow<Content: View>: View {
+    let onRename: () -> Void
+    let onDelete: () -> Void
+    let content: Content
+
+    @State private var offset: CGFloat = 0
+    private let actionWidth: CGFloat = 148
+
+    init(onRename: @escaping () -> Void,
+         onDelete: @escaping () -> Void,
+         @ViewBuilder content: () -> Content) {
+        self.onRename = onRename
+        self.onDelete = onDelete
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack {
+            // 操作层：两个按钮并排，最右是删除（ destructive 色），左边是重命名。
+            HStack(spacing: 0) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { offset = 0 }
+                    onRename()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("重命名")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 74)
+                    .frame(maxHeight: .infinity)
+                    .background(SLTheme.accent)
+                }
+                .buttonStyle(.plain)
+
+                Button(role: .destructive) {
+                    withAnimation(.easeOut(duration: 0.2)) { offset = 0 }
+                    onDelete()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("删除")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 74)
+                    .frame(maxHeight: .infinity)
+                    .background(SLTheme.danger)
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            // 前景内容：跟随手势水平位移。
+            content
+                .offset(x: offset)
+                .gesture(
+                    DragGesture(minimumDistance: 16)
+                        .onChanged { value in
+                            // 纵向滑动不接管，避免和列表滚动打架。
+                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                            let t = value.translation.width
+                            if t < 0 {
+                                offset = max(-actionWidth, t)
+                            } else if offset < 0 {
+                                offset = min(0, offset + t)
+                            }
+                        }
+                        .onEnded { _ in
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                offset = offset < -actionWidth / 2 ? -actionWidth : 0
+                            }
+                        }
+                )
+        }
+        .clipped()
     }
 }

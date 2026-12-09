@@ -1,5 +1,25 @@
 import Foundation
 
+/// WAV 头所需的固定小端字节序；限定在本文件内，避免污染全局整数类型。
+private protocol SLittleEndianBytes {
+    var littleEndianBytes: [UInt8] { get }
+}
+extension UInt16: SLittleEndianBytes {
+    var littleEndianBytes: [UInt8] {
+        let v = self.littleEndian
+        return [UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8)]
+    }
+}
+extension UInt32: SLittleEndianBytes {
+    var littleEndianBytes: [UInt8] {
+        let v = self.littleEndian
+        return [UInt8(truncatingIfNeeded: v),
+                UInt8(truncatingIfNeeded: v >> 8),
+                UInt8(truncatingIfNeeded: v >> 16),
+                UInt8(truncatingIfNeeded: v >> 24)]
+    }
+}
+
 /// 微信语音（.aud / .amr）转 WAV 的共享服务。
 ///
 /// 底层是内置的 SILK v3 解码器（SLVoiceDecode.m）。支持：
@@ -150,6 +170,56 @@ enum SLVoiceConverter {
                 return .failure(VoiceError("写入转换结果失败：\(error.localizedDescription)"))
             }
         }.value
+    }
+
+    /// 用现成的 PCM 预热播放缓存。
+    ///
+    /// 音频转换「生成 .aud」时手上已经有解码好的 PCM，直接写一份 WAV 到
+    /// 语音缓存目录。这样试听刚生成的语音时 `convert()` 命中缓存即播，
+    /// 不必再走一遍 SILK 解码（iOS 系统播放器本身不支持 SILK，无法绕过转 WAV）。
+    /// - Parameters:
+    ///   - voiceURL: 生成的 SILK 语音文件（.aud / .silk），用于计算与 convert 一致的缓存 key。
+    ///   - pcm: 16-bit 单声道交错 PCM。
+    ///   - sampleRate: PCM 采样率，与生成语音时一致。
+    @discardableResult
+    static func primeCache(for voiceURL: URL, pcm: Data, sampleRate: Int) -> URL? {
+        guard !pcm.isEmpty else { return nil }
+        let target = cacheDir.appendingPathComponent(cacheKey(for: voiceURL))
+        guard let wav = wavData(fromPCM: pcm, sampleRate: sampleRate) else { return nil }
+        do {
+            try wav.write(to: target, options: .atomic)
+            return target
+        } catch {
+            return nil
+        }
+    }
+
+    /// 把 16-bit 单声道 PCM 封装成标准 44 字节 WAV。
+    private static func wavData(fromPCM pcm: Data, sampleRate: Int) -> Data? {
+        let channels = 1
+        let bits = 16
+        let byteRate = sampleRate * channels * bits / 8
+        let blockAlign = channels * bits / 8
+        let dataLength = pcm.count
+
+        var header = Data()
+        header.append(contentsOf: Array("RIFF".utf8))
+        header.append(contentsOf: UInt32(36 + dataLength).littleEndianBytes)
+        header.append(contentsOf: Array("WAVE".utf8))
+        header.append(contentsOf: Array("fmt ".utf8))
+        header.append(contentsOf: UInt32(16).littleEndianBytes)          // fmt chunk size
+        header.append(contentsOf: UInt16(1).littleEndianBytes)           // PCM
+        header.append(contentsOf: UInt16(channels).littleEndianBytes)
+        header.append(contentsOf: UInt32(sampleRate).littleEndianBytes)
+        header.append(contentsOf: UInt32(byteRate).littleEndianBytes)
+        header.append(contentsOf: UInt16(blockAlign).littleEndianBytes)
+        header.append(contentsOf: UInt16(bits).littleEndianBytes)
+        header.append(contentsOf: Array("data".utf8))
+        header.append(contentsOf: UInt32(dataLength).littleEndianBytes)
+
+        var wav = header
+        wav.append(pcm)
+        return wav
     }
 
     /// 从 44 字节标准 WAV 头读取采样率。

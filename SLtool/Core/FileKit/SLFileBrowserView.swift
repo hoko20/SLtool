@@ -418,19 +418,22 @@ struct SLFileBrowserView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             if let onClose {
-                Button("完成") { onClose() }
+                // 目录选择模式下「完成」直接确认当前目录，不再只是关闭；
+                // 这样左上角这个最顺手的按钮就是「确定」，不需要去找右上角无文字的勾。
+                Button("完成") {
+                    if let onPickDirectory {
+                        onPickDirectory(currentURL)
+                    } else {
+                        onClose()
+                    }
+                }
             }
         }
 
         ToolbarItem(placement: .topBarTrailing) {
             HStack(spacing: 14) {
-                if let onPickDirectory {
-                    Button {
-                        onPickDirectory(currentURL)
-                    } label: {
-                        Image(systemName: "checkmark.circle.fill")
-                    }
-                }
+                // 确认入口已统一到左上角「完成」和底部常驻按钮，
+                // 这里不再重复放置一个没有文字、含义不明的勾。
                 if allowsEditing {
                     Button {
                         withAnimation { selectMode.toggle(); selection.removeAll() }
@@ -511,7 +514,34 @@ struct SLFileBrowserView: View {
 
     private var selectionBar: some View {
         Group {
-            if !selection.isEmpty && allowsEditing {
+            if let onPickDirectory {
+                // 目录选择模式：底部常驻醒目的确认按钮，浏览到第几层都能一键确定当前目录。
+                Button {
+                    onPickDirectory(currentURL)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("选择此目录")
+                            .font(.system(size: 15, weight: .semibold))
+                        Spacer(minLength: 4)
+                        Text(currentURL.lastPathComponent.isEmpty ? "/" : currentURL.lastPathComponent)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .frame(maxWidth: .infinity)
+                    .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.bar)
+            } else if !selection.isEmpty && allowsEditing {
                 HStack(spacing: 10) {
                     actionButton("删除", "trash", tint: SLTheme.danger) { confirmDelete = true }
                     actionButton("压缩", "archivebox") { compress(Array(selection)) }

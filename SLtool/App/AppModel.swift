@@ -2266,6 +2266,8 @@ final class AppModel: ObservableObject {
         case .anisetteServers: return fileSize(Store.shared.url(for: "anisette.servers"))
         case .certificate: return fileSize(Store.shared.url(for: "certificate"))
         case .pairing: return fileSize(Store.shared.url(for: "pairing"))
+        case .audioConvert: return AppPaths.sizeOfDirectory(SLMediaConverter.cacheDirectory)
+        case .voiceCache: return AppPaths.sizeOfDirectory(SLVoiceConverter.cacheDirectory)
         }
     }
 
@@ -2274,6 +2276,7 @@ final class AppModel: ObservableObject {
     /// 可清理项。凭据类清理后需要重新登录/配对，页面会标注影响。
     enum CacheItem: String, CaseIterable, Identifiable {
         case ipa, container, staging, work, logs, anisette, anisetteServers, certificate, pairing
+        case audioConvert, voiceCache
 
         var id: String { rawValue }
 
@@ -2288,6 +2291,8 @@ final class AppModel: ObservableObject {
             case .anisetteServers: return "Anisette 服务器列表"
             case .certificate: return "签名证书"
             case .pairing: return "设备配对文件"
+            case .audioConvert: return "音频转换缓存"
+            case .voiceCache: return "语音播放缓存"
             }
         }
 
@@ -2302,6 +2307,8 @@ final class AppModel: ObservableObject {
             case .anisetteServers: return "节点缓存；清理后自动重新拉取，自定义节点会丢失"
             case .certificate: return "本机 p12 证书（含私钥）。清理后私钥无法找回，下次申请会吊销旧证书并新建一张；容器运行会暂时不可用"
             case .pairing: return "设备配对文件；清理后需重新导入配对才能连接设备"
+            case .audioConvert: return "音频转换生成的语音 / M4A 输出文件（文件列表缓存）。清理后音频转换列表会一起清空。"
+            case .voiceCache: return "试听 .aud / .amr 时解码生成的 WAV 缓存，文件查看器、音频转换、语音转发共用。清理后再次试听会重新解码，源文件不受影响。"
             }
         }
 
@@ -2316,6 +2323,8 @@ final class AppModel: ObservableObject {
             case .anisetteServers: return "server.rack"
             case .certificate: return "key.fill"
             case .pairing: return "link"
+            case .audioConvert: return "waveform"
+            case .voiceCache: return "waveform.circle"
             }
         }
 
@@ -2371,6 +2380,12 @@ final class AppModel: ObservableObject {
         case .pairing:
             PairingService.shared.clear()
             pairing = nil
+        case .audioConvert:
+            // 音频转换输出同时是「文件列表缓存」，清理时要同步清掉持久化列表。
+            SLMediaConverter.clearCache()
+            AudioConvertView.clearPersistedEntries()
+        case .voiceCache:
+            SLVoiceConverter.clearCache()
         }
         _ = AppPaths.prepare()
         refreshCacheSize()

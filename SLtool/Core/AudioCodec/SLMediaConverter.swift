@@ -156,6 +156,10 @@ enum SLMediaConverter {
         default:
             let pcm = try await readPCM(asset: asset, track: track, sampleRate: format.sampleRate)
             try encodeSilk(pcm: pcm, format: format, to: outputURL)
+            // 复用这份 PCM 预热播放缓存：试听刚生成的语音时直接命中 WAV，
+            // 不必再解码一遍 SILK（iOS 播放器不支持 SILK，转 WAV 无法绕过，
+            // 但至少把解码从「每次试听」变成「转换时一次」）。
+            SLVoiceConverter.primeCache(for: outputURL, pcm: pcm, sampleRate: format.sampleRate)
         }
 
         let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0

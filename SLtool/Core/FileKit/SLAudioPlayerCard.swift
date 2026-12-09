@@ -5,6 +5,10 @@ import AVFoundation
 ///
 /// 微信语音（.aud / .amr / .slk / .silk）先经 SLVoiceConverter 解码成 WAV，
 /// 其余格式直接交给 AVAudioPlayer。整段音频不会进内存，解码结果落磁盘缓存。
+///
+/// 注意：iOS 的 AVAudioPlayer 不支持 SILK 编解码，.aud 无法「直接播放」，
+/// 必须转成 PCM/WAV。转换工具生成语音时已用现成 PCM 预热缓存，
+/// 因此试听自己的产物是零解码、秒开；外部语音只解码一次并落缓存。
 struct SLAudioPlayerCard: View {
     let url: URL
     /// 底部提示文案；文件查看器不需要重复文件名时传 nil。
@@ -23,6 +27,8 @@ struct SLAudioPlayerCard: View {
     private var duration: TimeInterval { player?.duration ?? 0 }
 
     var body: some View {
+        // 卡片本身只负责内容高度；垂直定位交给调用方，避免在这里塞 maxHeight
+        // 造成「上方一大片空白、卡片沉到中间」的错觉。
         VStack(spacing: 16) {
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -31,7 +37,7 @@ struct SLAudioPlayerCard: View {
                     .font(.system(size: 44, weight: .semibold))
                     .foregroundStyle(SLTheme.accent)
             }
-            .frame(width: 96, height: 96)
+            .frame(width: 88, height: 88)
 
             switch status {
             case .preparing:
@@ -41,7 +47,7 @@ struct SLAudioPlayerCard: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
-                .frame(height: 56)
+                .frame(height: 44)
             case .failed(let message):
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
@@ -53,14 +59,14 @@ struct SLAudioPlayerCard: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(minHeight: 56)
+                .frame(minHeight: 44)
             case .ready:
                 if let player {
                     VStack(spacing: 10) {
-                        HStack(spacing: 14) {
+                        HStack(spacing: 12) {
                             Button { toggle(player) } label: {
                                 Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 34))
+                                    .font(.system(size: 32))
                                     .foregroundStyle(SLTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -76,21 +82,23 @@ struct SLAudioPlayerCard: View {
                             Text("\(Self.timeText(progress)) / \(Self.timeText(duration))")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.tertiary)
-                                .frame(width: 86, alignment: .trailing)
-                        }
-
-                        if let hint {
-                            Text(hint)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
+                                .frame(width: 78, alignment: .trailing)
                         }
                     }
-                    .frame(minHeight: 56)
+                    .frame(minHeight: 44)
+
+                    // 提示文案放到卡片内部、用 .infinity 撑满可用宽度，
+                    // 避免文字只占中间一小段、两侧露出卡片背景像「残留阴影」。
+                    if let hint {
+                        Text(hint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
                 }
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(20)
+        .padding(18)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .task(id: url) { await prepare() }
         .onReceive(ticker) { _ in

@@ -45,13 +45,13 @@ struct SLFilePreviewView: View {
                 case .media:
                     VideoPreviewView(url: url)
                 case .audio:
-                    SLAudioPlayerCard(url: url, hint: nil)
-                        .padding(.top, 12)
-                        .frame(maxWidth: .infinity, alignment: .top)
+                    audioStage {
+                        SLAudioPlayerCard(url: url, hint: nil)
+                    }
                 case .voice:
-                    SLAudioPlayerCard(url: url, hint: "微信语音已解码为 WAV，可循环试听。")
-                        .padding(.top, 12)
-                        .frame(maxWidth: .infinity, alignment: .top)
+                    audioStage {
+                        SLAudioPlayerCard(url: url, hint: "已就绪，点按播放可循环试听。")
+                    }
                 case .sqlite:
                     SLSQLiteView(url: url)
                 case .binary:
@@ -103,6 +103,22 @@ struct SLFilePreviewView: View {
                 SLShareSheet(items: shareItems)
             }
         }
+    }
+
+    // MARK: - 音频舞台
+
+    /// 音频卡片贴在顶部、左右留白；下方 Spacer 吃掉剩余空间。
+    /// 之前只给卡片 `frame(maxWidth: .infinity, alignment: .top)`，没有约束高度，
+    /// Group 里卡片会垂直居中，看起来「上方一大片空白、卡片沉到下面」。
+    @ViewBuilder
+    private func audioStage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
     }
 
     // MARK: - 文本

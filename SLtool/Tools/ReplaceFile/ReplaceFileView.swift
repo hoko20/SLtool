@@ -16,6 +16,8 @@ struct ReplaceFileView: View {
     @State private var sourceMode: SourceMode = .directory
     @AppStorage("replacefile.intro.expanded") private var introExpanded = false
     @State private var showAllLogs = false
+    @State private var previewSource = false
+    @State private var confirmClearVoiceCache = false
 
     private enum SourceMode: String, CaseIterable, Identifiable {
         case directory = "沙盒目录"
@@ -48,6 +50,19 @@ struct ReplaceFileView: View {
         .background(WQPalette.background)
         .navigationTitle("语音转发")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    confirmClearVoiceCache = true
+                } label: {
+                    Image(systemName: "trash.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(WQPalette.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空语音解码缓存")
+            }
+        }
         .overlay(alignment: .bottom) {
             if hasSelection {
                 replaceDock
@@ -86,10 +101,25 @@ struct ReplaceFileView: View {
                     confirmReplace = false
                     model.replace()
                 }
-                .presentationDetents([.height(430)])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
             }
+        }
+        .sheet(isPresented: $previewSource) {
+            if let source = model.selectedSourceFile {
+                NavigationStack {
+                    SourcePreviewSheet(file: source) { previewSource = false }
+                }
+            }
+        }
+        .alert("清空语音解码缓存？", isPresented: $confirmClearVoiceCache) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) {
+                SLVoiceConverter.clearCache()
+                model.notice = "已清空语音解码缓存，下次试听会重新解码"
+            }
+        } message: {
+            Text("将清空试听 .aud / .amr 时解码生成的 WAV 缓存（音频转换、文件查看器、语音转发共用）。删除后再次试听会重新解码，源文件不受影响。")
         }
     }
 
@@ -398,7 +428,20 @@ struct ReplaceFileView: View {
 
             ReplaceCard {
                 VStack(alignment: .leading, spacing: 12) {
-                    summaryRow("源", model.selectedSourceFile)
+                    HStack(alignment: .top, spacing: 8) {
+                        summaryRow("源", model.selectedSourceFile)
+                        if model.selectedSourceFile != nil {
+                            Button {
+                                previewSource = true
+                            } label: {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundStyle(SLTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("试听源语音")
+                        }
+                    }
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 11, weight: .bold))
@@ -874,8 +917,6 @@ private struct ReplaceConfirmSheet: View {
                 .font(.system(size: 11))
                 .foregroundStyle(WQPalette.secondary)
 
-            Spacer(minLength: 0)
-
             Button {
                 dismiss()
                 onConfirm()
@@ -928,6 +969,36 @@ private struct ReplaceConfirmSheet: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+        }
+    }
+}
+
+// MARK: - 源语音试听
+
+/// 复用共享音频播放卡片试听选中的源 .aud / .amr。
+/// SILK 语音经 SLVoiceConverter 解码为 WAV 后播放，与文件查看器、音频转换同一套 UI。
+private struct SourcePreviewSheet: View {
+    let file: ReplaceMediaFile
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SLAudioPlayerCard(url: URL(fileURLWithPath: file.path), hint: nil)
+            Text(file.name)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .center)
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .navigationTitle("试听源语音")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("完成") { onClose() }
+            }
         }
     }
 }
