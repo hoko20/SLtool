@@ -69,8 +69,8 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         OTHER_LDFLAGS: "-ObjC"
         SWIFT_OBJC_BRIDGING_HEADER: SLtool/Core/ContainerRuntime/SLtool-Bridging-Header.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Codesign $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime $(SRCROOT)/SLtool/Core/AudioCodec/Silk/interface $(SRCROOT)/SLtool/Core/AudioCodec/Silk/src"
-        # SILK 解码器在 arm64 上强制走纯 C 路径（不链接 .S 汇编），避免缺失 armv7 汇编符号。
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Codesign $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess $(SRCROOT)/SLtool/Core/ContainerRuntime $(SRCROOT)/SLtool/Core/AudioCodec/Silk"
+        # SILK 已合并为单一翻译单元（SKP_Silk_All.c），内部按 NO_ASM=1 的纯 C 路径展开。
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) NO_ASM=1"
 
         STRIP_INSTALLED_PRODUCT: YES

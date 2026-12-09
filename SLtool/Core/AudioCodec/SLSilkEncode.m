@@ -1,8 +1,6 @@
 #import "SLSilkEncode.h"
 
-#include "Silk/interface/SKP_Silk_SDK_API.h"
-#include "Silk/interface/SKP_Silk_control.h"
-#include "Silk/interface/SKP_Silk_typedef.h"
+#include "Silk/SKP_Silk_All.h"
 
 #include <stdlib.h>
 #include <string.h>
