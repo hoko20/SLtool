@@ -21,6 +21,7 @@
 #import <mach-o/loader.h>
 #import <errno.h>
 #import <stdio.h>
+#import <string.h>
 #import "AppleCerts.h"
 
 CFArrayRef SecCertificateCopyOrganizationalUnit(SecCertificateRef certificate);
@@ -54,6 +55,155 @@ static void installAppleDevelopmentIntermediate(void) {
         }
         appleG3Installed = true;
     });
+}
+
+static BOOL slIsSigningChainError(OSStatus status) {
+    // errSecInternalComponent / errSecCSInternalError(-67048)：签名子系统拿不到完整证书链，
+    // 或正在读的旧签名结构已经不被 Security.framework 接受。
+    return status == errSecInternalComponent || status == (OSStatus)-67048;
+}
+
+static BOOL slIsMalformedSignatureError(OSStatus status) {
+    // 旧签名块损坏时的几种典型返回。统一先剥掉旧签名再重签，不能只装中间证书。
+    return status == (OSStatus)-67048 ||  // errSecCSInternalError
+           status == (OSStatus)-67049 ||  // errSecCSBadObjectFormat
+           status == (OSStatus)-67045 ||  // errSecCSSignatureInvalid
+           status == (OSStatus)-67061 ||  // errSecCSSignatureFailed
+           status == (OSStatus)-67057;    // errSecCSResourcesNotSealed
+}
+
+static uint32_t slReadLE32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t slReadBE32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint64_t slReadBE64(const uint8_t *p) {
+    return ((uint64_t)slReadBE32(p) << 32) | (uint64_t)slReadBE32(p + 4);
+}
+
+static void slWriteLE32(uint8_t *p, uint32_t value) {
+    p[0] = (uint8_t)(value & 0xff);
+    p[1] = (uint8_t)((value >> 8) & 0xff);
+    p[2] = (uint8_t)((value >> 16) & 0xff);
+    p[3] = (uint8_t)((value >> 24) & 0xff);
+}
+
+/// 从单个 Mach-O 切片里摘掉 LC_CODE_SIGNATURE。
+/// 不截断文件：旧签名区留在新签名之前，只会被当成代码页重新哈希，功能无损。
+static BOOL slStripSignatureInSlice(uint8_t *bytes, NSUInteger total, NSUInteger sliceOff, NSUInteger sliceLen) {
+    if (sliceOff > total || sliceLen < 32 || sliceLen > total - sliceOff) return NO;
+    uint8_t *slice = bytes + sliceOff;
+    if (slReadLE32(slice) != 0xfeedfacf) return NO; // MH_MAGIC_64
+
+    uint32_t ncmds = slReadLE32(slice + 16);
+    uint32_t sizeofcmds = slReadLE32(slice + 20);
+    if (sizeofcmds > sliceLen - 32) return NO;
+
+    NSUInteger cur = sliceOff + 32;
+    NSUInteger end = cur + sizeofcmds;
+    for (uint32_t i = 0; i < ncmds && cur + 8 <= end; i++) {
+        uint32_t cmd = slReadLE32(bytes + cur);
+        uint32_t cmdsize = slReadLE32(bytes + cur + 4);
+        if (cmdsize < 8 || cmdsize > end - cur) break;
+        if (cmd == 0x1d) { // LC_CODE_SIGNATURE
+            memmove(bytes + cur, bytes + cur + cmdsize, end - (cur + cmdsize));
+            slWriteLE32(slice + 16, ncmds - 1);
+            slWriteLE32(slice + 20, sizeofcmds - cmdsize);
+            return YES;
+        }
+        cur += cmdsize;
+    }
+    return NO;
+}
+
+/// 兜底：系统 SecCodeSigner 的 remove 也读不动坏签名时，直接改 Mach-O 头。
+static BOOL stripCodeSignatureLoadCommand(NSURL *url) {
+    NSData *original = [NSData dataWithContentsOfFile:url.path options:NSDataReadingMappedIfSafe error:NULL];
+    if (original.length < 32) return NO;
+
+    NSMutableData *mutable = [original mutableCopy];
+    uint8_t *bytes = (uint8_t *)mutable.mutableBytes;
+    NSUInteger total = mutable.length;
+    BOOL changed = NO;
+
+    if (bytes[0] == 0xca && bytes[1] == 0xfe && bytes[2] == 0xba &&
+        (bytes[3] == 0xbe || bytes[3] == 0xbf)) {
+        BOOL is64 = (bytes[3] == 0xbf);
+        NSUInteger entrySize = is64 ? 32 : 20;
+        uint32_t count = slReadBE32(bytes + 4);
+        if (8 <= total && (NSUInteger)count <= (total - 8) / entrySize) {
+            for (uint32_t i = 0; i < count; i++) {
+                const uint8_t *entry = bytes + 8 + (NSUInteger)i * entrySize;
+                uint32_t cputype = slReadBE32(entry);
+                // CPU_TYPE_ARM64 / CPU_TYPE_ARM64E，其它切片本来也不参与签名
+                if (cputype != 0x0100000c && cputype != (uint32_t)0x8100000c) continue;
+                uint64_t offset = is64 ? slReadBE64(entry + 8) : slReadBE32(entry + 8);
+                uint64_t size = is64 ? slReadBE64(entry + 16) : slReadBE32(entry + 12);
+                if (offset > total || size > total - offset) continue;
+                changed |= slStripSignatureInSlice(bytes, total, (NSUInteger)offset, (NSUInteger)size);
+            }
+        }
+    } else {
+        changed = slStripSignatureInSlice(bytes, total, 0, total);
+    }
+
+    if (!changed) {
+        return NO;
+    }
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDictionary *attributes = [fm attributesOfItemAtPath:url.path error:NULL];
+    NSNumber *permissions = attributes[NSFilePosixPermissions] ?: @0755;
+    NSString *temporary = [url.path stringByAppendingFormat:@".slstrip-%@", NSUUID.UUID.UUIDString];
+    if (![mutable writeToFile:temporary atomically:YES]) return NO;
+    [fm setAttributes:@{NSFilePosixPermissions: permissions} ofItemAtPath:temporary error:NULL];
+    if (rename(temporary.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
+        [fm removeItemAtPath:temporary error:NULL];
+        return NO;
+    }
+    return YES;
+}
+
+/// 优先走系统 remove；失败（例如旧 SuperBlob 长度损坏）就手工摘掉 LC_CODE_SIGNATURE。
+static BOOL removeExistingSignature(NSURL *url, NSDictionary *parameters) {
+    SecCodeSignerRef stripper = NULL;
+    OSStatus status = SecCodeSignerCreate((__bridge CFDictionaryRef)parameters, kSecCSRemoveSignature, &stripper);
+    if (status == errSecSuccess) {
+        SecStaticCodeRef code = NULL;
+        status = SecStaticCodeCreateWithPathAndAttributes((__bridge CFURLRef)url, kSecCSDefaultFlags,
+                                                           (__bridge CFDictionaryRef)@{}, &code);
+        if (status == errSecSuccess) {
+            CFErrorRef stripError = NULL;
+            status = SecCodeSignerAddSignatureWithErrors(stripper, code, kSecCSDefaultFlags, &stripError);
+            if (stripError) CFRelease(stripError);
+            CFRelease(code);
+        }
+        CFRelease(stripper);
+        if (status == errSecSuccess || status == errSecCSUnsigned) return YES;
+    }
+    return stripCodeSignatureLoadCommand(url);
+}
+
+static OSStatus signOnce(NSURL *url, NSDictionary *parameters, CFErrorRef *errorOut) {
+    SecCodeSignerRef signer = NULL;
+    OSStatus status = SecCodeSignerCreate((__bridge CFDictionaryRef)parameters, kSecCSDefaultFlags, &signer);
+    if (status != errSecSuccess) return status;
+
+    SecStaticCodeRef code = NULL;
+    status = SecStaticCodeCreateWithPathAndAttributes((__bridge CFURLRef)url, kSecCSDefaultFlags,
+                                                       (__bridge CFDictionaryRef)@{}, &code);
+    if (status != errSecSuccess) {
+        CFRelease(signer);
+        return status;
+    }
+
+    status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, errorOut);
+    CFRelease(code);
+    CFRelease(signer);
+    return status;
 }
 
 static SecIdentityRef copyPKCS12Identity(NSData *data, NSString *password, NSError **error) CF_RETURNS_RETAINED {
@@ -121,31 +271,29 @@ static NSArray<NSURL *> *nestedMachOFiles(NSURL *bundleURL, NSError **error) {
 }
 
 static NSError *applySignature(NSURL *url, NSDictionary *parameters) {
-    SecCodeSignerRef signer = NULL;
-    OSStatus status = SecCodeSignerCreate((__bridge CFDictionaryRef)parameters, kSecCSDefaultFlags, &signer);
-    if (status != errSecSuccess) return securityError(status, @"Could not create the code signer");
-
-    SecStaticCodeRef code = NULL;
-    status = SecStaticCodeCreateWithPathAndAttributes((__bridge CFURLRef)url, kSecCSDefaultFlags, (__bridge CFDictionaryRef)@{}, &code);
-    if (status != errSecSuccess) {
-        CFRelease(signer);
-        return securityError(status, @"Could not open the executable for signing");
-    }
+    // 旧版本（zsign / CodeSignKit）在 framework 里留下的签名块可能已经损坏。
+    // SecCodeSigner 直接重签会报 -67048/-67049，所以无条件先剥掉旧签名。
+    removeExistingSignature(url, parameters);
 
     CFErrorRef signingError = NULL;
-    status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, &signingError);
-    // errSecCSInternalError(-67048) 与 errSecInternalComponent 都是「签名子系统无法构建证书链」
-    // 的表现：导入的 p12 常常只含叶子证书，签 framework 里每个 Mach-O 时校验链失败，
-    // 表现为主程序签成功、Frameworks 下全部报 67048。装一次 Apple G3 中间证书后重试，
-    // 与既有 errSecInternalComponent 走同一条已验证路径。用字面量避免依赖 CSCommon.h。
-    if((status == errSecInternalComponent || status == (OSStatus)-67048) && !appleG3Installed) {
-        if(signingError) { CFRelease(signingError); signingError = NULL; }
+    OSStatus status = signOnce(url, parameters, &signingError);
+
+    // 证书链不完整：装一次 Apple G3 中间证书，重建 signer/code 后重试。
+    if (slIsSigningChainError(status) && !appleG3Installed) {
+        if (signingError) { CFRelease(signingError); signingError = NULL; }
         installAppleDevelopmentIntermediate();
-        status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, &signingError);
+        removeExistingSignature(url, parameters);
+        status = signOnce(url, parameters, &signingError);
     }
+
+    // 仍然读旧签名失败：走 Mach-O 层兜底，手工摘掉 LC_CODE_SIGNATURE 再签一次。
+    if (slIsMalformedSignatureError(status)) {
+        if (signingError) { CFRelease(signingError); signingError = NULL; }
+        stripCodeSignatureLoadCommand(url);
+        status = signOnce(url, parameters, &signingError);
+    }
+
     NSError *error = CFBridgingRelease(signingError);
-    CFRelease(code);
-    CFRelease(signer);
     return status == errSecSuccess ? nil : (error ?: securityError(status, @"Could not sign the executable"));
 }
 

@@ -401,7 +401,12 @@ scene 的 `foreground` 状态会被系统 scene diff 覆写、权限弹窗会临
   文件不合法时用导入时备份的原始主程序重建（`pristineExecutable`）后重签
 - 插件额外用内核 `F_CHECK_LV`（`SLCodeSignature.kernelTrustsExecutable`）确认 dlopen 会被接受
 
-签名方案一旦改动，必须同步修改 `ContainerSigner.markerFormat`（当前 `v5`），
+v6 起签名前会先剥掉旧签名：先调用系统 `kSecCSRemoveSignature`，失败时直接改 Mach-O 头摘掉
+`LC_CODE_SIGNATURE`，再重新签名。这样旧版 zsign / CodeSignKit 留下的坏 SuperBlob 不会让
+SecCodeSigner 在读旧签名阶段就报 `-67048` / `-67049`。证书链不完整时仍会自动装 Apple G3
+中间证书并重试。
+
+签名方案一旦改动，必须同步修改 `ContainerSigner.markerFormat`（当前 `v6`），
 否则旧的 `SLSignMarker` 会让幂等判断跳过重签。
 
 ### 8.2 已知信号
@@ -454,7 +459,7 @@ zsign 代码已从主分支移除，但完整保留在 git 历史里，按下面
    - `bundleID` 传宿主 bundle id
    - 签完调用 `replaceWithFreshInode` 换 inode（zsign 会原地改写签名区）
 
-5. 把 `markerFormat` 再升一版（例如 `v6`），强制所有容器 App 重新签一次。
+5. 把 `markerFormat` 再升一版（当前是 `v6`，再回退时改成 `v7`），强制所有容器 App 重新签一次。
 
 ### 8.4 选择建议
 

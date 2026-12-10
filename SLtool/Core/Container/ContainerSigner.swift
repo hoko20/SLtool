@@ -137,8 +137,8 @@ enum ContainerSigner {
     private static let markerKey = "SLSignMarker"
     /// 签名方案版本。改过签名流程就换版本号，让旧版本留下的签名强制重做一次，
     /// 否则旧的 SLSignMarker 会让幂等判断跳过重签，问题永远复现。
-    /// v5：容器主程序与插件统一改回 SecCodeSigner（去掉 zsign）。
-    private static let markerFormat = "v5"
+    /// v6：重签前先剥掉旧签名，修复 framework 里残留的坏 SuperBlob 导致 -67048/黑屏。
+    private static let markerFormat = "v6"
 
     /// 实际用于签名的身份
     struct SigningIdentity {
@@ -325,8 +325,8 @@ enum ContainerSigner {
                                     teamID: identity.teamID)
         }
 
-        // v5 标记：这一版起容器主程序也改用 SecCodeSigner，旧的 zsign 签名必须全部重做。
-        let marker = "\(markerFormat)-sec1-\(identity.teamID)-\(identity.serial)"
+        // v6 标记：旧版 framework 里可能残留损坏的签名块，必须全部重新签一次。
+        let marker = "\(markerFormat)-sec2-\(identity.teamID)-\(identity.serial)"
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
             return
         }
