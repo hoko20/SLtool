@@ -376,6 +376,27 @@ final class AnisetteService {
         LogStore.shared.info("客户端信息已变化，已清空全部节点的 ADI")
     }
 
+    /// 仅切换「远程节点 / 本地生成」来源时调用：只丢内存里的 5 分钟指纹缓存，
+    /// 磁盘上的 ADI blob 保留。两套来源的 blob 本就隔离——远程按节点地址存，
+    /// 本地用 `__local_oda__` 独立 key——切回来直接复用即可，不需要重新走完整
+    /// V3 provisioning。之前这里误用 clearAllBlobs()，导致来回切一次来源就把
+    /// 攒了很久的远程 blob 全清空，之后每次续签都重新配置设备身份、明显变慢。
+    func clearMemoryCacheForSourceSwitch() {
+        forgetAnisette()
+        LogStore.shared.info("已切换 Anisette 来源：清掉内存指纹缓存，保留磁盘 ADI blob")
+    }
+
+    /// 导入新的本地 ADI 库后调用：新库的机器身份不同，本地那份 blob 必须丢弃；
+    /// 远程节点按地址存的 blob 不受影响，无需一起清。
+    func clearLocalBlobForRelib() {
+        forgetAnisette()
+        var current = state
+        if current.blobs.removeValue(forKey: Self.localBlobKey) != nil {
+            store.write(current, to: stateKey)
+        }
+        LogStore.shared.info("已更换本地 ADI 库：清掉本地 blob，保留远程节点 blob")
+    }
+
     // MARK: - 客户端信息同步
 
     /// GET {server}/v3/client_info

@@ -91,9 +91,11 @@ struct AnisetteServersView: View {
                     set: { newSource in
                         model.settings.anisetteSource = newSource
                         model.saveSettings()
-                        // 切换来源后旧的指纹不能再复用：清掉内存缓存，
-                        // 下一次操作会按新模式重新生成。不删任何库文件。
-                        AnisetteService.shared.clearAllBlobs()
+                        // 切换来源只清内存里的 5 分钟指纹缓存，磁盘上的 ADI blob 保留。
+                        // 远程 blob 按节点地址存、本地用独立 key，本就互不干扰；
+                        // 之前误调 clearAllBlobs() 把远程节点的 ADI 全删了，
+                        // 切回远程后每次续签都要重新走完整 V3 provisioning，明显变慢。
+                        AnisetteService.shared.clearMemoryCacheForSourceSwitch()
                         localNote = nil
                     }
                 )) {
@@ -482,8 +484,8 @@ struct AnisetteServersView: View {
             localNoteOK = true
             localNote = message
             error = nil
-            // 校验通过即清掉旧指纹：新库的设备身份不同，沿用旧指纹 Apple 会判不一致
-            AnisetteService.shared.clearAllBlobs()
+            // 新库机器身份不同，只清本地那份 blob；远程节点的 ADI 不影响，继续保留
+            AnisetteService.shared.clearLocalBlobForRelib()
             model.banner = "本地库已就绪，登录/续签时会自动用它生成指纹（首次可能要求验证码）"
         } catch {
             // 失败提示要具体，告诉用户缺什么；临时副本由服务层统一清理
