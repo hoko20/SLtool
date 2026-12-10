@@ -358,7 +358,7 @@ struct SLFileBrowserView: View {
             Button {
                 permissionTarget = entry
             } label: {
-                Label("修改权限", systemImage: "lock.badge")
+                Label("修改权限", systemImage: "key")
             }
 
             Button {
