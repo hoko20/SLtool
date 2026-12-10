@@ -616,7 +616,14 @@ final class InstallPipeline: ObservableObject {
             let icon = bundle.iconURL.flatMap { try? Data(contentsOf: $0) }
             let expiry = profiles.first?.expirationDate ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
 
-            if !usedStaging, previous?.isSelf != true {
+            // 是否覆盖安装正在运行的 SLtool 自身：
+            // - 续签自身：previous.isSelf == true
+            // - 从 IPA 导入自身：previous 为 nil，但目标标识就是当前进程标识。
+            //   旧代码只看 previous，漏掉导入这一支 → installd 一直等前台让位，
+            //   进度卡在「安装中…」，用户手动划出 App 才装完。
+            let isSelfInstall = (previous?.isSelf == true) || (bundleID == Bundle.main.bundleIdentifier)
+
+            if !usedStaging, !isSelfInstall {
                 Self.saveStaging(from: unpacked, for: bundleID)
             }
 
@@ -632,14 +639,16 @@ final class InstallPipeline: ObservableObject {
                                       appIDIdentifier: appIDIdentifier,
                                       profileData: profiles.first?.data,
                                       extensionProfiles: extensionProfileMap(profiles),
-                                      isSelf: previous?.isSelf,
+                                      isSelf: isSelfInstall,
                                       manualProfile: manualProfile ?? previous?.manualProfile)
 
             // 7. 安装
             advance(.transfer, "传输到设备…")
-            advance(.install, "安装中…")
+            // 覆盖安装自身时 App 会自动切到后台让 installd 接管，进度会停在这一步。
+            // 文案说清楚是预期行为，避免用户误以为卡在 87% 而反复划出/重启。
+            advance(.install, isSelfInstall ? "让出前台以完成安装…" : "安装中…")
 
-            if previous?.isSelf == true {
+            if isSelfInstall {
                 // 先把新记录暂存，重启后再确认。
                 // 让出前台必须在 IPA 上传完成之后：固定 2.5 秒的定时挂起会在大包还没传完时
                 // 把进程冻住，AFC 上传中断 → installd 报 -22410。改为上传完成回调里让位。

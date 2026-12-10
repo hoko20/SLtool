@@ -111,25 +111,23 @@ struct MyAppsView: View {
             }
             .overlay {
                 if showExtensionChoice {
-                    SLConfirmDialog(title: "这个 IPA 包含 \(pendingExtensionCount) 个应用扩展",
-                                    message: "免费账号只有 10 个 App ID，每个扩展各占一个。移除后小组件、分享菜单这类功能会失效。",
-                                    confirmTitle: "移除扩展安装（省 \(pendingExtensionCount) 个名额）",
-                                    confirmRole: .primary) {
+                    // 三个等价选项：用纵向三按钮组件，文案完整可读；
+                    // 之前是「两按钮确认框 + overlay 硬塞第三个」，第三个按钮压在卡片下方，
+                    // 与圆角边框错位、层级也乱，视觉上就是布局不协调。
+                    SLImportChoiceDialog(title: "这个 IPA 包含 \(pendingExtensionCount) 个应用扩展",
+                                         message: "免费账号只有 10 个 App ID，每个扩展各占一个。移除后小组件、分享菜单这类功能会失效。",
+                                         primaryTitle: "移除扩展安装（省 \(pendingExtensionCount) 个名额）",
+                                         secondaryTitle: "保留扩展（功能完整，占用更多名额）",
+                                         onPrimary: {
                         if let url = pendingIPA { startInstall(url, strip: true) }
                         showExtensionChoice = false
-                    } onCancel: {
+                    }, onSecondary: {
                         if let url = pendingIPA { startInstall(url, strip: false) }
                         showExtensionChoice = false
-                    }
-                    .overlay(alignment: .bottom) {
-                        Button("保留扩展（功能完整，占用更多名额）") {
-                            if let url = pendingIPA { startInstall(url, strip: false) }
-                            showExtensionChoice = false
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(SLTheme.accent)
-                        .padding(.bottom, 8)
-                    }
+                    }, onCancel: {
+                        pendingIPA = nil
+                        showExtensionChoice = false
+                    })
                 } else if showDeleteConfirm, let app = confirmDelete {
                     SLConfirmDialog(title: "移除 \(app.name)？",
                                     message: "会从设备卸载该应用，并删除本地缓存的 IPA。应用数据不会被保留。",
