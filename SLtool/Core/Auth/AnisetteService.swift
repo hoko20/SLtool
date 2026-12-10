@@ -72,6 +72,15 @@ final class AnisetteService {
     private var freshByScope: [Scope: FreshAnisette] = [:]
     private let freshTTL: TimeInterval = 5 * 60
 
+    /// 本地 ODA provisioning 的总超时。底层 AnisetteKit 连 Apple 的请求没有暴露超时，
+    /// 网络到不了 Apple 时会永久挂起（界面一直停在「正在与 Apple 通信」）。
+    /// 这里给整个本地生成套一个上限，超时后按瞬时网络错误重试，再失败就明确报错。
+    private static let localProvisionTimeoutSeconds = 30
+    private enum LocalProvisionTimeout: Error {
+        case timedOut
+        var localizedDescription: String { "local anisette timed out" }
+    }
+
     private func cachedAnisette(identity: String, scope: Scope) -> AnisetteData? {
         freshLock.lock()
         defer { freshLock.unlock() }
@@ -158,9 +167,13 @@ final class AnisetteService {
         for attempt in 0..<2 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
             do {
-                let result = try await local.fetch(identifier: deviceIdentifier,
-                                                   existingAdiBlob: attempt == 0 ? blob : nil,
-                                                   headers: headers)
+                // 本地 provisioning 连 Apple，底层库没有超时；挂起时不会抛错，
+                // 重试逻辑根本进不去。用哨兵竞速把「无限等」变成「可重试的超时」。
+                let result = try await Self.withProvisionTimeout {
+                    try await local.fetch(identifier: deviceIdentifier,
+                                          existingAdiBlob: attempt == 0 ? blob : nil,
+                                          headers: headers)
+                }
                 if let newBlob = result.newAdiBlob {
                     current.blobs[Self.localBlobKey] = newBlob.base64EncodedString()
                 }
@@ -179,7 +192,7 @@ final class AnisetteService {
                     continue
                 }
                 if Self.isTransientNetworkError(error), attempt == 0 {
-                    LogStore.shared.warn("本地 Anisette 网络抖动，正在重试：\(error.localizedDescription)")
+                    LogStore.shared.warn("本地 Anisette 超时或网络抖动，正在重试：\(error.localizedDescription)")
                     continue
                 }
                 LogStore.shared.warn("本地 Anisette 失败：\(AuthService.localize(error).localizedDescription)")
@@ -187,6 +200,40 @@ final class AnisetteService {
             }
         }
         throw SLToolError.message("本地 Anisette 生成失败")
+    }
+
+    /// 给本地 provisioning 套总超时。用独立 Task 承载实际工作，taskGroup 只负责竞速：
+    /// 谁先完成（结果 / 超时）就取谁，超时或用户取消时显式 cancel 底层 job。
+    /// 这样「永不返回」的网络挂起也有明确上限，界面不会无限停在等待态。
+    private static func withProvisionTimeout(
+        _ work: @escaping () async throws -> (data: AnisetteData, newAdiBlob: Data?)
+    ) async throws -> (data: AnisetteData, newAdiBlob: Data?) {
+        let job = Task { try await work() }
+        return try await withTaskCancellationHandler {
+            let deadline: ContinuousClock.Instant = .now + .seconds(localProvisionTimeoutSeconds)
+            do {
+                return try await withThrowingTaskGroup(of: (data: AnisetteData, newAdiBlob: Data?).self) { group in
+                    group.addTask { try await job.value }
+                    group.addTask {
+                        try await Task.sleep(until: deadline)
+                        throw LocalProvisionTimeout.timedOut
+                    }
+                    guard let first = try await group.next() else {
+                        throw LocalProvisionTimeout.timedOut
+                    }
+                    group.cancelAll()
+                    return first
+                }
+            } catch is LocalProvisionTimeout {
+                // 文案带 "timed out"，让 isTransientNetworkError 识别为瞬时错误触发重试；
+                // 但对用户显示中文，说明白是本地连 Apple 超时、可切回远程节点。
+                job.cancel()
+                throw SLToolError.message("本地 Anisette 连接 Apple 超时（timed out，\(localProvisionTimeoutSeconds) 秒）。请检查网络/VPN，或在 设置 → Anisette → 数据来源 切回「远程节点」登录。")
+            }
+        } onCancel: {
+            // 用户点「取消登录」时中断底层 provisioning，避免残留后台请求。
+            job.cancel()
+        }
     }
 
     private func fetchRemote(identity: String, scope: Scope, settings: Settings) async throws -> AnisetteData {

@@ -97,6 +97,8 @@ struct SignInView: View {
     @State private var outcome: Outcome?
     @State private var startedAt: Date?
     @State private var vaultEntries: [AccountVaultEntry] = []
+    /// 当前登录任务引用，供「取消登录」中断底层网络请求。
+    @State private var loginTask: Task<Void, Never>?
     enum SheetKind: Identifiable {
         case anisette
         case importer
@@ -138,11 +140,16 @@ struct SignInView: View {
                     }
 
                     if vm.loading, let startedAt {
-                        TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                            let seconds = Int(context.date.timeIntervalSince(startedAt))
-                            Text("已等待 \(seconds) 秒，正在与 Apple 通信…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                                let seconds = Int(context.date.timeIntervalSince(startedAt))
+                                Text(waitMessage(seconds: seconds))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("取消登录") { cancelLogin() }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(SLTheme.accent)
                         }
                     }
                 }
@@ -234,7 +241,7 @@ struct SignInView: View {
 
     private var signInButton: some View {
         Button {
-            Task { await signIn() }
+            loginTask = Task { await signIn() }
         } label: {
             HStack(spacing: 9) {
                 if vm.loading {
@@ -588,6 +595,26 @@ struct SignInView: View {
         }
     }
 
+    /// 等待文案按数据来源区分：本地模式要直连 Apple，超时/失败时给出可操作指引，
+    /// 不再用一句万能的「正在与 Apple 通信」掩盖真实卡点。
+    private func waitMessage(seconds: Int) -> String {
+        if model.settings.anisetteSource == .local {
+            return "本地生成中（需直连 Apple）· 已等 \(seconds) 秒，超时会提示或可切回远程节点"
+        }
+        return "已等待 \(seconds) 秒，正在与 Apple 通信…"
+    }
+
+    /// 取消登录：中断登录 Task（连带中断底层 anisette provisioning），
+    /// 并释放可能挂起的 2FA continuation，避免流程残留在后台。
+    private func cancelLogin() {
+        loginTask?.cancel()
+        loginTask = nil
+        vm.cancelPendingVerification()
+        withAnimation {
+            outcome = .failure("已取消登录")
+        }
+    }
+
     private func signIn(resetDevice: Bool = false) async {
         guard !vm.loading else { return }
         if resetDevice {
@@ -622,9 +649,11 @@ struct SignInView: View {
             }
         } catch {
             let raw = error.localizedDescription
+            // 取消登录时 cancelLogin 已显示「已取消登录」，别用 CancellationError 覆盖。
+            if error is CancellationError || Task.isCancelled { return }
             // 内部 continuation 冲突不该暴露给用户，换成可操作的文案
             let message: String
-            if raw.contains("验证请求已更新") || raw.contains("验证请求已取消") || raw.contains("验证中断") {
+            if raw.contains("验证请求已更新") || raw.contains("验证请求已取消") || raw.contains("验证中断") || raw.contains("登录已结束") {
                 message = "验证码请求已刷新，请重新输入一次验证码；账号密码不用改。"
             } else {
                 message = raw
