@@ -153,7 +153,7 @@ enum AnisetteSource: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .remote: return "远程节点"
-        case .local: return "本地生成"
+        case .local: return "本地·实验兜底"
         }
     }
 }

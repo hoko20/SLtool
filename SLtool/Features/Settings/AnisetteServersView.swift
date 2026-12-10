@@ -106,6 +106,13 @@ struct AnisetteServersView: View {
                 .pickerStyle(.segmented)
 
                 if model.settings.anisetteSource == .local {
+                    // 本地模式是实验性兜底：必须设备直连 Apple，很多网络根本到不了，
+                    // 到不了会秒失败并提示切回远程节点。明确标注，避免用户误当常规选项。
+                    Text("实验性兜底：需本机直连 Apple（gsa.apple.com）。多数网络到不了，会秒失败并提示切回「远程节点」；日常登录请用默认的远程节点。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SLTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     // 状态 + 操作压在一行：就绪时右侧是小垃圾桶，未就绪时显示转圈。
                     // 之前三个按钮并排（导入/检测/从目录载入），文案被挤成两行且层级混乱。
                     HStack(spacing: 10) {
@@ -163,7 +170,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("数据来源")
             } footer: {
-                Text("远程节点：走第三方 Anisette 服务器，零配置但节点可能被封或指纹变脏。本地生成：用你从外部导入的 Apple ADI 原生库在设备内直接生成指纹，摆脱节点依赖；provisioning 仍需连 Apple 服务器。库文件不打包进 IPA、不进备份，换库无需重建安装包。切换来源会清掉旧指纹，下一次续签需重新登录（Apple 可能要求验证码）。")
+                Text("远程节点（默认，推荐）：走第三方 Anisette 服务器，零配置，日常登录用这个。本地生成（实验性兜底）：用外部导入的 Apple ADI 原生库在设备内生成指纹，摆脱节点依赖，但 provisioning 必须直连 Apple——网络到不了会秒失败，多数情况下请切回远程节点。库文件不打包进 IPA、不进备份。切换来源会清掉旧指纹，下一次续签需重新登录（Apple 可能要求验证码）。")
             }
 
             if model.settings.anisetteSource == .remote {

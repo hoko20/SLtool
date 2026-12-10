@@ -73,12 +73,97 @@ final class AnisetteService {
     private let freshTTL: TimeInterval = 5 * 60
 
     /// 本地 ODA provisioning 的总超时。底层 AnisetteKit 连 Apple 的请求没有暴露超时，
-    /// 网络到不了 Apple 时会永久挂起（界面一直停在「正在与 Apple 通信」）。
-    /// 这里给整个本地生成套一个上限，超时后按瞬时网络错误重试，再失败就明确报错。
+    /// 网络到不了 Apple 时会永久挂起。这里套硬上限：到点立即返回，不再阻塞登录界面。
     private static let localProvisionTimeoutSeconds = 30
-    private enum LocalProvisionTimeout: Error {
-        case timedOut
-        var localizedDescription: String { "local anisette timed out" }
+    /// 本地模式启用前的 Apple 连通性预检超时：连不上就秒退，避免进入 30 秒挂起。
+    private static let appleProbeTimeoutSeconds = 5
+    /// 本地 ADI provisioning 连的 Apple 认证域名，用作连通性预检目标。
+    private static let appleProbeURL = "https://gsa.apple.com/"
+
+    /// 一次性结果门闩：work / 超时 / 取消三方竞速，先到者写入结果，后续调用忽略。
+    /// 保证 continuation 恰好 resume 一次；NSLock 开销可忽略，但能避免重复 resume 崩溃。
+    private final class OneShotGate<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        private var earlyResult: Result<T, Error>?
+        private var finished = false
+
+        /// 注册等待方。若结果已提前产生（如取消早于 body 执行），立即 resume。
+        func install(_ continuation: CheckedContinuation<T, Error>) {
+            lock.lock()
+            if let earlyResult {
+                lock.unlock()
+                continuation.resume(with: earlyResult)
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        /// 写入结果，仅第一次生效。
+        func finish(_ result: Result<T, Error>) {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            if let continuation {
+                self.continuation = nil
+                lock.unlock()
+                continuation.resume(with: result)
+            } else {
+                earlyResult = result
+                lock.unlock()
+            }
+        }
+    }
+
+    /// 给可能永久挂起的异步工作套硬超时：超时或取消时立即返回，不等底层 work 结束。
+    /// 底层若不响应取消（如本地 ADI provisioning），会留在后台，但不再阻塞登录 UI。
+    private static func withHardTimeout<T>(
+        seconds: TimeInterval,
+        onTimeout: @escaping () -> Error,
+        work: @escaping () async throws -> T
+    ) async throws -> T {
+        let gate = OneShotGate<T>()
+        let worker = Task {
+            do { gate.finish(.success(try await work())) }
+            catch { gate.finish(.failure(error)) }
+        }
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            gate.finish(.failure(onTimeout()))
+        }
+        defer {
+            worker.cancel()
+            timer.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.install(continuation)
+                if Task.isCancelled { gate.finish(.failure(CancellationError())) }
+            }
+        } onCancel: {
+            worker.cancel()
+            timer.cancel()
+            gate.finish(.failure(CancellationError()))
+        }
+    }
+
+    /// 本地 provisioning 前的快速连通性预检。底层 ADI 库连的是 Apple gsa 服务，
+    /// 这一下都连不上就没必要进入 30 秒挂起等待。拿到任意 HTTP 响应即视为可达。
+    private static func probeAppleReachability() async throws -> Bool {
+        guard let url = URL(string: appleProbeURL) else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = appleProbeTimeoutSeconds
+        request.cachePolicy = .reloadIgnoringCacheData
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            return response is HTTPURLResponse
+        } catch {
+            // 取消要透传，别吞成「连不上」误导上层。
+            if error is CancellationError || Task.isCancelled { throw error }
+            return false
+        }
     }
 
     private func cachedAnisette(identity: String, scope: Scope) -> AnisetteData? {
@@ -160,6 +245,12 @@ final class AnisetteService {
             throw SLToolError.message("本地 Anisette 库未就绪，请到 设置 → Anisette → 数据来源 导入库文件")
         }
 
+        // 预检放在重试循环外：网络到不了 Apple 就秒退，不做无意义的重试，也不进入挂起等待。
+        let reachable = try await Self.probeAppleReachability()
+        guard reachable else {
+            throw SLToolError.message("本地生成需要直连 Apple（gsa.apple.com），当前网络连不上。请检查网络/VPN，或到 设置 → Anisette → 数据来源 切回「远程节点」登录。")
+        }
+
         let headers = Self.makeHeaders(settings: settings)
         let identifier = deviceIdentifier
         var current = state
@@ -168,9 +259,14 @@ final class AnisetteService {
         for attempt in 0..<2 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
             do {
-                // 本地 provisioning 连 Apple，底层库没有超时；挂起时不会抛错，
-                // 重试逻辑根本进不去。用哨兵竞速把「无限等」变成「可重试的超时」。
-                let result = try await Self.withProvisionTimeout {
+                // 硬超时竞速：到点立即抛错返回，不等待底层打不断的请求；
+                // 超时文案带 "timed out"，被 isTransientNetworkError 识别为可重试。
+                let result = try await Self.withHardTimeout(
+                    seconds: TimeInterval(Self.localProvisionTimeoutSeconds),
+                    onTimeout: {
+                        SLToolError.message("本地 Anisette 连接 Apple 超时（timed out，\(Self.localProvisionTimeoutSeconds) 秒）。请检查网络/VPN，或到 设置 → Anisette → 数据来源 切回「远程节点」登录。")
+                    }
+                ) {
                     try await local.fetch(identifier: identifier,
                                           existingAdiBlob: attempt == 0 ? blob : nil,
                                           headers: headers)
@@ -184,6 +280,8 @@ final class AnisetteService {
                 LogStore.shared.info("Anisette 本地生成成功（未走远程节点）")
                 return result.data
             } catch {
+                // 用户取消：直接透传，不重试、不本地化成网络错误，让登录页干净退出。
+                if error is CancellationError || Task.isCancelled { throw error }
                 // ADI 失效：清掉本地 blob 空手重试一次（与远程分支同策略）。
                 if Self.isReprovisionError(error), blob != nil, attempt == 0 {
                     LogStore.shared.warn("本地 Anisette 的 ADI 已失效，正在重置并重新配置")
@@ -201,40 +299,6 @@ final class AnisetteService {
             }
         }
         throw SLToolError.message("本地 Anisette 生成失败")
-    }
-
-    /// 给本地 provisioning 套总超时。用独立 Task 承载实际工作，taskGroup 只负责竞速：
-    /// 谁先完成（结果 / 超时）就取谁，超时或用户取消时显式 cancel 底层 job。
-    /// 这样「永不返回」的网络挂起也有明确上限，界面不会无限停在等待态。
-    private static func withProvisionTimeout(
-        _ work: @escaping () async throws -> (data: AnisetteData, newAdiBlob: Data?)
-    ) async throws -> (data: AnisetteData, newAdiBlob: Data?) {
-        let job = Task { try await work() }
-        return try await withTaskCancellationHandler {
-            let deadline: ContinuousClock.Instant = .now + .seconds(localProvisionTimeoutSeconds)
-            do {
-                return try await withThrowingTaskGroup(of: (data: AnisetteData, newAdiBlob: Data?).self) { group in
-                    group.addTask { try await job.value }
-                    group.addTask {
-                        try await Task.sleep(until: deadline)
-                        throw LocalProvisionTimeout.timedOut
-                    }
-                    guard let first = try await group.next() else {
-                        throw LocalProvisionTimeout.timedOut
-                    }
-                    group.cancelAll()
-                    return first
-                }
-            } catch is LocalProvisionTimeout {
-                // 文案带 "timed out"，让 isTransientNetworkError 识别为瞬时错误触发重试；
-                // 但对用户显示中文，说明白是本地连 Apple 超时、可切回远程节点。
-                job.cancel()
-                throw SLToolError.message("本地 Anisette 连接 Apple 超时（timed out，\(localProvisionTimeoutSeconds) 秒）。请检查网络/VPN，或在 设置 → Anisette → 数据来源 切回「远程节点」登录。")
-            }
-        } onCancel: {
-            // 用户点「取消登录」时中断底层 provisioning，避免残留后台请求。
-            job.cancel()
-        }
     }
 
     private func fetchRemote(identity: String, scope: Scope, settings: Settings) async throws -> AnisetteData {

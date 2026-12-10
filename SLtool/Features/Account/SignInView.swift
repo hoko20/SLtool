@@ -599,7 +599,7 @@ struct SignInView: View {
     /// 不再用一句万能的「正在与 Apple 通信」掩盖真实卡点。
     private func waitMessage(seconds: Int) -> String {
         if model.settings.anisetteSource == .local {
-            return "本地生成中（需直连 Apple）· 已等 \(seconds) 秒，超时会提示或可切回远程节点"
+            return "本地生成中（需直连 Apple）· 已等 \(seconds) 秒，连不上会秒失败并提示切回远程节点"
         }
         return "已等待 \(seconds) 秒，正在与 Apple 通信…"
     }
@@ -610,6 +610,10 @@ struct SignInView: View {
         loginTask?.cancel()
         loginTask = nil
         vm.cancelPendingVerification()
+        // 不依赖 signIn 的 defer：万一底层 await 收尾慢，这里先立刻解除等待态，
+        // 否则「重试登录」会被 signIn 开头的 guard !vm.loading 拦掉、取消按钮也一直挂着。
+        vm.loading = false
+        startedAt = nil
         withAnimation {
             outcome = .failure("已取消登录")
         }
