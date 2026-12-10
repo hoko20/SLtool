@@ -76,7 +76,7 @@ final class AnisetteService {
     /// 网络到不了 Apple 时会永久挂起。这里套硬上限：到点立即返回，不再阻塞登录界面。
     private static let localProvisionTimeoutSeconds = 30
     /// 本地模式启用前的 Apple 连通性预检超时：连不上就秒退，避免进入 30 秒挂起。
-    private static let appleProbeTimeoutSeconds = 5
+    private static let appleProbeTimeoutSeconds: TimeInterval = 5
     /// 本地 ADI provisioning 连的 Apple 认证域名，用作连通性预检目标。
     private static let appleProbeURL = "https://gsa.apple.com/"
 
