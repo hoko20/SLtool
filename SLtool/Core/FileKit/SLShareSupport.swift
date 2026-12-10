@@ -2,10 +2,7 @@ import SwiftUI
 import UIKit
 import ZIPFoundation
 
-/// 系统分享面板的数据载荷。
-///
-/// 用 `Identifiable` + `.sheet(item:)` 把「要分享的内容」和「面板呈现」绑成同一次
-/// 状态更新，保证面板出现时 items 已经就位。
+/// 系统分享面板的数据载荷（保留 Identifiable，兼容以 `.sheet(item:)` 呈现的旧入口）。
 struct SLShareItem: Identifiable {
     let id = UUID()
     let items: [Any]
@@ -18,83 +15,101 @@ struct SLShareItem: Identifiable {
     }
 }
 
-/// `UIActivityViewController` 不能直接当 SwiftUI sheet 的 root view controller。
+/// 系统分享面板呈现器。
 ///
-/// iOS 26 上直接嵌入时，分享面板会在 activity 列表异步加载完成前渲染，表现就是
-/// 「第一次点分享只有一排图标和关闭按钮的空白面板」；长按菜单路径因为菜单先退场、
-/// 多了一个 runloop，正好避开了这个窗口，所以看起来只有"点击"会中招。
+/// 之前把 `UIActivityViewController` 包在 SwiftUI `.sheet` 的空宿主 VC 里再 present。
+/// 当入口本身就在另一层 sheet 里（文件预览页、音频试听页）时，会形成
+/// 「sheet 套 sheet 再套 activity」的多层模态：分享面板在呈现事务还没结束时渲染，
+/// iOS 26 上 activity 列表的异步发现没回来，首次就是空白面板；第二次因为系统缓存了
+/// 扩展发现结果才正常。长按菜单从单层页面触发，所以一直正常。
 ///
-/// 这里用一个空的宿主 VC 承载：等 sheet 呈现事务结束后再 `present` 分享面板。
-final class SLShareHostViewController: UIViewController {
-    let item: SLShareItem
-    var onFinish: (() -> Void)?
-    private var didPresent = false
-
-    init(item: SLShareItem) {
-        self.item = item
-        super.init(nibName: nil, bundle: nil)
-        view.backgroundColor = .clear
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard !didPresent else { return }
-        didPresent = true
-        // 让 SwiftUI 的 sheet 呈现事务先结束，再弹系统面板。
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.isBeingDismissed else { return }
-            let activity = UIActivityViewController(activityItems: self.item.items,
+/// 这里改成从「当前最顶层、已经稳定呈现的 UIViewController」直接 present，
+/// 所有入口（列表 / 长按菜单 / 预览页 / 试听页 / 证书）走同一条路径，
+/// 分享面板永远是单层模态，从根上消除首次空白的时序竞争。
+enum SLSharePresenter {
+    /// 不标注 @MainActor：调用点里有同步的非隔离函数（证书导出、音频分享、
+    /// Button action），直接标注会让那些调用点编译失败。
+    /// 这里内部用 DispatchQueue.main.async 保证 UI 操作在主线程，
+    /// 同时把呈现推到下一个 runloop，等调用方的 sheet 呈现事务结束。
+    static func present(_ item: SLShareItem) {
+        DispatchQueue.main.async {
+            guard let top = topViewController() else {
+                item.cleanup?()
+                return
+            }
+            // 已有分享面板在显示时忽略重复触发（异步导出期间快速连点会撞上），
+            // 否则会把 activity present 到另一个 activity 上。
+            if top is UIActivityViewController || top.presentedViewController is UIActivityViewController {
+                item.cleanup?()
+                return
+            }
+            let activity = UIActivityViewController(activityItems: item.items,
                                                     applicationActivities: nil)
-            let finish = self.onFinish
+            let cleanup = item.cleanup
             activity.completionWithItemsHandler = { _, _, _, _ in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    if self.presentedViewController != nil {
-                        self.dismiss(animated: false) { finish?() }
-                    } else {
-                        finish?()
-                    }
-                }
+                DispatchQueue.main.async { cleanup?() }
             }
             // iPad / 分屏下必须有锚点，否则会崩溃或贴边显示。
             if let popover = activity.popoverPresentationController {
-                popover.sourceView = self.view
-                popover.sourceRect = CGRect(x: self.view.bounds.midX,
-                                            y: self.view.bounds.midY,
+                popover.sourceView = top.view
+                popover.sourceRect = CGRect(x: top.view.bounds.midX,
+                                            y: top.view.bounds.midY,
                                             width: 1, height: 1)
                 popover.permittedArrowDirections = []
             }
-            self.present(activity, animated: false)
+            top.present(activity, animated: true)
         }
+    }
+
+    /// 取当前前台场景里最顶层的可见 VC：递归穿过 presented / 导航栈 / TabBar。
+    /// 只在主线程调用（由 present 的 DispatchQueue.main.async 保证）。
+    private static func topViewController(base: UIViewController? = nil) -> UIViewController? {
+        let root: UIViewController?
+        if let base {
+            root = base
+        } else {
+            let scene = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+            root = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+                ?? scene?.windows.first?.rootViewController
+        }
+        guard let root else { return nil }
+        if let presented = root.presentedViewController {
+            return topViewController(base: presented)
+        }
+        if let nav = root as? UINavigationController, let top = nav.topViewController {
+            return topViewController(base: top)
+        }
+        if let tab = root as? UITabBarController, let selected = tab.selectedViewController {
+            return topViewController(base: selected)
+        }
+        return root
     }
 }
 
-/// 系统分享面板。
-/// 分享前必须先把文件导出到宿主临时目录：其他 App 沙盒内的路径对本进程可见
-/// （sandbox token），但分享扩展进程没有 token，直接分享原始路径会失败。
+/// 系统分享面板（旧入口兼容用）。
+///
+/// 新的分享入口请使用 `SLSharePresenter.present(_:)` 直接呈现，避免多层 sheet 嵌套。
+/// 这个 representable 只留给暂时还没迁移的 `.sheet(item:)` 调用点。
 struct SLShareSheet: UIViewControllerRepresentable {
     let item: SLShareItem
-    @Environment(\.dismiss) private var dismiss
 
-    func makeUIViewController(context: Context) -> SLShareHostViewController {
-        let host = SLShareHostViewController(item: item)
-        // 先取出局部值，避免转义闭包隐式捕获整个 representable。
-        let dismissAction = dismiss
-        let sharedItem = item
-        // 分享完成 / 取消后统一清理临时副本并关掉这层空宿主。
-        // 不依赖 .onDisappear：宿主被 present 覆盖时的生命周期时机不稳定。
-        host.onFinish = {
-            DispatchQueue.main.async {
-                sharedItem.cleanup?()
-                dismissAction()
+    func makeUIViewController(context: Context) -> UIViewController {
+        let host = UIViewController()
+        host.view.backgroundColor = .clear
+        // 等 sheet 呈现事务结束后再 present 系统面板。
+        Task { @MainActor [weak host] in
+            guard let host, !host.isBeingDismissed else {
+                item.cleanup?()
+                return
             }
+            SLSharePresenter.present(item)
         }
         return host
     }
 
-    func updateUIViewController(_ controller: SLShareHostViewController, context: Context) {}
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
 enum SLShareExport {

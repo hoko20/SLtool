@@ -22,7 +22,6 @@ struct AudioConvertView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var busy = false
     @State private var notice: String?
-    @State private var shareItem: SLShareItem?
     @State private var playing: ConvertEntry?
     @State private var renaming: ConvertEntry?
     @State private var nameDraft = ""
@@ -158,9 +157,6 @@ struct AudioConvertView: View {
             case .failure:
                 notice = "没有选择文件"
             }
-        }
-        .sheet(item: $shareItem) { item in
-            SLShareSheet(item: item)
         }
         .sheet(item: $playing) { entry in
             NavigationStack {
@@ -524,9 +520,9 @@ struct AudioConvertView: View {
             notice = "导出失败，无法分享"
             return
         }
-        shareItem = SLShareItem(exported) {
+        SLSharePresenter.present(SLShareItem(exported) {
             SLShareExport.clean(exported)
-        }
+        })
     }
 
     private func shareAll() {
@@ -563,7 +559,6 @@ private struct AudioConvertPlayer: View {
     let fileURL: URL
     let title: String
     @Environment(\.dismiss) private var dismiss
-    @State private var shareItem: SLShareItem?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -590,18 +585,15 @@ private struct AudioConvertPlayer: View {
                     Button {
                         let exported = SLShareExport.prepare([fileURL])
                         guard !exported.isEmpty else { return }
-                        shareItem = SLShareItem(exported) {
+                        SLSharePresenter.present(SLShareItem(exported) {
                             SLShareExport.clean(exported)
-                        }
+                        })
                     } label: {
                         Image(systemName: "square.and.arrow.up")
                     }
                     .accessibilityLabel("分享文件")
                 }
             }
-        }
-        .sheet(item: $shareItem) { item in
-            SLShareSheet(item: item)
         }
     }
 }

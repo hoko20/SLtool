@@ -8,9 +8,18 @@ struct SLFileEntry: Identifiable, Hashable {
     let isDirectory: Bool
     let size: Int64
     let modified: Date?
+    /// POSIX 权限位（如 0o755）。与 isDirectory/size 来自同一次 stat，零额外 IO；
+    /// 没有权限信息时为 nil，界面按「—」显示。
+    let permissions: NSNumber?
 
     var id: String { url.path }
     var name: String { url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent }
+
+    /// 八进制权限文本（0755），没有则为 nil。
+    var permissionsText: String? {
+        guard let permissions else { return nil }
+        return String(format: "%03o", permissions.intValue)
+    }
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
@@ -24,10 +33,19 @@ struct SLFileEntry: Identifiable, Hashable {
         return formatter
     }()
 
-    /// 文件夹副标题只标「文件夹」，不显示大小（递归算大小会拖慢目录加载；
-    /// 需要时可在长按的信息面板或进入目录后查看）。
+    /// 文件夹副标题标「文件夹」+ 权限，不显示大小（递归算大小会拖慢目录加载）；
+    /// 文件副标题显示大小 + 权限。权限来自同一次 stat，零额外 IO。
     private var detailSizeText: String {
-        isDirectory ? "文件夹" : sizeText
+        if isDirectory {
+            if let permissionsText {
+                return "文件夹 · \(permissionsText)"
+            }
+            return "文件夹"
+        }
+        if let permissionsText {
+            return "\(sizeText) · \(permissionsText)"
+        }
+        return sizeText
     }
 
     var detailText: String {
@@ -58,8 +76,9 @@ struct SLFileEntry: Identifiable, Hashable {
         if !showHidden { options.insert(.skipsHiddenFiles) }
         // 不再读取 totalFileSizeKey，也不递归统计文件夹大小：跨 App 容器里
         // 递归枚举上千个子项会明显拖慢进目录的速度。文件夹大小改由长按信息面板查看。
+        // posixPermissionsKey 与上面几个键来自同一次 stat，不额外读盘/不递归。
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
-                                      .contentModificationDateKey]
+                                      .contentModificationDateKey, .posixPermissionsKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory,
                                                                includingPropertiesForKeys: keys,
                                                                options: options)
@@ -69,17 +88,18 @@ struct SLFileEntry: Identifiable, Hashable {
             return SLFileEntry(url: url,
                                isDirectory: isDir,
                                size: Int64(values?.fileSize ?? 0),
-                               modified: values?.contentModificationDate)
+                               modified: values?.contentModificationDate,
+                               permissions: values?.posixPermissions)
         }
     }
 
     /// 递归搜索，最多 500 条，避免在大目录里把手机搜卡。
     static func search(keyword: String, in root: URL) -> [SLFileEntry] {
         let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
+                                      .contentModificationDateKey, .posixPermissionsKey]
         guard let enumerator = fm.enumerator(at: root,
-                                             includingPropertiesForKeys: [.isDirectoryKey,
-                                                                          .fileSizeKey,
-                                                                          .contentModificationDateKey],
+                                             includingPropertiesForKeys: keys,
                                              options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
             return []
         }
@@ -87,13 +107,12 @@ struct SLFileEntry: Identifiable, Hashable {
         for case let url as URL in enumerator {
             if result.count >= 500 { break }
             guard url.lastPathComponent.localizedCaseInsensitiveContains(keyword) else { continue }
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey,
-                                                           .fileSizeKey,
-                                                           .contentModificationDateKey])
+            let values = try? url.resourceValues(forKeys: Set(keys))
             result.append(SLFileEntry(url: url,
                                       isDirectory: values?.isDirectory ?? false,
                                       size: Int64(values?.fileSize ?? 0),
-                                      modified: values?.contentModificationDate))
+                                      modified: values?.contentModificationDate,
+                                      permissions: values?.posixPermissions))
         }
         return result
     }

@@ -20,7 +20,6 @@ struct SLFilePreviewView: View {
     @State private var largeText = false
     @State private var errorText: String?
     @State private var toast: String?
-    @State private var shareItem: SLShareItem?
 
     enum Kind: Equatable {
         case loading, text, plistBinary, image, media, audio, voice, sqlite, binary, quicklook, failed
@@ -95,9 +94,6 @@ struct SLFilePreviewView: View {
             }
             .overlay(alignment: .top) { toastView }
             .task { load() }
-            .sheet(item: $shareItem) { item in
-                SLShareSheet(item: item)
-            }
         }
     }
 
@@ -359,9 +355,9 @@ struct SLFilePreviewView: View {
                     show("导出失败，无法分享")
                     return
                 }
-                shareItem = SLShareItem(exported) {
+                SLSharePresenter.present(SLShareItem(exported) {
                     SLShareExport.clean(exported)
-                }
+                })
             }
         }
     }
@@ -418,10 +414,17 @@ private struct VideoPreviewView: View {
 
 struct SLFileInfoView: View {
     let entry: SLFileEntry
+    /// 权限被修改后回调，让上层刷新列表里的权限显示。
+    var onPermissionChanged: (() -> Void)? = nil
+    /// 从「修改权限」入口进来时自动弹出编辑器，省一次点击。
+    var autoOpenPermission = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var hash: String?
     @State private var folderSize: Int64?
+    @State private var showPermissionEditor = false
+    /// 修改后的权限覆盖值；nil 时读磁盘真实值。
+    @State private var permissionOverride: String?
 
     var body: some View {
         NavigationStack {
@@ -456,12 +459,24 @@ struct SLFileInfoView: View {
                     } else {
                         LabeledContent("SHA-256", value: hash ?? "计算中…")
                     }
-                    if let permissions = permissions {
-                        LabeledContent("权限", value: permissions)
+                    if let shown = permissionOverride ?? permissions {
+                        Button {
+                            showPermissionEditor = true
+                        } label: {
+                            HStack {
+                                LabeledContent("权限", value: shown)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.quaternary)
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
                 } footer: {
                     if entry.isDirectory {
-                        Text("文件夹大小包含所有子目录，文件较多时需要几秒。")
+                        Text("文件夹大小包含所有子目录，文件较多时需要几秒。点权限可修改。")
+                    } else {
+                        Text("点权限可修改。部分系统保护的路径不允许修改。")
                     }
                 }
             }
@@ -470,6 +485,19 @@ struct SLFileInfoView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showPermissionEditor) {
+                SLPermissionEditView(entry: entry) { newValue in
+                    permissionOverride = newValue
+                    onPermissionChanged?()
+                }
+            }
+            .task {
+                // 等本层信息面板呈现事务结束后再弹编辑器，避免连续 present。
+                if autoOpenPermission {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    showPermissionEditor = true
                 }
             }
             .task {
@@ -496,6 +524,143 @@ struct SLFileInfoView: View {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: entry.url.path),
               let value = attributes[.posixPermissions] as? NSNumber else { return nil }
         return String(format: "%03o", value.intValue)
+    }
+}
+
+/// 权限编辑卡片：常用预设 + 自定义八进制输入。
+/// 只改当前文件/目录本身的 permission bits，不递归、不改子项。
+struct SLPermissionEditView: View {
+    let entry: SLFileEntry
+    let onSaved: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: String
+    @State private var errorText: String?
+    @State private var saved = false
+
+    /// rwx 三位一组，预设到 0o777；目录另给 700/750，文件另给 600/640。
+    private var presets: [(mode: Int, label: String)] {
+        if entry.isDirectory {
+            return [(0o755, "755 默认"), (0o700, "700 私有"),
+                    (0o750, "750 群组可读"), (0o777, "777 全开放")]
+        }
+        return [(0o644, "644 默认"), (0o600, "600 私有"),
+                (0o640, "640 群组可读"), (0o755, "755 可执行")]
+    }
+
+    /// 把权限值转成固定 3 位的八进制文本（755）。
+    private static func octal(_ mode: Int) -> String {
+        String(format: "%03o", mode)
+    }
+
+    init(entry: SLFileEntry, onSaved: @escaping (String) -> Void) {
+        self.entry = entry
+        self.onSaved = onSaved
+        let current = (try? FileManager.default.attributesOfItem(atPath: entry.url.path))?
+            [.posixPermissions] as? NSNumber
+        // 读不到当前权限时按类型给合理默认值：目录 755、文件 644。
+        let fallback = entry.isDirectory ? "755" : "644"
+        _draft = State(initialValue: current.map { String(format: "%03o", $0.intValue) } ?? fallback)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(entry.name)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text(entry.url.path)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                } header: {
+                    Text("目标")
+                }
+
+                Section {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        ForEach(presets, id: \.mode) { preset in
+                            let octal = Self.octal(preset.mode)
+                            Button {
+                                draft = octal
+                                errorText = nil
+                            } label: {
+                                Text(preset.label)
+                                    .font(.system(size: 12))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        draft == octal
+                                            ? SLTheme.accent.opacity(0.16)
+                                            : Color.secondary.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(draft == octal ? SLTheme.accent : .primary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("常用权限")
+                }
+
+                Section {
+                    TextField("八进制，如 755", text: $draft)
+                        .keyboardType(.numberPad)
+                        .font(.system(size: 14, design: .monospaced))
+                        .onChange(of: draft) { _, _ in errorText = nil }
+                    Text("格式：属主 / 群组 / 其他 各三位（读 4、写 2、执行 1）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                    if let errorText {
+                        Text(errorText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("自定义")
+                }
+
+                Section {
+                    Button("保存权限") { save() }
+                        .fontWeight(.semibold)
+                        .disabled(saved)
+                }
+            }
+            .navigationTitle("修改权限")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 4,
+              trimmed.allSatisfy({ $0 >= "0" && $0 <= "7" }),
+              let mode = Int(trimmed, radix: 8), mode <= 0o7777 else {
+            errorText = "请输入 0~7 组成的八进制权限（如 755）。"
+            return
+        }
+        do {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: mode)],
+                ofItemAtPath: entry.url.path
+            )
+            saved = true
+            let text = String(format: "%03o", mode)
+            onSaved(text)
+            dismiss()
+        } catch {
+            errorText = "修改失败：\(error.localizedDescription)"
+            saved = false
+        }
     }
 }
 

@@ -35,6 +35,8 @@ struct SLFileBrowserView: View {
     @State private var selection: Set<URL> = []
     @State private var preview: PreviewItem?
     @State private var info: SLFileEntry?
+    /// 长按「修改权限」进入的信息面板，自动弹出权限编辑器。
+    @State private var permissionTarget: SLFileEntry?
     @State private var toast: String?
     @State private var errorText: String?
     @State private var busy = false
@@ -46,7 +48,6 @@ struct SLFileBrowserView: View {
     @State private var renameText = ""
     @State private var confirmDelete = false
     @State private var clipboard: Clipboard?
-    @State private var shareItem: SLShareItem?
 
     struct PreviewItem: Identifiable {
         let id = UUID()
@@ -157,10 +158,13 @@ struct SLFileBrowserView: View {
             }
         }
         .sheet(item: $info) { entry in
-            SLFileInfoView(entry: entry)
+            SLFileInfoView(entry: entry) {
+                reload()
+            }
         }
-        .sheet(item: $shareItem) { item in
-            SLShareSheet(item: item)
+        .sheet(item: $permissionTarget) { entry in
+            SLFileInfoView(entry: entry, onPermissionChanged: { reload() },
+                           autoOpenPermission: true)
         }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.item],
@@ -351,6 +355,12 @@ struct SLFileBrowserView: View {
         }
 
         if allowsEditing {
+            Button {
+                permissionTarget = entry
+            } label: {
+                Label("修改权限", systemImage: "lock.badge")
+            }
+
             Button {
                 renameTarget = entry
                 renameText = entry.name
@@ -854,9 +864,9 @@ struct SLFileBrowserView: View {
                     show("导出失败，无法分享")
                     return
                 }
-                shareItem = SLShareItem(exported) {
+                SLSharePresenter.present(SLShareItem(exported) {
                     SLShareExport.clean(exported)
-                }
+                })
             }
         }
     }
