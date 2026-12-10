@@ -76,20 +76,22 @@ struct SLFileEntry: Identifiable, Hashable {
         if !showHidden { options.insert(.skipsHiddenFiles) }
         // 不再读取 totalFileSizeKey，也不递归统计文件夹大小：跨 App 容器里
         // 递归枚举上千个子项会明显拖慢进目录的速度。文件夹大小改由长按信息面板查看。
-        // posixPermissionsKey 与上面几个键来自同一次 stat，不额外读盘/不递归。
+        // 注意：URLResourceKey 没有 posixPermissionsKey，权限只能从 attributesOfItem 读。
+        // 每个条目多一次 stat（微秒级），与递归枚举整个子树不是一个量级，不会卡。
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
-                                      .contentModificationDateKey, .posixPermissionsKey]
+                                      .contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory,
                                                                includingPropertiesForKeys: keys,
                                                                options: options)
+        let fm = FileManager.default
         return urls.map { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
-            let isDir = values?.isDirectory ?? false
+            let attributes = try? fm.attributesOfItem(atPath: url.path)
             return SLFileEntry(url: url,
-                               isDirectory: isDir,
+                               isDirectory: values?.isDirectory ?? false,
                                size: Int64(values?.fileSize ?? 0),
                                modified: values?.contentModificationDate,
-                               permissions: values?.posixPermissions)
+                               permissions: attributes?[.posixPermissions] as? NSNumber)
         }
     }
 
@@ -97,7 +99,7 @@ struct SLFileEntry: Identifiable, Hashable {
     static func search(keyword: String, in root: URL) -> [SLFileEntry] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
-                                      .contentModificationDateKey, .posixPermissionsKey]
+                                      .contentModificationDateKey]
         guard let enumerator = fm.enumerator(at: root,
                                              includingPropertiesForKeys: keys,
                                              options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
@@ -108,11 +110,12 @@ struct SLFileEntry: Identifiable, Hashable {
             if result.count >= 500 { break }
             guard url.lastPathComponent.localizedCaseInsensitiveContains(keyword) else { continue }
             let values = try? url.resourceValues(forKeys: Set(keys))
+            let attributes = try? fm.attributesOfItem(atPath: url.path)
             result.append(SLFileEntry(url: url,
                                       isDirectory: values?.isDirectory ?? false,
                                       size: Int64(values?.fileSize ?? 0),
                                       modified: values?.contentModificationDate,
-                                      permissions: values?.posixPermissions))
+                                      permissions: attributes?[.posixPermissions] as? NSNumber))
         }
         return result
     }

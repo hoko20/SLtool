@@ -556,8 +556,10 @@ struct SLPermissionEditView: View {
     init(entry: SLFileEntry, onSaved: @escaping (String) -> Void) {
         self.entry = entry
         self.onSaved = onSaved
-        let current = (try? FileManager.default.attributesOfItem(atPath: entry.url.path))?
-            [.posixPermissions] as? NSNumber
+        var current: NSNumber?
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: entry.url.path) {
+            current = attributes[.posixPermissions] as? NSNumber
+        }
         // 读不到当前权限时按类型给合理默认值：目录 755、文件 644。
         let fallback = entry.isDirectory ? "755" : "644"
         _draft = State(initialValue: current.map { String(format: "%03o", $0.intValue) } ?? fallback)
