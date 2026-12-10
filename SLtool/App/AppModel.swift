@@ -683,17 +683,27 @@ final class AppModel: ObservableObject {
 
     // MARK: - 自动续签自身（SideStore 的自动自签）
 
-    /// 正在自动对齐 / 自动续签时的界面文案。nil 表示没在跑。
+    /// 正在自动续签时的界面文案。nil 表示没在跑。
     @Published private(set) var selfRenewNote: String?
+    /// 签名身份不一致时只弹窗告知，不自动覆盖安装自身。
+    /// 覆盖安装依赖 LocalDevVPN 隧道、耗时长，后台自动做经常失败还打断用户；
+    /// 交给用户手动「续签自身」更快，续签会用同一张证书重装并顺带对齐身份。
+    @Published private(set) var signingMismatchNotice = false
+    private var didNotifySigningMismatch = false
     private var autoMaintainTask: Task<Void, Never>?
     private var lastAutoMaintainKick = Date.distantPast
+
+    /// 关闭「签名身份不一致」告知弹窗
+    func dismissSigningMismatchNotice() {
+        signingMismatchNotice = false
+    }
 
     /// 每次冷启动、回到前台、登录完成后调一次。
     ///
     /// 做两件事，顺序不能反：
-    ///   1. **身份不一致** → 自动对齐（用容器证书重签自身覆盖安装）。这就是用户问的
-    ///      「不能安装的时候就保持一致吗」—— 第一次装上时宿主是被别的东西签的，
-    ///      改不了已安装的二进制，只能覆盖安装一次；之后就不再需要任何手工动作。
+    ///   1. **身份不一致** → 只弹窗告知，不再自动覆盖安装自身。
+    ///      覆盖安装依赖 LocalDevVPN 隧道、耗时长，后台自动做经常失败还打断用户；
+    ///      交给用户手动「续签自身」，续签会用同一张证书重装并顺带对齐身份，更快也更可控。
     ///   2. 已经一致 → 只在描述文件/证书快过期时静默续签自身，
     ///      于是「证书到期 → 用户忘了点 → 又装了一次 → 身份又漂移」这条链被掐断。
     func autoMaintainSigning(force: Bool = false) {
@@ -711,21 +721,22 @@ final class AppModel: ObservableObject {
         if !force, Date().timeIntervalSince(lastAutoMaintainKick) < 60 { return }
         lastAutoMaintainKick = Date()
 
-        // 1) 身份不一致（或本机已无可用证书但此前对齐过）：自动做一次对齐安装
+        // 1) 身份不一致（或本机已无可用证书但此前对齐过）：只弹窗告知，不自动重装。
         let usable = (try? ContainerSigner.signingIdentity(account: account)) != nil
         let drifted = usable && ContainerSigner.shouldBlockLaunch(account: account)
         let missing = !usable && (SelfRenew.hasAligned || SigningPinStore.load() != nil)
         if drifted || missing {
-            // 自动对齐只在「这个 build 还没试过」时做一次。
-            // 装完进程一定被杀；若一次没成功还反复自动装，用户看到的就是「一打开就闪退」。
-            guard SelfRenew.canAutoAlign(), !SelfRenew.isCoolingDown else { return }
-            SelfRenew.markAutoAlignAttempt()
-            autoMaintainTask = Task { [weak self] in
-                await self?.performAutoAlign()
-                self?.autoMaintainTask = nil
+            // 身份已一致时把标记复位，这样下次真的漂移了还能再提醒一次。
+            // 用户关闭弹窗只影响当前这一次展示，不做持久化节流：
+            // 重装后每次冷启动都该让用户看到「签名不一致」这个事实。
+            if !didNotifySigningMismatch {
+                didNotifySigningMismatch = true
+                signingMismatchNotice = true
+                LogStore.shared.info("签名身份不一致：已弹窗告知，等待用户手动续签（不再自动覆盖安装自身）")
             }
             return
         }
+        didNotifySigningMismatch = false
 
         // 2) 身份一致：到期窗口内自动续签
         guard SelfRenew.hasAligned || ContainerSigner.hostIdentityMatch(account: account)?.matched == true else {
@@ -737,23 +748,6 @@ final class AppModel: ObservableObject {
             await self?.performAutoRenew(due)
             self?.autoMaintainTask = nil
         }
-    }
-
-    private func performAutoAlign() async {
-        selfRenewNote = "正在让宿主和容器应用使用同一张证书：用 SLtool 自己的证书重签并覆盖安装一次（只需一次）…"
-        // 先把提示画出来再开始；覆盖安装会占用大量 CPU/IO，界面必须先有反馈。
-        try? await Task.sleep(nanoseconds: 1_400_000_000)
-        SelfRenew.markAttempt()
-        do {
-            try await alignHostSigningIdentity()
-            SelfRenew.markSuccess()
-            LogStore.shared.info("自动对齐签名身份完成")
-        } catch {
-            SelfRenew.markFailure(error.localizedDescription)
-            banner = "自动对齐签名失败：\(error.localizedDescription)"
-            LogStore.shared.warn("自动对齐签名失败：\(error.localizedDescription)")
-        }
-        selfRenewNote = nil
     }
 
     private func performAutoRenew(_ due: SelfRenew.Expiry) async {

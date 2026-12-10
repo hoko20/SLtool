@@ -391,7 +391,11 @@ typedef struct {
     const uint8_t *b = data.bytes;
     if (SLBig(b + sigStart) != SL_CSMAGIC_EMBEDDED_SIGNATURE) return NO;
     uint32_t blobLength = SLBig(b + sigStart + 4);
-    if (blobLength == (uint32_t)sigSize) return YES;
+    // 长度本来就一致 = 没有做任何修正，必须返回 NO。
+    // 之前这里返回 YES，调用方据此以为"修好了签名"并重置全局加载策略，
+    // 导致旧 App 第一次启动被强行打回最严格的 dyld 校验 → 黑屏一次，
+    // 下次失败自动换路后才正常。只有真的改了字节才该返回 YES。
+    if (blobLength == (uint32_t)sigSize) return NO;
     // 实际签名比声明长 —— 这是真的截断，补长度只会让内核解析到文件外面去
     if (blobLength > (uint32_t)sigSize) return NO;
 

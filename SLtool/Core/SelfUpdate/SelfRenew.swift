@@ -42,22 +42,6 @@ enum SelfRenew {
     static var lastAttempt: Date? { defaults.object(forKey: lastAttemptKey) as? Date }
     static var lastFailure: String? { defaults.string(forKey: lastFailureKey) }
 
-    /// 自动「对齐安装」只允许对同一个 build 自动做一次。
-    ///
-    /// 原因很实际：对齐会覆盖安装 SLtool 自身，装完进程必然被杀。
-    /// 如果对齐后身份还是不一致（安装没生效、被安装器改写、或内核另有原因），
-    /// 那么每次冷启动都会再自动装一次 —— 用户看到的现象就是「一打开就闪退」。
-    /// 所以自动对齐每个 build 只给一次机会，之后必须用户手动点。
-    private static let alignAttemptKey = "selfRenew.alignBuild"
-
-    static func canAutoAlign(build: String = AppVersion.build) -> Bool {
-        (defaults.string(forKey: alignAttemptKey) ?? "") != build
-    }
-
-    static func markAutoAlignAttempt(build: String = AppVersion.build) {
-        defaults.set(build, forKey: alignAttemptKey)
-    }
-
     /// 失败后冷却，避免「失败 → 立刻重试 → 再失败」反复装自己。
     static let cooldown: TimeInterval = 20 * 60
 

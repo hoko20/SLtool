@@ -310,10 +310,12 @@ enum ContainerSigner {
 
         // 旧版本签出来的包也有这个长度偏差，而且重签标记还在，不会再走一遍签名。
         // 这里先就地补齐（签名区在 codeLimit 之外，不参与页哈希，不需要私钥重签）。
+        // 只修这一个包的签名块，绝不能重置加载策略：
+        // resetGuestLoadMode() 动的是所有 App 共用的全局 loadMode，打回最严格的 0
+        // 会让本来就跑得起来、只是被换到宽松路线的旧 App 白黑屏一次。
+        // guest 的加载路线由 journal 按上次成败自行升降，不需要在这里干预。
         if SLCodeSignature.fixBlobLength(execURL.path) {
             LogStore.shared.info("已修正旧签名的 SuperBlob 长度（LC 声明与签名块不一致）")
-            // 签名修好后，从最干净的纯 dyld 路径重新验证一次
-            SLContainerRuntime.resetGuestLoadMode()
         }
 
         // SecCodeSigner 会把 identifier 写成传入的宿主 bundle id（LC 原样），

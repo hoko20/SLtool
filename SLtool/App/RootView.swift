@@ -94,6 +94,7 @@ struct RootView: View {
             }
         }
         .overlay { autoMaintainOverlay }
+        .overlay { signingMismatchNoticeOverlay }
         .onOpenURL { url in
             if url.isFileURL {
                 model.pendingImportURL = url
@@ -112,7 +113,7 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.2), value: model.banner)
     }
 
-    /// 自动对齐 / 自动续签时会重装自身，装完进程可能被杀掉重开。
+    /// 自动续签时会重装自身，装完进程可能被杀掉重开。
     /// 给一个明确的遮罩，别让用户以为「点开就白屏」。
     @ViewBuilder
     private var autoMaintainOverlay: some View {
@@ -126,7 +127,7 @@ struct RootView: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(SLTheme.accent)
-                        Text("正在保持签名一致")
+                        Text("正在续签自身")
                             .font(.system(size: 15, weight: .semibold))
                     }
 
@@ -139,6 +140,55 @@ struct RootView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(18)
+                .frame(maxWidth: 340, alignment: .leading)
+                .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    /// 签名身份不一致时的告知弹窗。
+    /// 不自动重签/覆盖安装（那要开 LocalDevVPN 隧道、耗时长），只告诉用户问题与解决路径：
+    /// 手动「续签自身」会用当前证书重装 SLtool，顺带把宿主和容器对齐到同一张证书。
+    @ViewBuilder
+    private var signingMismatchNoticeOverlay: some View {
+        if model.signingMismatchNotice {
+            ZStack {
+                Color.black.opacity(0.42)
+                    .ignoresSafeArea()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("签名身份不一致")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+
+                    Text("SLtool 本体和容器应用不是同一张证书签的，容器应用会打不开或黑屏。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("解决：连接 LocalDevVPN 隧道后，到「我的应用 → 续签自身」续签一次即可。续签会用同一张证书重装 SLtool，自动把两边对齐，比重签更快。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            model.dismissSigningMismatchNotice()
+                        }
+                    } label: {
+                        Text("知道了")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(SLTheme.accent)
+                    .padding(.top, 2)
                 }
                 .padding(18)
                 .frame(maxWidth: 340, alignment: .leading)
