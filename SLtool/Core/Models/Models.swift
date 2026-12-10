@@ -140,8 +140,28 @@ struct InstallTask: Identifiable {
     var running: Bool = true
 }
 
+/// Anisette 数据来源。
+/// - remote: 走第三方 Anisette 节点（现状，默认）——零配置，但节点可能被封/指纹脏。
+/// - local: 本地 ODA——用外部导入的 Apple ADI 原生库在 App 内生成，摆脱节点依赖；
+///           provisioning 仍需连 Apple 服务器，且必须先在设置页导入库。
+enum AnisetteSource: String, Codable, CaseIterable, Identifiable {
+    case remote
+    case local
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .remote: return "远程节点"
+        case .local: return "本地生成"
+        }
+    }
+}
+
 /// 用户设置
 struct Settings: Codable {
+    /// Anisette 来源。默认远程，老配置缺字段时自动落到 remote，零回归。
+    var anisetteSource: AnisetteSource = .remote
     var anisetteServer: String = "https://ani.sidestore.io"
     var anisetteListURL: String = Settings.defaultAnisetteListURL
     var pinnedAnisetteServer: String = ""
@@ -228,6 +248,7 @@ struct Settings: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        anisetteSource = try c.decodeIfPresent(AnisetteSource.self, forKey: .anisetteSource) ?? .remote
         anisetteServer = try c.decodeIfPresent(String.self, forKey: .anisetteServer) ?? "https://ani.sidestore.io"
         anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? Settings.defaultAnisetteListURL
         pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""

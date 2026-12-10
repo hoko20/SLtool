@@ -15,6 +15,20 @@ enum AppPaths {
     /// 刷新时复用的已解包目录
     static var staging: URL { support.appendingPathComponent("Staging", isDirectory: true) }
 
+    /// 本地 Anisette（ODA）所需的 ADI 原生库目录。
+    ///
+    /// 这两个 .so 不在 IPA 里，由用户从外部导入（文件选择器 / Documents 拖入），
+    /// 放在 Application Support 下跟其它重要数据一起，随 App 走、不进 iCloud 备份。
+    /// AnisetteKit 用 Unicorn 把它们当数据解释执行，因此不需要可执行权限 / 签名 / 公证。
+    static var anisetteLocalLibs: URL { support.appendingPathComponent("AnisetteLocal", isDirectory: true) }
+
+    /// 本地 Anisette 的 provisioning 状态（ADI blob 的落盘目录，AnisetteKit 自己读写）。
+    static var anisetteLocalProvisioning: URL { anisetteLocalLibs.appendingPathComponent("provisioning", isDirectory: true) }
+
+    /// 用户可见的导入落点（文件共享只暴露 Documents）。用户把 .so 拖到这里，
+    /// App 在设置页点「从导入目录载入」即可搬到 anisetteLocalLibs。
+    static var anisetteImport: URL { documents.appendingPathComponent("SLtool-Anisette", isDirectory: true) }
+
     /// 容器应用库（已解包的应用）
     ///
     /// 必须放在 Documents 下 —— 这是能不能跑起来的硬约束，不是审美问题：
@@ -53,7 +67,7 @@ enum AppPaths {
     static func prepare() -> Bool {
         migrateContainerIfNeeded()
         var ok = true
-        for url in [support, ipaCache, container, staging, work] {
+        for url in [support, ipaCache, container, staging, work, anisetteLocalLibs, anisetteImport] {
             do {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             } catch {

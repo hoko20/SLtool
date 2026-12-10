@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AnisetteServersView: View {
     @EnvironmentObject private var model: AppModel
@@ -20,17 +21,25 @@ struct AnisetteServersView: View {
     @State private var userAgentDraft = ""
     /// 破坏性操作统一走居中确认；「应用客户端信息」已改为直接同步 + 文案提示，不再弹确认。
     @State private var pendingAction: PendingAction?
+    /// 本地 Anisette 库：导入 / 检测 / 就绪状态。
+    @State private var showLibImporter = false
+    @State private var localReady = false
+    @State private var importingLib = false
+    @State private var testingLocal = false
+    @State private var localTestNote: String?
 
     private enum PendingAction: Identifiable {
         case clearOverrides
         case clearCache
         case deleteServer(AnisetteServer)
+        case removeLocalLibs
 
         var id: String {
             switch self {
             case .clearOverrides: return "clearOverrides"
             case .clearCache: return "clearCache"
             case .deleteServer(let server): return "delete:\(server.address)"
+            case .removeLocalLibs: return "removeLocalLibs"
             }
         }
 
@@ -39,6 +48,7 @@ struct AnisetteServersView: View {
             case .clearOverrides: return "清除客户端信息覆盖？"
             case .clearCache: return "清除 Anisette 缓存？"
             case .deleteServer(let server): return "删除「\(server.name)」？"
+            case .removeLocalLibs: return "删除本地 Anisette 库？"
             }
         }
 
@@ -51,15 +61,20 @@ struct AnisetteServersView: View {
             case .clearCache:
                 return "会清除本机保存的各节点 ADI、Anisette 设备标识和「最近可用」记录，"
                     + "相当于换一台新设备。当前登录态可能立即失效，下一次续签需要重新登录，"
-                    + "Apple 可能要求验证码。固定节点和客户端信息不受影响。"
+                    + "Apple 可能要求验证码。固定节点和客户端信息不受影响。已导入的本地库文件会保留。"
             case .deleteServer:
                 return "只从本机列表移除这个自定义节点，不影响服务器本身；如果它正被固定，会切回自动选择。"
+            case .removeLocalLibs:
+                return "会删除已导入的 ADI 原生库和本地生成的 ADI。删除后「本地生成」不可再用，"
+                    + "需重新导入库文件；当前登录态可能失效，下一次续签需要重新登录。"
+                    + "远程节点配置不受影响。"
             }
         }
 
         var confirmTitle: String {
             switch self {
             case .deleteServer: return "删除"
+            case .removeLocalLibs: return "删除"
             default: return "清除"
             }
         }
@@ -70,7 +85,96 @@ struct AnisetteServersView: View {
     var body: some View {
         List {
             Section {
-                Text("建议：先固定一个节点，再回登录页点登录。选中节点会自动同步客户端信息；若失败就换下一个，避免反复自动切换。")
+                Picker("数据来源", selection: Binding(
+                    get: { model.settings.anisetteSource },
+                    set: { newSource in
+                        model.settings.anisetteSource = newSource
+                        model.saveSettings()
+                        // 切换来源后旧的指纹不能再复用：清掉内存缓存，
+                        // 下一次操作会按新模式重新生成。不删任何库文件。
+                        AnisetteService.shared.clearAllBlobs()
+                        localTestNote = nil
+                    }
+                )) {
+                    ForEach(AnisetteSource.allCases) { source in
+                        Text(source.title).tag(source)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if model.settings.anisetteSource == .local {
+                    HStack(spacing: 11) {
+                        Image(systemName: localReady ? "checkmark.shield.fill" : "exclamationmark.shield")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(localReady ? SLTheme.success : SLTheme.warning)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(localReady ? "本地库已就绪" : "本地库未导入")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("需要：" + AnisetteService.shared.localRequiredNames.joined(separator: "、"))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 4)
+                        if testingLocal {
+                            ProgressView().scaleEffect(0.8)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            showLibImporter = true
+                        } label: {
+                            Label(importingLib ? "导入中…" : "导入库文件", systemImage: "square.and.arrow.down")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(importingLib)
+
+                        Button {
+                            Task { await runLocalTest() }
+                        } label: {
+                            Label("检测", systemImage: "bolt.shield")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(testingLocal || !localReady)
+
+                        if localReady {
+                            Button(role: .destructive) {
+                                pendingAction = .removeLocalLibs
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    Button {
+                        loadFromImportDir()
+                    } label: {
+                        Label("从导入目录载入（文件 App → SLtool-Anisette）", systemImage: "folder")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(importingLib)
+
+                    if let note = localTestNote {
+                        Text(note)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(note.contains("可用") ? SLTheme.success : SLTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } header: {
+                Text("数据来源")
+            } footer: {
+                Text("远程节点：走第三方 Anisette 服务器，零配置但节点可能被封或指纹变脏。本地生成：用你从外部导入的 Apple ADI 原生库在设备内直接生成指纹，摆脱节点依赖；provisioning 仍需连 Apple 服务器。库文件不打包进 IPA、不进备份，换库无需重建安装包。切换来源会清掉旧指纹，下一次续签需重新登录（Apple 可能要求验证码）。")
+            }
+
+            if model.settings.anisetteSource == .remote {
+                Section {
+                    Text("建议：先固定一个节点，再回登录页点登录。选中节点会自动同步客户端信息；若失败就换下一个，避免反复自动切换。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
@@ -103,6 +207,7 @@ struct AnisetteServersView: View {
                 if let last = AnisetteService.shared.lastServer {
                     Text("最近成功：\(last)")
                 }
+            }
             }
 
             Section {
@@ -334,6 +439,15 @@ struct AnisetteServersView: View {
         }
         .sheet(isPresented: $showAdd) { addSheet }
         .sheet(isPresented: $showClientInfoEditor) { clientInfoEditor }
+        .sheet(isPresented: $showLibImporter) {
+            DocumentPicker(types: [.zip, .data],
+                           allowsMultiple: true,
+                           onPick: { _ in },
+                           onPickMultiple: { urls in
+                               showLibImporter = false
+                               Task { await importLocalLibs(urls) }
+                           })
+        }
         .overlay {
             if let action = pendingAction {
                 SLConfirmDialog(title: action.title,
@@ -351,7 +465,49 @@ struct AnisetteServersView: View {
             listURL = model.settings.anisetteListURL
             servers = AnisetteServerCatalog.shared.servers
             if servers.isEmpty { await refreshList() }
+            localReady = AnisetteService.shared.isLocalLibsReady
         }
+    }
+
+    // MARK: - 本地 Anisette 库
+
+    private func importLocalLibs(_ urls: [URL]) async {
+        guard !urls.isEmpty else { return }
+        importingLib = true
+        defer { importingLib = false }
+        do {
+            let message = try await AnisetteService.shared.importLocalLibraries(from: urls)
+            localReady = AnisetteService.shared.isLocalLibsReady
+            localTestNote = message
+            error = nil
+            if localReady {
+                model.banner = "本地库已导入。首次使用会在登录/续签时生成一份新指纹，Apple 可能要求验证码。"
+            }
+        } catch {
+            localTestNote = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 从 Documents/SLtool-Anisette 目录载入（用户在文件 App / Finder 里拖入的库）。
+    private func loadFromImportDir() {
+        let fm = FileManager.default
+        let dir = AppPaths.anisetteImport
+        guard let files = try? fm.contentsOfDirectory(at: dir,
+                                                      includingPropertiesForKeys: nil),
+              !files.isEmpty else {
+            localTestNote = "导入目录为空：请把 .so 或 ODA zip 放到 文件 App → SLtool → SLtool-Anisette"
+            return
+        }
+        Task { await importLocalLibs(files) }
+    }
+
+    private func runLocalTest() async {
+        testingLocal = true
+        defer { testingLocal = false }
+        let outcome = await AnisetteService.shared.testLocal(settings: model.settings)
+        localTestNote = outcome.ok
+            ? "可用 · \(outcome.milliseconds) ms（仅取指纹，未登录 Apple ID）"
+            : "检测失败：\(outcome.message)"
     }
 
     /// Mac 节点绿标、Android-ADI 红标、其余灰标；颜色对应能否走通完整 V3 provisioning。
@@ -707,6 +863,12 @@ struct AnisetteServersView: View {
             AnisetteServerCatalog.shared.remove(server)
             servers = AnisetteServerCatalog.shared.servers
             if pinned == server.address { select("") }
+        case .removeLocalLibs:
+            AnisetteService.shared.removeLocalLibraries()
+            localReady = false
+            localTestNote = "本地库已删除，可重新导入"
+            model.banner = "本地 Anisette 库已删除。当前登录态可能失效，下一次续签需重新登录。"
+            error = nil
         }
     }
 

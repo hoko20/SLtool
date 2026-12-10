@@ -97,8 +97,13 @@ final class AnisetteService {
     private func identityKey(settings: Settings, scope: Scope) -> String {
         let manual = settings.anisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
         let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(scope.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(settings.anisetteOverrides)"
+        // 来源（远程节点 / 本地生成）必须进 key：两套机制的设备身份不同，
+        // 切换来源后复用旧缓存会被 Apple 判指纹不一致。
+        return "\(scope.rawValue)|\(settings.anisetteSource.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(settings.anisetteOverrides)"
     }
+
+    /// 本地生成的 ADI blob 与任何远程节点隔离，避免两套设备身份互相污染。
+    private static let localBlobKey = "__local_oda__"
 
     private var state: State {
         get { store.read(State.self, from: stateKey) ?? State() }
@@ -131,6 +136,60 @@ final class AnisetteService {
             return cached
         }
 
+        if settings.anisetteSource == .local {
+            return try await fetchLocal(identity: identity, scope: scope, settings: settings)
+        }
+        return try await fetchRemote(identity: identity, scope: scope, settings: settings)
+    }
+
+    /// 本地 ODA：用外部导入的 ADI 原生库在设备内直接生成指纹。
+    /// 不经过节点列表；ADI blob 用独立 key 存放，与远程节点的 blob 隔离。
+    /// provisioning 仍需连 Apple 服务器，网络抖动按瞬时错误处理。
+    private func fetchLocal(identity: String, scope: Scope, settings: Settings) async throws -> AnisetteData {
+        let local = AnisetteLocalService.shared
+        guard local.isReady() else {
+            throw SLToolError.message("本地 Anisette 库未就绪，请到 设置 → Anisette → 数据来源 导入库文件")
+        }
+
+        let headers = Self.makeHeaders(settings: settings)
+        var current = state
+        let blob = current.blobs[Self.localBlobKey].flatMap { Data(base64Encoded: $0) }
+
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
+            do {
+                let result = try await local.fetch(identifier: deviceIdentifier,
+                                                   existingAdiBlob: attempt == 0 ? blob : nil,
+                                                   headers: headers)
+                if let newBlob = result.newAdiBlob {
+                    current.blobs[Self.localBlobKey] = newBlob.base64EncodedString()
+                }
+                current.lastServer = "本地生成"
+                store.write(current, to: stateKey)
+                rememberAnisette(result.data, identity: identity, scope: scope)
+                LogStore.shared.info("Anisette 本地生成成功（未走远程节点）")
+                return result.data
+            } catch {
+                // ADI 失效：清掉本地 blob 空手重试一次（与远程分支同策略）。
+                if Self.isReprovisionError(error), blob != nil, attempt == 0 {
+                    LogStore.shared.warn("本地 Anisette 的 ADI 已失效，正在重置并重新配置")
+                    current.blobs.removeValue(forKey: Self.localBlobKey)
+                    store.write(current, to: stateKey)
+                    manager.clearCache()
+                    continue
+                }
+                if Self.isTransientNetworkError(error), attempt == 0 {
+                    LogStore.shared.warn("本地 Anisette 网络抖动，正在重试：\(error.localizedDescription)")
+                    continue
+                }
+                LogStore.shared.warn("本地 Anisette 失败：\(AuthService.localize(error).localizedDescription)")
+                throw AuthService.localize(error)
+            }
+        }
+        throw SLToolError.message("本地 Anisette 生成失败")
+    }
+
+    private func fetchRemote(identity: String, scope: Scope, settings: Settings) async throws -> AnisetteData {
         let addresses = await resolveAddresses(settings: settings)
         guard !addresses.isEmpty else { throw SLToolError.message("没有可用的 Anisette 服务器") }
 
@@ -224,13 +283,67 @@ final class AnisetteService {
         }
     }
 
+    // MARK: - 本地库管理
+
+    /// 外部导入的库是否已就绪（设置页显示用）。
+    var isLocalLibsReady: Bool { AnisetteLocalService.shared.isReady() }
+
+    /// 需要的库文件名（设置页显示用，取自 SideSign 常量，不硬编码）。
+    var localRequiredNames: [String] { AnisetteLocalService.shared.requiredNames }
+
+    /// 本地库落地目录（设置页显示用）。
+    var localLibsDirectory: URL { AnisetteLocalService.shared.libsDirectory }
+
+    /// 从用户选择的文件导入库：放到后台线程做解压/复制，避免卡住 UI。
+    func importLocalLibraries(from urls: [URL]) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try AnisetteLocalService.shared.importLibraries(from: urls)
+        }.value
+    }
+
+    /// 删除本地库并清掉本地 blob（不动远程节点配置）。
+    func removeLocalLibraries() {
+        AnisetteLocalService.shared.removeLibraries()
+        forgetAnisette()
+        var current = state
+        current.blobs.removeValue(forKey: Self.localBlobKey)
+        store.write(current, to: stateKey)
+        manager.clearCache()
+        LogStore.shared.info("本地 Anisette 库已删除，本地 blob 已清空")
+    }
+
+    /// 检测本地库能否真正生成一份 Anisette 数据（只取数据，不登录 Apple ID）。
+    func testLocal(settings: Settings) async -> TestOutcome {
+        if let lastTestAt, Date().timeIntervalSince(lastTestAt) < testCooldown {
+            return TestOutcome(ok: false, message: "请等 \(Int(testCooldown)) 秒后再检测", milliseconds: 0)
+        }
+        lastTestAt = Date()
+        let started = Date()
+        do {
+            let result = try await AnisetteLocalService.shared.fetch(
+                identifier: UUID(),
+                existingAdiBlob: nil,
+                headers: Self.makeHeaders(settings: settings))
+            _ = result
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            return TestOutcome(ok: true, message: "可用 · \(ms) ms", milliseconds: ms)
+        } catch {
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            return TestOutcome(ok: false,
+                               message: AuthService.localize(error).localizedDescription,
+                               milliseconds: ms)
+        }
+    }
+
     func clearCache() {
         forgetAnisette()
         store.remove(stateKey)
         UserDefaults.standard.removeObject(forKey: "sl.anisette.identifier")
         // 内存里还可能留着上一次的 Anisette，不清掉会立刻被下一次请求复用
         manager.clearCache()
-        LogStore.shared.info("Anisette 缓存已清除")
+        // 注意：只清指纹 blob / 设备标识，不删 AnisetteLocal 库目录 ——
+        // 那是用户费劲从外部导入的文件，清缓存不该让它凭空消失。
+        LogStore.shared.info("Anisette 缓存已清除（本地库文件保留）")
     }
 
     /// 登录被 -22421/-22411 拒绝后，用户点「重试登录」时调用。
