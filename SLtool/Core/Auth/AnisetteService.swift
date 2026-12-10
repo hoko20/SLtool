@@ -161,6 +161,7 @@ final class AnisetteService {
         }
 
         let headers = Self.makeHeaders(settings: settings)
+        let identifier = deviceIdentifier
         var current = state
         let blob = current.blobs[Self.localBlobKey].flatMap { Data(base64Encoded: $0) }
 
@@ -170,7 +171,7 @@ final class AnisetteService {
                 // 本地 provisioning 连 Apple，底层库没有超时；挂起时不会抛错，
                 // 重试逻辑根本进不去。用哨兵竞速把「无限等」变成「可重试的超时」。
                 let result = try await Self.withProvisionTimeout {
-                    try await local.fetch(identifier: deviceIdentifier,
+                    try await local.fetch(identifier: identifier,
                                           existingAdiBlob: attempt == 0 ? blob : nil,
                                           headers: headers)
                 }
