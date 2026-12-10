@@ -134,9 +134,13 @@ static NSError *applySignature(NSURL *url, NSDictionary *parameters) {
 
     CFErrorRef signingError = NULL;
     status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, &signingError);
-    if(status == errSecInternalComponent && !appleG3Installed) {
+    // errSecCSInternalError(-67048) 与 errSecInternalComponent 都是「签名子系统无法构建证书链」
+    // 的表现：导入的 p12 常常只含叶子证书，签 framework 里每个 Mach-O 时校验链失败，
+    // 表现为主程序签成功、Frameworks 下全部报 67048。装一次 Apple G3 中间证书后重试，
+    // 与既有 errSecInternalComponent 走同一条已验证路径。用字面量避免依赖 CSCommon.h。
+    if((status == errSecInternalComponent || status == (OSStatus)-67048) && !appleG3Installed) {
+        if(signingError) { CFRelease(signingError); signingError = NULL; }
         installAppleDevelopmentIntermediate();
-        signingError = NULL;
         status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, &signingError);
     }
     NSError *error = CFBridgingRelease(signingError);

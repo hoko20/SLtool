@@ -1216,6 +1216,13 @@ final class AppModel: ObservableObject {
             banner = "请先登录 Apple ID"
             return
         }
+        // 与其他刷新入口（install/refresh/refreshSelf/renewProfiles）保持一致：
+        // 缺配对文件时后续自身续签必然抛 pairingMissing，跑完一轮才报「失败 1 个（SLtool 自身）」
+        // 属于误导。进场就拦下，直接给出可操作的提示。
+        guard pairing != nil else {
+            banner = "请先导入配对文件"
+            return
+        }
 
         let targets = installed.filter { !$0.isCurrentApp && !$0.ipaFile.isEmpty }
         // 形参就叫 includeSelf，这里**不能**再用同名 let：那是重声明（编译错误），
