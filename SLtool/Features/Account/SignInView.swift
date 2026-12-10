@@ -99,6 +99,10 @@ struct SignInView: View {
     @State private var vaultEntries: [AccountVaultEntry] = []
     /// 当前登录任务引用，供「取消登录」中断底层网络请求。
     @State private var loginTask: Task<Void, Never>?
+    /// 登录代次：每次启动新一轮登录或取消时自增。旧 Task 从 await 返回时
+    /// 若代次已变就不再写任何 UI 状态，避免"取消后迟到的响应"或"重试 Task
+    /// 没被取消"把等待态重新打开（表现为已显示「已取消登录」却仍「正在登录」）。
+    @State private var loginGeneration = 0
     enum SheetKind: Identifiable {
         case anisette
         case importer
@@ -241,7 +245,7 @@ struct SignInView: View {
 
     private var signInButton: some View {
         Button {
-            loginTask = Task { await signIn() }
+            startLogin()
         } label: {
             HStack(spacing: 9) {
                 if vm.loading {
@@ -518,7 +522,7 @@ struct SignInView: View {
                        title: "登录失败",
                        message: message,
                        color: SLTheme.danger,
-                       retryAction: { Task { await signIn(resetDevice: true) } })
+                       retryAction: { startLogin(resetDevice: true) })
         }
     }
 
@@ -604,23 +608,16 @@ struct SignInView: View {
         return "已等待 \(seconds) 秒，正在与 Apple 通信…"
     }
 
-    /// 取消登录：中断登录 Task（连带中断底层 anisette provisioning），
-    /// 并释放可能挂起的 2FA continuation，避免流程残留在后台。
-    private func cancelLogin() {
+    /// 所有登录入口（登录按钮、失败重试）的统一入口。
+    /// 每次启动都递增代次并取消上一轮，且把当前 Task 存进 loginTask——
+    /// 这样「取消登录」永远能中断当前这一轮，不会出现匿名重试 Task 打不断、
+    /// 取消后它又把等待态写回来的情况。
+    private func startLogin(resetDevice: Bool = false) {
+        loginGeneration += 1
+        let generation = loginGeneration
         loginTask?.cancel()
         loginTask = nil
-        vm.cancelPendingVerification()
-        // 不依赖 signIn 的 defer：万一底层 await 收尾慢，这里先立刻解除等待态，
-        // 否则「重试登录」会被 signIn 开头的 guard !vm.loading 拦掉、取消按钮也一直挂着。
-        vm.loading = false
-        startedAt = nil
-        withAnimation {
-            outcome = .failure("已取消登录")
-        }
-    }
 
-    private func signIn(resetDevice: Bool = false) async {
-        guard !vm.loading else { return }
         if resetDevice {
             AnisetteService.shared.resetForLoginRetry()
             // 新一轮登录：允许再次自动走受信任设备，避免重试时被迫手动选验证方式
@@ -630,18 +627,43 @@ struct SignInView: View {
         vm.authRetryNotice = false
         startedAt = Date()
         outcome = nil
+
+        loginTask = Task { await signIn(generation: generation) }
+    }
+
+    /// 取消登录：递增代次让在途 Task 的所有后续 UI 写入失效，中断 Task，
+    /// 并释放可能挂起的 2FA continuation。不依赖 signIn 的 defer。
+    private func cancelLogin() {
+        // 先作废当前代次：即使底层 await 收尾慢或迟到，也不会把等待态写回来。
+        loginGeneration += 1
+        loginTask?.cancel()
+        loginTask = nil
+        vm.cancelPendingVerification()
+        vm.loading = false
+        startedAt = nil
+        withAnimation {
+            outcome = .failure("已取消登录")
+        }
+    }
+
+    private func signIn(generation: Int) async {
         defer {
-            vm.loading = false
-            startedAt = nil
-            vm.cancelPendingVerification()
+            // 只有当前代次才允许收尾，避免旧 Task 清掉新一轮的等待态。
+            if generation == loginGeneration {
+                vm.loading = false
+                startedAt = nil
+                vm.cancelPendingVerification()
+            }
         }
 
         do {
             try await model.signIn(appleID: vm.appleID,
                                    password: vm.password,
                                    verification: vm.verification) {
-                vm.authRetryNotice = true
+                if generation == self.loginGeneration { self.vm.authRetryNotice = true }
             }
+            // 从 await 返回后先确认仍是本轮，丢弃取消/重试后迟到的结果。
+            guard generation == loginGeneration else { return }
             let account = model.account?.account.appleID ?? vm.appleID
             let team = model.account?.team.name ?? ""
             withAnimation {
@@ -649,13 +671,13 @@ struct SignInView: View {
             }
             Task {
                 try? await Task.sleep(nanoseconds: 1_400_000_000)
-                dismiss()
+                if generation == self.loginGeneration { dismiss() }
             }
         } catch {
+            guard generation == loginGeneration else { return }
             let raw = error.localizedDescription
-            // 取消登录时 cancelLogin 已显示「已取消登录」，别用 CancellationError 覆盖。
+            // 取消/重试后旧 Task 的取消错误不该覆盖新界面的状态。
             if error is CancellationError || Task.isCancelled { return }
-            // 内部 continuation 冲突不该暴露给用户，换成可操作的文案
             let message: String
             if raw.contains("验证请求已更新") || raw.contains("验证请求已取消") || raw.contains("验证中断") || raw.contains("登录已结束") {
                 message = "验证码请求已刷新，请重新输入一次验证码；账号密码不用改。"
