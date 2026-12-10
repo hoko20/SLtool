@@ -1581,12 +1581,27 @@ final class AppModel: ObservableObject {
             var runSettings = settings
             // 冲突重试时直接把团队后缀开关打开，保证这次一定带上团队 ID
             if forceUseTeamID { runSettings.selfSignUsesTeamID = true }
+
+            // 账号授权预热：freshen 是一次换 anisette 的真实网络请求，可能十几秒。
+            // 它和「设备检查 + 下载 + 校验」互不依赖，并行做掉，结果会写进
+            // operationAccount 的 120 秒缓存，后面的 installSelf 直接命中，
+            // 用户不再经历「下载完 → 又干等授权」的串行叠加。
+            // 用 Task 而非 async let：这里都在 MainActor 上，避免引入新的并发结构。
+            let authWarmup = Task { @MainActor [weak self] in
+                _ = try? await self?.operationAccount()
+            }
+
             // 先确认隧道/凭据，避免下载十几秒后才发现 LocalDevVPN 没开。
             try await ensureRenewalPreconditions()
             // 下载/打包只准备一次：会话过期后的自动重登重试不会再重新下载，
             // 任务卡也不会从「连接设备」倒退到「正在下载」。
             let source = try await pipeline.prepareSelfUpdate(settings: runSettings)
             defer { source.cleanUp() }
+
+            // 等账号预热收尾再进入安装：让缓存一定就绪，1100 重试路径也不受影响。
+            // 即便预热失败也不抛（freshen 内部已 try?），交给后续业务请求判定。
+            await authWarmup.value
+
             let record = try await runWithRenewedSession { account in
                 try await self.pipeline.installSelf(source: source,
                                                     account: account,

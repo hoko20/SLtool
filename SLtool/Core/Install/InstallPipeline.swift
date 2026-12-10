@@ -172,8 +172,10 @@ final class InstallPipeline: ObservableObject {
                 }
                 advance(.unpack, "正在下载最新 SLtool…")
                 sourceIPA = try await download(from: url, to: workspace)
-                advance(.unpack, "校验下载包…")
+                // 校验只读 ZIP 目录，实测几十 MB 也只要几毫秒。文案合并在同一句，
+                // 避免单独停一帧让人误以为在做什么重活。真正的耗时在下载与账号预热。
                 try await validateSelfIPA(at: sourceIPA)
+                advance(.unpack, "下载包校验通过，正在准备账号授权…")
                 LogStore.shared.info("自身续签使用下载包：\(url.absoluteString)")
             } else {
                 advance(.unpack, "打包当前 SLtool…")
@@ -251,6 +253,31 @@ final class InstallPipeline: ObservableObject {
                             continuation.resume(returning: (temp, resp))
                         } else {
                             continuation.resume(throwing: SLToolError.message("下载返回空内容"))
+                        }
+                    }
+                    // 字节级进度：任务卡显示百分比 + 已下大小，用户能看出在动，
+                    // 而不是对着一句「正在下载」干等十几秒以为卡死。
+                    // completion handler 形式拿不到 didWriteData，这里轮询 task 的字节计数；
+                    // 每 200ms 一次、结束自动退出，开销可忽略。只在主 actor 写 SwiftUI 状态。
+                    Task { @MainActor [weak self] in
+                        let fmt = ByteCountFormatter()
+                        fmt.countStyle = .file
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 200_000_000)
+                            guard task.state == .running else { break }
+                            // 下载回调先于轮询唤醒：若文案已进入下一阶段，就别把进度写回去覆盖。
+                            guard (self?.detail.hasPrefix("正在下载") ?? false) else { break }
+                            let got = task.countOfBytesReceived
+                            guard got > 0 else { continue }
+                            let expected = task.countOfBytesExpectedToReceive
+                            let now = fmt.string(fromByteCount: got)
+                            if expected > 0 {
+                                let total = fmt.string(fromByteCount: expected)
+                                let pct = min(99, Int(Double(got) / Double(expected) * 100))
+                                self?.detail = "正在下载最新 SLtool… \(pct)%（\(now) / \(total)）"
+                            } else {
+                                self?.detail = "正在下载最新 SLtool… 已下载 \(now)"
+                            }
                         }
                     }
                     task.resume()
