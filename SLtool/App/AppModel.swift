@@ -1115,10 +1115,12 @@ final class AppModel: ObservableObject {
         guard signedIn else { throw SLToolError.notSignedIn }
         guard let pairing else { throw SLToolError.pairingMissing }
 
-        // 先把任务卡亮出来，再去做网络续期，避免"选完文件几秒没动静"
+        // 先把任务卡亮出来，再去做网络续期，避免"选完文件几秒没动静"。
+        // 副标题直接写明在等账号授权：runWithRenewedSession 里的 freshen 是一次
+        // 真实网络请求，期间没有任何进度回调，写"准备中…"用户会以为卡死。
         activeTask = InstallTask(kind: .install(url),
                                  title: url.deletingPathExtension().lastPathComponent,
-                                 subtitle: "准备中…")
+                                 subtitle: "正在准备账号授权…")
 
         var runSettings = settings
         if let stripExtensionsOverride {
