@@ -1103,7 +1103,8 @@ final class AppModel: ObservableObject {
            !CredentialVault.hasSavedCredential(for: account.account.appleID) {
             throw SLToolError.message("""
             Apple 登录已过期，且本机没有保存密码，后台无法自动重新登录。
-            打开 SLtool 重新登录一次并勾选「记住密码」，之后自动化才能直接续签。
+            请到「设置 → 账号与授权」用同一 Apple ID 重新登录一次，
+            登录时凭据会自动保存到本机，之后自动化就能直接续签。
             """)
         }
     }
@@ -1117,11 +1118,13 @@ final class AppModel: ObservableObject {
         guard let pairing else { throw SLToolError.pairingMissing }
 
         // 先把任务卡亮出来，再去做网络续期，避免"选完文件几秒没动静"。
-        // 副标题直接写明在等账号授权：runWithRenewedSession 里的 freshen 是一次
-        // 真实网络请求，期间没有任何进度回调，写"准备中…"用户会以为卡死。
+        // 副标题写明在等 Apple 设备验证：operationAccount 里的 freshen 是一次
+        // 真实网络请求（本地模式最多 30 秒），期间没有进度回调，写"准备中…"
+        // 用户会以为卡死。anisette 有 5 分钟缓存、会话有 120 秒缓存，正常情况
+        // 不会重复请求；只有令牌过期或 1100 才会多一次往返，属必要等待。
         activeTask = InstallTask(kind: .install(url),
                                  title: url.deletingPathExtension().lastPathComponent,
-                                 subtitle: "正在准备账号授权…")
+                                 subtitle: "正在获取 Apple 设备验证（可能需要几秒）…")
 
         var runSettings = settings
         if let stripExtensionsOverride {
@@ -1857,8 +1860,8 @@ final class AppModel: ObservableObject {
                 throw SLToolError.message("""
                 Apple 这次要求两步验证，后台无法自动输入验证码。
                 如果刚改过客户端信息或清除过 Anisette 缓存，设备指纹会变，必须重新验证一次。
-                打开 SLtool 完成一次登录（输入验证码并勾选「记住密码」），
-                之后续签会继续使用这次会话，一般不会再要求验证。
+                请到「设置 → 账号与授权」用同一 Apple ID 重新登录一次并完成验证码，
+                登录时凭据会自动保存到本机，之后续签会继续用这次会话，一般不会再要求验证。
                 账号、证书和已安装应用都不会丢。
                 """)
             }

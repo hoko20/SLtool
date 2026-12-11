@@ -134,7 +134,10 @@ final class AuthService {
         var probe = session
         probe.anisetteData = anisette
         do {
-            let stillValid = try await Self.withNetworkRetry("令牌续期预检") {
+            // 探活请求只试一次：失败就该立刻降级到票据/密码链路。
+            // 原来跟着 3 次网络重试（每次一个 fetchAccount 往返 + 退避），
+            // 对一个已经失效的令牌纯属白等，是「准备授权账号中」卡住的放大点。
+            let stillValid = try await Self.withNetworkRetry("令牌续期预检", attempts: 1) {
                 try await portal.fetchAccount(session: probe)
             }
             LogStore.shared.info("令牌预检通过（新 Anisette）：原令牌仍有效，跳过重登，无需验证码")
@@ -162,8 +165,8 @@ final class AuthService {
         guard let saved = CredentialVault.load(preferredAppleID: account.appleID) else {
             throw SLToolError.message("""
             Apple 会话已过期，本机没有可用的长效票据，也没有保存密码。
-            打开 SLtool 重新登录一次（输入验证码并勾选「记住密码」），之后过期会自动续期。
-            账号、证书和已安装应用都不会丢。
+            请到「设置 → 账号与授权」用同一 Apple ID 重新登录一次并完成验证码，
+            登录时凭据会自动保存到本机，之后过期就能自动续期。账号、证书和已安装应用都不会丢。
             """)
         }
 
@@ -232,17 +235,19 @@ final class AuthService {
     /// 于是日志里写着「已自动重试」，用户却仍然失败。这里把重试补到业务请求上，
     /// 只对连接中断 / 超时生效，账号密码错误或 2FA 不会重复提交。
     private static func withNetworkRetry<T>(_ label: String,
+                                            attempts: Int = 3,
                                             canRetry: () -> Bool = { true },
                                             _ body: () async throws -> T) async throws -> T {
         var lastError: Error?
-        for attempt in 0..<3 {
+        let maxAttempts = max(1, attempts)
+        for attempt in 0..<maxAttempts {
             do {
                 return try await body()
             } catch {
                 lastError = error
                 // 已进入 2FA 后绝不重试：重跑会重新要验证码、重置 UI 的 continuation。
-                guard isTransientNetwork(error), attempt < 2, canRetry() else { throw error }
-                LogStore.shared.warn("\(label) 遇到网络抖动，正在重试（\(attempt + 1)/2）：\(error.localizedDescription)")
+                guard isTransientNetwork(error), attempt < maxAttempts - 1, canRetry() else { throw error }
+                LogStore.shared.warn("\(label) 遇到网络抖动，正在重试（\(attempt + 1)/\(maxAttempts - 1)）：\(error.localizedDescription)")
                 try? await Task.sleep(nanoseconds: 600_000_000 * UInt64(attempt + 1))
             }
         }
