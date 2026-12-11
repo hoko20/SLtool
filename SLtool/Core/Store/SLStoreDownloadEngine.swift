@@ -141,7 +141,8 @@ private final class SLIPADownloadDelegate: NSObject, URLSessionDownloadDelegate 
         let location = copiedLocation
         lock.unlock()
         guard let location,
-              let size = try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber else {
+              let attributes = try? FileManager.default.attributesOfItem(atPath: location.path),
+              let size = attributes[.size] as? NSNumber else {
             return 0
         }
         return size.int64Value
@@ -570,7 +571,8 @@ final class SLStoreDownloadEngine {
             taskBox.cancel()
         }
 
-        let size = (try? fm.attributesOfItem(atPath: copied.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let attrs = try? fm.attributesOfItem(atPath: copied.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0 else { throw DownloadError.message("下载的文件为空") }
         if expectedSize > 0, size < expectedSize / 2 {
             throw DownloadError.message("下载不完整（预期 \(expectedSize) 字节，实际 \(size) 字节），请重试")
