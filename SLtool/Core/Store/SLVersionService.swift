@@ -147,6 +147,7 @@ final class SLVersionService {
             // 兼容自定义来源提供的 build / build_version / CFBundleVersion 字段。
             let build = [scalar(record["build_version"]), scalar(record["buildVersion"]),
                          scalar(record["CFBundleVersion"]), scalar(record["build"])]
+                .compactMap { $0 }
                 .first(where: { value in
                     guard let value, !value.isEmpty else { return false }
                     return value != version && value != rawID

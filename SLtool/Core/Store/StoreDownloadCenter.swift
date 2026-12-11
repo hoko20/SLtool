@@ -59,7 +59,8 @@ final class StoreDownloadCenter: ObservableObject {
 
         // 不绑定到任何 SwiftUI 视图生命周期：视图退出不会触发取消。
         let task = Task { [weak self] in
-            await self?.run(id: id, account: account)
+            guard let self else { return }
+            await self.run(id: id, account: account)
         }
         tasks[id] = task
         return id
