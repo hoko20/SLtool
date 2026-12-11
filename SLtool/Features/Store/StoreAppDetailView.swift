@@ -13,12 +13,17 @@ struct StoreAppDetailView: View {
     @State private var versionError: String?
     @State private var image: UIImage?
     @State private var downloadingVersion: String?
+    @State private var downloadStage = ""
+    @State private var downloadProgress: Double?
+    @State private var downloadError: String?
+    @State private var downloadedIPA: SLStoreDownloadEngine.DownloadedIPA?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 infoCard
+                downloadStatusCard
                 versionsSection
             }
             .padding(18)
@@ -76,6 +81,67 @@ struct StoreAppDetailView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(6)
+                }
+            }
+        }
+    }
+
+    /// 下载状态卡：进度 + 分步诊断 + 完成后安装入口。
+    @ViewBuilder
+    private var downloadStatusCard: some View {
+        if downloadingVersion != nil || downloadError != nil || downloadedIPA != nil {
+            SLCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let result = downloadedIPA {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(SLTheme.success)
+                            Text("已下载 \(result.version)")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(result.fileURL.lastPathComponent)
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                            .textSelection(.enabled)
+                        Text("已存到 设置 → 缓存管理 → 商店 IPA。\(ByteCountFormatter.string(fromByteCount: result.size, countStyle: .file))")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        Button {
+                            Task { await installDownloaded(result) }
+                        } label: {
+                            Label("用签名账号安装", systemImage: "square.and.arrow.down.on.square")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.small).tint(SLTheme.accent)
+                        Button {
+                            showShare(result.fileURL)
+                        } label: {
+                            Label("分享 IPA", systemImage: "square.and.arrow.up")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.bordered).controlSize(.small)
+                    } else if let error = downloadError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(SLTheme.danger)
+                            Text("下载失败").font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(error).font(.system(size: 12)).foregroundStyle(.secondary)
+                        if !SLStoreDownloadEngine.shared.lastDiagnostic.isEmpty {
+                            Text("诊断：\(SLStoreDownloadEngine.shared.lastDiagnostic)")
+                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            ProgressView().scaleEffect(0.7)
+                            Text(downloadStage.isEmpty ? "准备中…" : downloadStage)
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        if let progress = downloadProgress {
+                            ProgressView(value: progress)
+                                .progressViewStyle(.linear)
+                            Text(String(format: "%.0f%%", progress * 100))
+                                .font(.system(size: 10)).foregroundStyle(.tertiary)
+                        }
+                        Text("请勿关闭页面，首次需下载验证组件并进行设备验证。")
+                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    }
                 }
             }
         }
@@ -177,16 +243,66 @@ struct StoreAppDetailView: View {
         }
     }
 
-    /// 下载 IPA。完整实现依赖商店会话与 SAP 签名（下载引擎第二批），
-    /// 这里先做前置校验：必须登录商店账号，否则明确告知。
+    /// 下载 IPA：真实走 SAP 设备验证 + Apple 商店下载链。
     private func download(version: SLStoreVersion) async {
-        guard accountStore.isSignedIn else {
-            model.banner = "请先在「商店」页登录下载账号，再下载 IPA"
+        guard accountStore.isSignedIn, let account = accountStore.active else {
+            downloadError = "请先在「商店」页登录下载账号，再下载 IPA"
             return
         }
+        guard account.hasValidSession else {
+            downloadError = "下载账号会话已过期，请到「账号与授权」重新登录后再下载"
+            return
+        }
+
+        downloadedIPA = nil
+        downloadError = nil
+        downloadProgress = nil
+        downloadStage = "准备下载"
         downloadingVersion = version.id
         defer { downloadingVersion = nil }
-        // 下载引擎在下一批接入；此处保留入口与状态，避免 UI 反复重构。
-        model.banner = "下载引擎接入中：版本 \(version.version)"
+
+        do {
+            // 历史版本传 externalVersionID；最新版本用 app 上带的 ID。
+            let versionID = version.id == app.externalVersionID ? nil : version.id
+            let result = try await SLStoreDownloadEngine.shared.download(
+                appID: app.id,
+                versionID: versionID,
+                account: account,
+                onStage: { stage in
+                    Task { @MainActor in downloadStage = stage.rawValue }
+                },
+                onProgress: { progress in
+                    Task { @MainActor in downloadProgress = progress }
+                }
+            )
+            downloadStage = "完成"
+            downloadedIPA = result
+            model.banner = "已下载 \(app.displayName) \(result.version)"
+        } catch is CancellationError {
+            downloadError = "已取消下载"
+        } catch {
+            downloadError = error.localizedDescription
+        }
+    }
+
+    /// 下载完成后用签名账号安装（与下载账号隔离）。
+    private func installDownloaded(_ result: SLStoreDownloadEngine.DownloadedIPA) async {
+        do {
+            try await model.install(ipa: result.fileURL)
+        } catch {
+            model.banner = "安装失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func showShare(_ url: URL) {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first(where: { $0.isKeyWindow }) else { return }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.popoverPresentationController?.sourceView = window
+        activity.popoverPresentationController?.sourceRect = CGRect(x: window.bounds.midX,
+                                                                    y: window.bounds.midY, width: 1, height: 1)
+        window.rootViewController?.present(activity, animated: true)
     }
 }

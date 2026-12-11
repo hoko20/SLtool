@@ -1,0 +1,648 @@
+import Foundation
+import ZIPFoundation
+
+/// 商店 IPA 下载引擎（从 iPadn AppleService 的下载链精简移植）。
+///
+/// 链路：账号鉴权头 → kbsync 设备签名 → download dispatch（带 X-Apple-AMD 设备证明）
+/// → songList 解析出下载 URL + sinfs + metadata → 若未持有许可先 buyProduct 领取
+/// → 下载 IPA → 注入 iTunesMetadata.plist / sinfs → 落盘 AppPaths.storeIPAs。
+///
+/// 复用已移植的 SLSAPSigner(kbsync/storeProof/sign)、SLStoreHTTPClient、SLAppleAuthentication。
+@MainActor
+final class SLStoreDownloadEngine {
+    static let shared = SLStoreDownloadEngine()
+    private init() {}
+
+    // MARK: - 对外模型
+
+    enum Stage: String {
+        case preparing = "准备下载"
+        case license = "获取下载许可"
+        case dispatch = "解析下载信息"
+        case downloading = "下载 IPA"
+        case finalizing = "写入授权信息"
+        case done = "完成"
+    }
+
+    enum DownloadError: LocalizedError {
+        case reauthenticationRequired
+        case notOwned
+        case cancelled
+        case message(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .reauthenticationRequired:
+                return "Apple 账号需要重新验证，请到「账号与授权」重新登录后再下载。"
+            case .notOwned:
+                return "当前账号未拥有此应用。请先用该账号在系统 App Store 获取一次。"
+            case .cancelled: return "已取消下载"
+            case .message(let m): return m
+            }
+        }
+    }
+
+    /// 下载进度：0...1；nil 表示 indeterminate。
+    typealias ProgressHandler = (Double?) -> Void
+    typealias StageHandler = (Stage) -> Void
+
+    struct DownloadedIPA: Sendable {
+        let fileURL: URL
+        let appID: String
+        let version: String
+        let bundleID: String
+        let displayName: String
+        let size: Int64
+    }
+
+    /// 下载诊断（脱敏）：便于真机定位失败在哪一步。
+    private(set) var lastDiagnostic = ""
+
+    // MARK: - 主入口
+
+    /// 下载指定 App（可选历史版本）。返回落盘后的 IPA 路径。
+    /// - Parameters:
+    ///   - appID: 数字 App ID
+    ///   - versionID: 历史版本 externalVersionID，nil 表示最新版
+    ///   - account: 当前登录的商店账号（须有有效会话）
+    ///   - onStage: 阶段回调
+    ///   - onProgress: 下载进度回调
+    func download(appID: String, versionID: String?, account: StoreAccount,
+                  onStage: (Stage) -> Void,
+                  onProgress: ProgressHandler? = nil) async throws -> DownloadedIPA {
+        lastDiagnostic = "stage=prepare"
+        guard !Task.isCancelled else { throw DownloadError.cancelled }
+        guard appID.allSatisfy({ $0.isASCII && $0.isNumber }), UInt64(appID) != nil else {
+            throw DownloadError.message("应用 ID 无效")
+        }
+        if let versionID {
+            guard versionID.allSatisfy({ $0.isASCII && $0.isNumber }), UInt64(versionID) != nil else {
+                throw DownloadError.message("版本 ID 无效")
+            }
+        }
+        guard account.hasValidSession else { throw DownloadError.reauthenticationRequired }
+
+        onStage(.preparing)
+        _ = try await StoreAuthEngine.shared.ensureRuntime { _ in }
+        let deviceID = StoreAuthEngine.deviceGUID
+        var activeAccount = account
+
+        // 1) 拿下载信息（内含许可缺失时的自动领取与会话过期时的重登提示）
+        onStage(.dispatch)
+        lastDiagnostic = "stage=dispatch"
+        let asset = try await fetchAsset(appID: appID, versionID: versionID,
+                                         account: activeAccount, guid: deviceID)
+        activeAccount = asset.account
+
+        // 2) 下载 IPA 明文包到临时文件
+        onStage(.downloading)
+        lastDiagnostic = "stage=download; bytes=\(asset.fileSize)"
+        let tempIPA = try await downloadIPA(from: asset.url, expectedSize: asset.fileSize,
+                                            onProgress: onProgress)
+
+        // 3) 注入授权信息（iTunesMetadata.plist + sinfs）并原子落盘
+        onStage(.finalizing)
+        lastDiagnostic = "stage=finalize"
+        let result = try await finalize(ipa: tempIPA, asset: asset, account: activeAccount)
+
+        lastDiagnostic += "; result=ok; file=\(result.fileURL.lastPathComponent)"
+        onStage(.done)
+        return result
+    }
+
+    // MARK: - 下载信息结构
+
+    private struct DownloadAsset {
+        let appID: String
+        let bundleID: String
+        let version: String
+        let displayName: String
+        let url: URL
+        let sinfs: [Data]
+        let metadata: [String: Any]
+        let fileSize: Int64
+        let externalVersionID: String
+        let platform: String
+        var account: StoreAccount
+    }
+
+    // MARK: - fetchAsset：拿下载 URL / sinfs / metadata
+
+    private func fetchAsset(appID: String, versionID: String?, account: StoreAccount,
+                            guid: String, fallback: Bool = false, refreshed: Bool = false,
+                            purchased: Bool = false, postPurchaseRetries: Int = 0) async throws -> DownloadAsset {
+        try Task.checkCancellation()
+        guard account.hasValidSession else { throw DownloadError.reauthenticationRequired }
+
+        let root = fallback
+            ? "https://downloaddispatch.itunes.apple.com/up/backgroundUpdateProduct"
+            : "https://downloaddispatch.itunes.apple.com/WebObjects/DownloadDispatch.woa/wa/ent/download"
+        var payload: [String: Any] = [
+            "guid": guid,
+            "salableAdamId": NSNumber(value: UInt64(appID) ?? 0),
+            "serialNumber": "0"
+        ]
+        if let versionID {
+            payload[fallback ? "appExtVrsId" : "externalVersionId"] = versionID
+        }
+        if !fallback {
+            let kbsync = try await signer().kbsync(guid: guid, dsid: account.dsid, useCache: true)
+            payload["kbsync"] = kbsync
+        }
+        let requestURL = URL(string: root + "?guid=" + guid)!
+        let (raw, response) = try await storePlist(
+            requestURL,
+            body: try SLStoreHTTPClient.encodePlist(payload),
+            headers: authHeaders(account),
+            guid: guid,
+            account: account
+        )
+        let failure = plistString(raw["failureType"])
+        lastDiagnostic = "stage=dispatch; failure=\(failure.isEmpty ? "-" : failure); fallback=\(fallback)"
+
+        if Self.requiresReauthentication(raw) { throw DownloadError.reauthenticationRequired }
+        if Self.isSessionExpired(failure), refreshed { throw DownloadError.reauthenticationRequired }
+
+        if failure == "9610" && !purchased {
+            // 未持有许可：用当前有效会话领取免费许可，不触发重新登录。
+            guard let updated = try await acquireFreeApp(appID, account: account, guid: guid) else {
+                throw DownloadError.notOwned
+            }
+            return try await fetchAsset(appID: appID, versionID: versionID, account: updated, guid: guid,
+                                        fallback: fallback, refreshed: refreshed, purchased: true,
+                                        postPurchaseRetries: Self.maxPostPurchaseRetries)
+        }
+        // 领取后 Apple 侧授权传播有 0.5-2s 延迟，重试几次。
+        if failure == "9610" && purchased && postPurchaseRetries > 0 {
+            let delay = Self.postPurchaseDelay(retriesRemaining: postPurchaseRetries)
+            try await Task.sleep(nanoseconds: delay)
+            try Task.checkCancellation()
+            return try await fetchAsset(appID: appID, versionID: versionID, account: account, guid: guid,
+                                        fallback: fallback, refreshed: refreshed, purchased: true,
+                                        postPurchaseRetries: postPurchaseRetries - 1)
+        }
+        if failure == "9610" { throw DownloadError.notOwned }
+        if let appleError = SLStoreHTTPClient.appleFailure(raw) { throw appleError }
+
+        guard let song = (raw["songList"] as? [[String: Any]])?.first else {
+            if !fallback {
+                return try await fetchAsset(appID: appID, versionID: versionID, account: account, guid: guid,
+                                            fallback: true, refreshed: refreshed, purchased: purchased,
+                                            postPurchaseRetries: postPurchaseRetries)
+            }
+            throw DownloadError.message("Apple 没有返回该版本的下载信息")
+        }
+        guard let url = URL(string: plistString(song["URL"])), url.scheme?.lowercased() == "https",
+              var metadata = song["metadata"] as? [String: Any] else {
+            throw DownloadError.message("暂时无法下载，请稍后重试")
+        }
+
+        let externalID = plistString(metadata["softwareVersionExternalIdentifier"])
+        if let requested = versionID, !externalID.isEmpty, externalID != requested {
+            throw DownloadError.message("所选版本暂时无法下载，请换个版本重试")
+        }
+        let rawSinfs = song["sinfs"] as? [[String: Any]] ?? []
+        let sinfs = try Self.parseSinfs(rawSinfs)
+        metadata = Self.purchaseMetadata(metadata, account: account, appID: appID,
+                                         purchaseDate: song["purchaseDate"] as? Date ?? Date())
+        let assetInfo = song["asset-info"] as? [String: Any]
+        let fileSize = (assetInfo?["file-size"] as? NSNumber)?.int64Value ?? 0
+        let shortVersion = plistString(metadata["bundleShortVersionString"])
+        let buildVersion = plistString(metadata["bundleVersion"])
+        let version = shortVersion.isEmpty ? buildVersion : shortVersion
+
+        // Apple 会在 store 响应里刷新 cookie，合并回账号避免会话变陈旧。
+        let merged = Self.absorbCookies(from: response, into: account)
+        if merged.cookie != account.cookie { persist(merged) }
+
+        return DownloadAsset(
+            appID: plistString(song["songId"]).isEmpty ? appID : plistString(song["songId"]),
+            bundleID: plistString(metadata["softwareVersionBundleId"]),
+            version: version,
+            displayName: plistString(metadata["bundleDisplayName"]).isEmpty ? "App" : plistString(metadata["bundleDisplayName"]),
+            url: url,
+            sinfs: sinfs,
+            metadata: metadata,
+            fileSize: fileSize,
+            externalVersionID: externalID,
+            platform: plistString(metadata["software-platform"]),
+            account: merged
+        )
+    }
+
+    // MARK: - 领取免费许可
+
+    /// 返回更新后的账号（可能含 storefront 纠正），nil 表示账号未持有许可（5002 视为已有许可，返回原账号）。
+    private func acquireFreeApp(_ appID: String, account: StoreAccount, guid: String,
+                                arcade: Bool = false, recovered: Bool = false) async throws -> StoreAccount? {
+        try Task.checkCancellation()
+        let payload: [String: Any] = [
+            "appExtVrsId": "0",
+            "buyWithoutAuthorization": "true",
+            "guid": guid,
+            "hasAskedToFulfillPreorder": "true",
+            "hasDoneAgeCheck": "true",
+            "needDiv": "0",
+            "origPage": "Software-\(appID)",
+            "origPageLocation": "Buy",
+            "price": "0",
+            "pricingParameters": arcade ? "GAME" : "STDQ",
+            "productType": "C",
+            "salableAdamId": appID
+        ]
+        var headers = authHeaders(account)
+        headers["Content-Type"] = "application/x-apple-plist"
+        headers.merge(Self.purchaseExtraHeaders(guid: guid, account: account)) { _, new in new }
+        let endpoint = Self.buyProductURL(account: account)
+
+        let (raw, _) = try await storePlist(endpoint, body: try SLStoreHTTPClient.encodePlist(payload),
+                                            headers: headers, guid: guid, account: account)
+        let failure = plistString(raw["failureType"])
+        lastDiagnostic = "stage=license; failure=\(failure.isEmpty ? "-" : failure)"
+
+        if Self.isStoreSetupRequired(raw) {
+            throw DownloadError.message("请先用此账号在系统 App Store 同意条款并完成账号确认，再回来下载。")
+        }
+        if Self.requiresReauthentication(raw) { throw DownloadError.reauthenticationRequired }
+        if failure == "5002" { return account }  // 已有许可
+        if plistString(raw["customerMessage"]) == "Subscription Required" {
+            throw DownloadError.message("此应用需订阅 Apple Arcade 后才能下载。")
+        }
+        if failure == "2059" && !arcade {
+            return try await acquireFreeApp(appID, account: account, guid: guid, arcade: true, recovered: recovered)
+        }
+        if Self.isSessionExpired(failure) { throw DownloadError.reauthenticationRequired }
+        if let error = SLStoreHTTPClient.appleFailure(raw) { throw error }
+        let docType = plistString(raw["jingleDocType"])
+        let status = (raw["status"] as? NSNumber)?.intValue ?? 0
+        guard docType == "purchaseSuccess", status == 0 else {
+            return nil
+        }
+        return account
+    }
+
+    // MARK: - storePlist：带 SAP 设备证明的 plist 请求
+
+    private func storePlist(_ url: URL, body: Data, headers: [String: String],
+                            guid: String, account: StoreAccount) async throws -> ([String: Any], HTTPURLResponse) {
+        let signer = self.signer()
+        let http = SLStoreHTTPClient.shared
+        return try await SLAppleAuthentication.withStoreProof(
+            endpoint: url,
+            baseHeaders: headers,
+            loadProof: { try await signer.storeProofHeaders(guid: guid, useCache: true) },
+            provisionProof: { challenge in
+                try await signer.provisionStoreProof(challenge: challenge, guid: guid, useCache: true)
+            },
+            resetProof: { await MainActor.run { signer.resetStoreProof(guid: guid) } },
+            execute: { headerProvider in
+                try await http.plist(
+                    url, body: body,
+                    headers: try await headerProvider(url),
+                    retryTransient: true,
+                    refreshHeaders: headerProvider
+                )
+            }
+        )
+    }
+
+    // MARK: - IPA 下载（流式）
+
+    private func downloadIPA(from url: URL, expectedSize: Int64,
+                             onProgress: ProgressHandler?) async throws -> URL {
+        try Task.checkCancellation()
+        let settings = StoreSettingsStore.shared.settings
+        let fm = FileManager.default
+        try? fm.createDirectory(at: AppPaths.storeWork, withIntermediateDirectories: true)
+        let temp = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).download")
+        defer { try? fm.removeItem(at: temp) }
+
+        var request = URLRequest(url: url)
+        request.setValue(SLStoreHTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
+        let timeout = TimeInterval(max(30, settings.timeoutSeconds * 3))
+        request.timeoutInterval = timeout
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw DownloadError.message("下载 IPA 失败（HTTP \(code)）")
+        }
+        guard let handle = try? FileHandle(forWritingTo: temp) else {
+            throw DownloadError.message("无法写入下载文件")
+        }
+
+        let total = expectedSize > 0 ? expectedSize : (http.expectedContentLength > 0 ? http.expectedContentLength : 0)
+        var received: Int64 = 0
+        var buffer = Data()
+        buffer.reserveCapacity(64 * 1024)
+        do {
+            // AsyncBytes 的元素是 UInt8，按 64KB 分块写盘，避免逐字节 IO。
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                buffer.append(byte)
+                if buffer.count >= 64 * 1024 {
+                    try handle.write(contentsOf: buffer)
+                    received += Int64(buffer.count)
+                    buffer.removeAll(keepingCapacity: true)
+                    if total > 0 { onProgress?(min(1, Double(received) / Double(total))) }
+                    else { onProgress?(nil) }
+                }
+            }
+            if !buffer.isEmpty {
+                try handle.write(contentsOf: buffer)
+                received += Int64(buffer.count)
+            }
+            try? handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        guard received > 0 else { throw DownloadError.message("下载的文件为空") }
+
+        // 落盘前先搬到稳定临时名（defer 只删 .download，不误删）
+        let staged = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).staged")
+        try fm.moveItem(at: temp, to: staged)
+        return staged
+    }
+
+    // MARK: - 注入授权并落盘
+
+    private func finalize(ipa staged: URL, asset: DownloadAsset,
+                          account: StoreAccount) async throws -> DownloadedIPA {
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: AppPaths.storeIPAs, withIntermediateDirectories: true)
+
+        // 校验确为 zip（IPA 即 zip）：读本地文件头 PK\x03\x04
+        guard let handle = try? FileHandle(forReadingFrom: staged),
+              let magic = try? handle.read(upToCount: 4), magic.count >= 2,
+              magic[0] == 0x50, magic[1] == 0x4B else {
+            throw DownloadError.message("下载的文件不是有效的 IPA 安装包")
+        }
+        try? handle.close()
+
+        guard let archive = Archive(url: staged, accessMode: .update) else {
+            throw DownloadError.message("无法打开下载的安装包")
+        }
+        // 注入 iTunesMetadata.plist（记录购买者，系统 App Store 才能识别为自有应用）
+        let metadataData = try PropertyListSerialization.data(fromPropertyList: asset.metadata, format: .binary, options: 0)
+        try Self.replace("iTunesMetadata.plist", data: metadataData, archive: archive, in: AppPaths.storeWork)
+
+        // 注入 sinfs（DRM 授权），按 Manifest.plist 的 SinfPaths 顺序对应
+        if !asset.sinfs.isEmpty {
+            try injectSinfs(asset.sinfs, archive: archive, in: AppPaths.storeWork)
+        }
+
+        let size = (try? staged.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
+        let safeName = Self.safeFileName(asset.displayName)
+        let filename = "\(asset.appID)_\(Self.safeFileName(asset.version))_\(UUID().uuidString.prefix(8))_\(safeName).ipa"
+        let destination = AppPaths.storeIPAs.appendingPathComponent(filename)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.moveItem(at: staged, to: destination)
+
+        return DownloadedIPA(fileURL: destination, appID: asset.appID, version: asset.version,
+                             bundleID: asset.bundleID, displayName: asset.displayName, size: size)
+    }
+
+    private func injectSinfs(_ sinfs: [Data], archive: Archive, in workDir: URL) throws {
+        // 优先按 Manifest.plist 的 SinfPaths 逐个注入
+        if let manifest = archive.first(where: { entry in
+            let parts = entry.path.split(separator: "/")
+            return parts.count == 4 && parts[0] == "Payload" && parts[1].hasSuffix(".app") &&
+                   parts[2] == "SC_Info" && parts[3] == "Manifest.plist"
+        }), let manifestData = try? readSmallPlist(manifest, archive: archive),
+           let paths = manifestData["SinfPaths"] as? [String], paths.count == sinfs.count {
+            let bundle = String(manifest.path.split(separator: "/")[1])
+            var seen = Set<String>()
+            for (relative, data) in zip(paths, sinfs) {
+                guard !relative.hasPrefix("/"), relative.hasSuffix(".sinf"),
+                      Self.isSafeArchivePath(relative) else { continue }
+                let full = "Payload/\(bundle)/\(relative)"
+                guard Self.isSafeArchivePath(full), seen.insert(full).inserted else { continue }
+                try Self.replace(full, data: data, archive: archive, in: workDir)
+            }
+            return
+        }
+        // 回退：找到已有 .sinf/.supp 路径替换，或按 CFBundleExecutable 构造
+        if let existing = archive.first(where: { entry in
+            let parts = entry.path.split(separator: "/")
+            return parts.count == 4 && parts[0] == "Payload" && parts[1].hasSuffix(".app") &&
+                   parts[2] == "SC_Info" && (parts[3].hasSuffix(".sinf") || parts[3].hasSuffix(".supp"))
+        }) {
+            var path = existing.path
+            if path.hasSuffix(".supp") { path = String(path.dropLast(5)) + ".sinf" }
+            try Self.replace(path, data: sinfs[0], archive: archive, in: workDir)
+            return
+        }
+        if let infoEntry = archive.first(where: { entry in
+            let parts = entry.path.split(separator: "/")
+            return parts.count == 3 && parts[0] == "Payload" && parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
+        }), let info = try? readSmallPlist(infoEntry, archive: archive),
+           let exe = info["CFBundleExecutable"] as? String {
+            let bundle = String(infoEntry.path.split(separator: "/")[1])
+            try Self.replace("Payload/\(bundle)/SC_Info/\(exe).sinf", data: sinfs[0], archive: archive, in: workDir)
+        }
+    }
+
+    private func readSmallPlist(_ entry: Archive.Entry, archive: Archive) throws -> [String: Any] {
+        let limit = 2 * 1024 * 1024
+        var data = Data()
+        _ = try archive.extract(entry) { chunk in
+            guard data.count + chunk.count <= limit else { return }
+            data.append(chunk)
+        }
+        return try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
+    }
+
+    // MARK: - 辅助：鉴权头 / cookie / 元数据 / 判定
+
+    private func authHeaders(_ account: StoreAccount) -> [String: String] {
+        var headers: [String: String] = [
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Dsid": account.dsid,
+            "iCloud-DSID": account.dsid
+        ]
+        if !account.cookie.isEmpty { headers["Cookie"] = account.cookie }
+        let storeFront = account.fullStoreFront.isEmpty ? account.storeFront : account.fullStoreFront
+        if !storeFront.isEmpty { headers["X-Apple-Store-Front"] = storeFront }
+        if !account.passwordToken.isEmpty { headers["X-Token"] = account.passwordToken }
+        return headers
+    }
+
+    private static func purchaseExtraHeaders(guid: String, account: StoreAccount) -> [String: String] {
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.timeZone = TimeZone(secondsFromGMT: 0)
+        date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        let iso = ISO8601DateFormatter()
+        return [
+            "Accept": "*/*", "Accept-Language": "en-us",
+            "Client-Cloud-DAAP-Request-Reason": "5",
+            "Client-Cloud-Purchase-Daap-Version": "1.1/Configurator-2.0",
+            "Client-DAAP-Version": "3.12",
+            "Date": date.string(from: now),
+            "X-Apple-I-Client-Time": iso.string(from: now),
+            "X-Apple-I-Locale": "en_US", "X-Apple-I-TimeZone": "Local",
+            "X-Apple-TZ": String(TimeZone.current.secondsFromGMT(for: now) / 60),
+            "X-Guid": guid
+        ]
+    }
+
+    private static func buyProductURL(account: StoreAccount) -> URL {
+        // pod 可从 cookie 的 pod 值解析；无则从主域名走（Apple 会重定向到正确 pod）。
+        var pod = ""
+        for part in account.cookie.split(separator: ";") {
+            let pair = part.trimmingCharacters(in: .whitespaces)
+            if pair.hasPrefix("pod=") {
+                pod = String(pair.dropFirst(4))
+                break
+            }
+        }
+        if !pod.isEmpty, pod.allSatisfy({ $0.isASCII && $0.isNumber }),
+           let url = URL(string: "https://p\(pod)-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/buyProduct") {
+            return url
+        }
+        return URL(string: "https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/buyProduct")!
+    }
+
+    private static func absorbCookies(from response: HTTPURLResponse, into account: StoreAccount) -> StoreAccount {
+        guard let url = response.url else { return account }
+        var fields: [String: String] = [:]
+        for (key, value) in response.allHeaderFields { fields[String(describing: key)] = String(describing: value) }
+        let received = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+        guard !received.isEmpty else { return account }
+        var updated = account
+        updated.cookie = mergedCookie(account.cookie, with: received)
+        return updated
+    }
+
+    private static func mergedCookie(_ existing: String, with received: [HTTPCookie], now: Date = Date()) -> String {
+        var names: [String] = []
+        var values: [String: String] = [:]
+        for part in existing.split(separator: ";") {
+            let pair = part.trimmingCharacters(in: .whitespaces)
+            guard let equals = pair.firstIndex(of: "="), equals != pair.startIndex else { continue }
+            let name = String(pair[..<equals])
+            if values[name] == nil { names.append(name) }
+            values[name] = String(pair[pair.index(after: equals)...])
+        }
+        for cookie in received {
+            if cookie.value.isEmpty || (cookie.expiresDate.map { $0 <= now } ?? false) {
+                values[cookie.name] = nil
+                names.removeAll { $0 == cookie.name }
+            } else {
+                if values[cookie.name] == nil { names.append(cookie.name) }
+                values[cookie.name] = cookie.value
+            }
+        }
+        return names.compactMap { name in values[name].map { "\(name)=\($0)" } }.joined(separator: "; ")
+    }
+
+    private static func parseSinfs(_ records: [[String: Any]]) throws -> [Data] {
+        guard !records.isEmpty else {
+            throw DownloadError.message("此账号没有该应用的下载授权")
+        }
+        var result: [Data] = []
+        for record in records {
+            var data: Data?
+            if let raw = record["sinf"] as? Data, !raw.isEmpty { data = raw }
+            else if let encoded = record["sinf"] as? String,
+                    let decoded = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters), !decoded.isEmpty {
+                data = decoded
+            }
+            guard let data else {
+                throw DownloadError.message("应用的多组件下载授权不完整，请重新下载")
+            }
+            result.append(data)
+        }
+        return result
+    }
+
+    private static func purchaseMetadata(_ source: [String: Any], account: StoreAccount,
+                                         appID: String, purchaseDate: Date) -> [String: Any] {
+        var metadata = source
+        let parts = account.name == account.id ? [] : account.name.split(separator: " ", maxSplits: 1).map(String.init)
+        let dsidNum = UInt64(account.dsid).map(NSNumber.init(value:)) ?? NSNumber(value: 0)
+        var info: [String: Any] = [
+            "AppleID": account.id, "UserName": account.id,
+            "DSPersonID": dsidNum, "DownloaderID": dsidNum, "PurchaserID": dsidNum,
+            "FamilyID": NSNumber(value: 0)
+        ]
+        if let first = parts.first { info["FirstName"] = first }
+        if parts.count > 1 { info["LastName"] = parts[1] }
+        let storeFront = account.fullStoreFront.isEmpty ? account.storeFront : account.fullStoreFront
+        if !storeFront.isEmpty { info["AccountStoreFront"] = storeFront }
+        metadata["com.apple.iTunesStore.downloadInfo"] = [
+            "accountInfo": info,
+            "purchaseDate": ISO8601DateFormatter().string(from: purchaseDate)
+        ]
+        metadata["appleId"] = account.id
+        metadata["apple-id"] = account.id
+        metadata["userName"] = account.id
+        if dsidNum.uint64Value > 0 {
+            metadata["DSPersonID"] = dsidNum
+            metadata["downloader-id"] = dsidNum
+            metadata["purchaser-id"] = dsidNum
+        }
+        if let current = metadata["itemId"] {
+            if let str = current as? String, let num = UInt64(str) { metadata["itemId"] = NSNumber(value: num) }
+        } else if let idNum = UInt64(appID) {
+            metadata["itemId"] = NSNumber(value: idNum)
+        }
+        if metadata["purchaseDate"] == nil { metadata["purchaseDate"] = purchaseDate }
+        return metadata
+    }
+
+    private static func requiresReauthentication(_ response: [String: Any]) -> Bool {
+        plistString(response["failureType"]) == "2002" ||
+        plistString(response["customerMessage"]).trimmingCharacters(in: .whitespacesAndNewlines) == "Your password has changed."
+    }
+
+    private static func isSessionExpired(_ failure: String) -> Bool {
+        ["1008", "2034", "2042"].contains(failure)
+    }
+
+    private static func isStoreSetupRequired(_ response: [String: Any]) -> Bool {
+        let code = plistString(response["failureType"])
+        return ["3038", "5111", "2022", "3002", "5062", "5304"].contains(code)
+    }
+
+    private static let maxPostPurchaseRetries = 3
+    private static func postPurchaseDelay(retriesRemaining: Int) -> UInt64 {
+        let attempt = max(0, maxPostPurchaseRetries - retriesRemaining)
+        let seconds: [Double] = [0.8, 1.5, 2.5]
+        return UInt64(seconds[min(attempt, seconds.count - 1)] * 1_000_000_000)
+    }
+
+    private static func isSafeArchivePath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return !path.contains("\\") && !path.contains("\0") && !parts.isEmpty &&
+               parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    private static func safeFileName(_ value: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>\n\r\t").union(.controlCharacters)
+        let cleaned = value.components(separatedBy: invalid).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String((cleaned.isEmpty ? "App" : cleaned).prefix(80))
+    }
+
+    /// 在 zip 内替换（或新增）条目：先删旧条目，再从临时目录按路径添加。
+    private static func replace(_ path: String, data: Data, archive: Archive, in workDir: URL) throws {
+        guard isSafeArchivePath(path) else { throw DownloadError.message("安装包内的路径无效") }
+        if let entry = archive[path] { try archive.remove(entry) }
+        let scratch = workDir.appendingPathComponent("entry-\(UUID().uuidString)", isDirectory: true)
+        let file = scratch.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try data.write(to: file, options: .atomic)
+        try archive.addEntry(with: path, relativeTo: scratch, compressionMethod: .deflate)
+    }
+
+    private func signer() -> SLSAPSigner { SLSAPSigner.shared }
+
+    private func persist(_ account: StoreAccount) {
+        try? StoreAccountStore.shared.upsert(account)
+    }
+}
