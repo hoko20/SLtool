@@ -123,14 +123,16 @@ enum SLFairPlayDecryptor {
     }
 
     static func decryptedDirectory() -> URL {
-        let dir = AppPaths.store.appendingPathComponent("Decrypted", isDirectory: true)
+        // 复用缓存清理已有的 storeDecrypt（Store/Decrypt），避免用户在「解密记录与结果」
+        // 里清理时删不到产物，或两处目录各自堆积。
+        let dir = AppPaths.storeDecrypt
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
     // MARK: - 主流程
 
-    /// 解密 IPA，产物写到「商店/Decrypted/<名字>-decrypted.ipa」。阻塞调用，放后台线程。
+    /// 解密 IPA，产物写到「商店/Decrypt/<名字>-decrypted.ipa」。阻塞调用，放后台线程。
     static func decrypt(ipaURL: URL,
                         isCancelled: () -> Bool = { false },
                         report: (SLDecryptProgress) -> Void = { _ in },

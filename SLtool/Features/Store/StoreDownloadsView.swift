@@ -86,7 +86,7 @@ struct StoreDownloadsView: View {
                     Text("\(progress.phase) · \(progress.detail)")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                Text("前提：下载该 App 的 Apple ID 已在系统「App Store」登录过一次，否则 fairplayd 无解密授权。产物在「设置 → 缓存管理」同级目录的 Decrypted 文件夹。")
+                Text("前提：下载该 App 的 Apple ID 已在系统「App Store」登录过一次，否则 fairplayd 无解密授权。产物在商店缓存的「解密记录与结果」目录，可在缓存管理里清理。")
                     .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
