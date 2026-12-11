@@ -76,6 +76,55 @@ jobs:
           xcodegen version 2>/dev/null || brew install xcodegen
           xcodegen version
 
+      # 原生安装引擎（Rust + idevice，纯 Rust 无 Apple SDK 依赖）。
+      # 产出 libipadn_native.a，导出 iPadnNativeInstall/Lookup/List/Cancel/Free/Pair。
+      # 失败不阻断主构建：缺它时 App 仍可编译，只是原生安装不可用。
+      - name: Build native install engine
+        id: native
+        continue-on-error: true
+        run: |
+          set -e
+          # NativeInstall 用 edition 2024 / #[unsafe(no_mangle)]，需要 Rust ≥1.85。
+          # 镜像自带版本不 guaranteed，显式装 stable 并设为默认。
+          if command -v rustup >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          elif command -v cargo >/dev/null 2>&1; then
+            echo "cargo 存在但没有 rustup，无法保证 edition 2024 支持，跳过原生安装引擎"
+            exit 0
+          else
+            echo "cargo 未安装，跳过原生安装引擎"
+            exit 0
+          fi
+          rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios || rustup target add aarch64-apple-ios
+          TARGET="aarch64-apple-ios"
+          WORK="$PWD/build/native-work"
+          OUT="$PWD/build/native"
+          export IPHONEOS_DEPLOYMENT_TARGET="16.0"
+          export CARGO_TARGET_DIR="$WORK"
+          cargo build --manifest-path Dependencies/NativeInstall/Cargo.toml --release --target "$TARGET"
+          mkdir -p "$OUT"
+          cp "$WORK/$TARGET/release/libipadn_native.a" "$OUT/libipadn_native.a"
+          for sym in iPadnNativeInstall iPadnNativeLookup iPadnNativeList iPadnNativeCancel iPadnNativeFree iPadnNativePair iPadnNativePairCancel; do
+            grep -aq "_$sym" "$OUT/libipadn_native.a" || { echo "缺少符号 $sym"; exit 1; }
+          done
+          echo "NATIVE_LIB=$OUT/libipadn_native.a" >> "$GITHUB_ENV"
+          echo "原生安装引擎已编译：$(du -h "$OUT/libipadn_native.a" | cut -f1)"
+
+      # 把原生静态库拼进链接参数：force_load 保证 dlsym 能找到符号。
+      # 没有编译出库时保持 -ObjC，App 照常构建（原生安装入口会提示不可用）。
+      - name: Resolve linker flags
+        run: |
+          set -e
+          if [ -n "${NATIVE_LIB:-}" ] && [ -f "$NATIVE_LIB" ]; then
+            LDFLAGS="-ObjC -force_load $NATIVE_LIB -Wl,-export_dynamic -lresolv -liconv"
+            echo "原生安装引擎已加入链接"
+          else
+            LDFLAGS="-ObjC"
+            echo "未找到原生安装引擎，仅使用基础链接参数"
+          fi
+          echo "SL_LDFLAGS=$LDFLAGS" >> "$GITHUB_ENV"
+
       # 重跑同一个 job 时，runner 上残留的 xcframework 解压目录会让
       # SwiftPM 报 "already exists in file system" 并直接判依赖解析失败。
       # 只清 artifacts（zip 解压产物），repositories 缓存保留，不会重新 clone。
@@ -105,6 +154,7 @@ jobs:
             -derivedDataPath build \
             MARKETING_VERSION="$MARKETING_VERSION" \
             CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
+            OTHER_LDFLAGS="$SL_LDFLAGS" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

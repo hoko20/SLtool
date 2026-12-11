@@ -8,6 +8,8 @@
 #import "LiveProcessLauncher.h"
 #import "../SandboxAccess/SLCrossAppAccess.h"
 #import "../../Tools/ReplaceFile/SLReplaceFileOps.h"
+// FairPlayCore：砸壳解密的 C 原语（mremap_encrypted / Mach-O 切片解析）。
+#import "FairPlayCore.h"
 // 微信语音（SILK v3）解码为 WAV，供查看器播放与音频转换工具复用。
 #import "../AudioCodec/SLVoiceDecode.h"
 // 常规音频编码为 SILK v3（NB / WB / .aud），供音频转换工具复用。

@@ -1,4 +1,5 @@
 import SwiftUI
+import ZIPFoundation
 
 /// 商店下载中心：进行中的任务 + 持久化的已下载 IPA 列表。
 /// 任务记录只在本次使用内保留；IPA 本体从目录读取，重启 App 仍能列出、安装、分享。
@@ -12,6 +13,10 @@ struct StoreDownloadsView: View {
     @State private var renameText = ""
     @State private var deleteTarget: StoreDownloadedFile?
     @State private var showClearConfirm = false
+    @State private var decryptTarget: StoreDownloadedFile?
+    @State private var decryptProgress: SLDecryptProgress?
+    @State private var decryptLog: [SLDecryptLine] = []
+    @State private var decryptRunning = false
 
     var body: some View {
         List {
@@ -65,6 +70,50 @@ struct StoreDownloadsView: View {
         } message: {
             Text("只改文件名，IPA 内容与安装状态不变。")
         }
+        .sheet(item: $decryptTarget) { file in
+            decryptSheet(file)
+        }
+    }
+
+    private func decryptSheet(_ file: StoreDownloadedFile) -> some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("砸壳解密").font(.system(size: 17, weight: .semibold))
+                Text(file.displayName).font(.system(size: 12)).foregroundStyle(.secondary)
+                if let progress = decryptProgress {
+                    ProgressView(value: progress.fraction)
+                        .progressViewStyle(.linear).tint(SLTheme.accent)
+                    Text("\(progress.phase) · \(progress.detail)")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text("前提：下载该 App 的 Apple ID 已在系统「App Store」登录过一次，否则 fairplayd 无解密授权。产物在「设置 → 缓存管理」同级目录的 Decrypted 文件夹。")
+                    .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(decryptLog.enumerated()), id: \.offset) { _, line in
+                            Text(line.text).font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(line.kind == .fail ? SLTheme.danger : .secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("砸壳解密")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { decryptTarget = nil }.disabled(decryptRunning)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if !decryptRunning {
+                        Button("开始") { Task { await runDecrypt(file) } }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     // MARK: - 任务记录
@@ -123,8 +172,15 @@ struct StoreDownloadsView: View {
                     .textSelection(.enabled)
                     .lineLimit(2)
                 HStack(spacing: 10) {
-                    Button("安装") {
-                        Task { await install(result.fileURL) }
+                    Menu("安装") {
+                        Button("重签安装") { Task { await install(result.fileURL) } }
+                        Button("原生安装（正版）") {
+                            Task {
+                                await nativeInstall(fileURL: result.fileURL,
+                                                    bundleID: result.bundleID,
+                                                    name: result.displayName)
+                            }
+                        }
                     }.font(.system(size: 11))
                     Button("分享") { SLSharePresenter.present(SLShareItem([result.fileURL])) }
                         .font(.system(size: 11))
@@ -194,15 +250,32 @@ struct StoreDownloadsView: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                Task { await install(file.fileURL) }
+            Menu {
+                Button {
+                    Task { await install(file.fileURL) }
+                } label: {
+                    Label("重签安装（本机证书）", systemImage: "signature")
+                }
+                Button {
+                    Task { await nativeInstall(file) }
+                } label: {
+                    Label("原生安装（正版直装）", systemImage: "app.badge.checkmark")
+                }
+                Divider()
+                Button {
+                    decryptTarget = file
+                    decryptLog = []
+                    decryptProgress = nil
+                } label: {
+                    Label("砸壳解密", systemImage: "lock.open")
+                }
             } label: {
                 Image(systemName: "square.and.arrow.down.on.square")
                     .font(.system(size: 14))
             }
             .buttonStyle(.plain)
             .tint(SLTheme.accent)
-            .accessibilityLabel("安装 \(file.displayName)")
+            .accessibilityLabel("安装方式 \(file.displayName)")
 
             Menu {
                 Button { SLSharePresenter.present(SLShareItem([file.fileURL])) } label: {
@@ -284,6 +357,80 @@ struct StoreDownloadsView: View {
             try await model.install(ipa: url)
         } catch {
             model.banner = "安装失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 原生安装：不走重签，正版 IPA + 购买记录原样交给系统安装器。
+    private func nativeInstall(_ file: StoreDownloadedFile) async {
+        await nativeInstall(fileURL: file.fileURL, bundleID: file.bundleID, name: file.displayName)
+    }
+
+    private func nativeInstall(fileURL: URL, bundleID: String, name: String) async {
+        guard let pairing = model.pairing else {
+            model.banner = "请先导入 RPPairing 远程配对文件"
+            return
+        }
+        guard SLNativeInstaller.isAvailable else {
+            model.banner = "当前构建不含原生安装组件，请用「重签安装」或重新构建"
+            return
+        }
+        guard SLNativeInstaller.isSystemVersionSupported() else {
+            model.banner = "原生安装需要 iOS 17.4 及以上"
+            return
+        }
+        do {
+            let pairingFile = try SLNativeInstaller.preparePairingFile(pairing.content)
+            let resolvedID = bundleID.isEmpty ? (try? bundleID(from: fileURL)) ?? "" : bundleID
+            model.banner = "\(name) 正在原生安装，请保持 LocalDevVPN 连接…"
+            let outcome = try await SLNativeInstaller.install(package: fileURL,
+                                                              bundleID: resolvedID,
+                                                              pairingFile: pairingFile) { phase in
+                switch phase {
+                case .connecting: break
+                case .uploading(let f): LogStore.shared.info("原生安装上传 \(Int(f * 100))%")
+                case .installing(let f): LogStore.shared.info("原生安装中 \(Int(f * 100))%")
+                }
+            }
+            model.banner = outcome.upgraded ? "\(name) 已升级安装" : "\(name) 原生安装完成"
+        } catch {
+            model.banner = "原生安装失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 从 IPA 的 Info.plist 读 Bundle ID（只在 sidecar 缺失时用）。
+    private func bundleID(from ipa: URL) throws -> String {
+        guard let archive = Archive(url: ipa, accessMode: .read),
+              let entry = archive.first(where: { $0.path.hasSuffix(".app/Info.plist") }) else {
+            return ""
+        }
+        var data = Data()
+        _ = try archive.extract(entry) { data.append($0) }
+        guard let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              let identifier = plist["CFBundleIdentifier"] as? String else { return "" }
+        return identifier
+    }
+
+    /// 砸壳解密：把加密 IPA 解密成可重签的明文包。
+    private func runDecrypt(_ file: StoreDownloadedFile) async {
+        decryptRunning = true
+        defer { decryptRunning = false }
+        do {
+            let outcome = try await Task.detached(priority: .utility) {
+                try SLFairPlayDecryptor.decrypt(ipaURL: file.fileURL,
+                                                isCancelled: { Task.isCancelled },
+                                                report: { progress in
+                                                    Task { @MainActor in self.decryptProgress = progress }
+                                                },
+                                                log: { line in
+                                                    Task { @MainActor in self.decryptLog.append(line) }
+                                                })
+            }.value
+            model.banner = outcome.partial
+                ? "解密完成（部分文件失败）：\(outcome.outputURL.lastPathComponent)"
+                : "解密完成：\(outcome.outputURL.lastPathComponent)"
+            decryptTarget = nil
+        } catch {
+            model.banner = "解密失败：\(error.localizedDescription)"
         }
     }
 

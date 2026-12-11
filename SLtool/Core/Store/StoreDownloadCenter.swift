@@ -161,6 +161,10 @@ final class StoreDownloadCenter: ObservableObject {
                 job.result = result
                 job.error = nil
             }
+            // IPA 与 sidecar 已落盘，立即刷新已下载列表。
+            // 之前只靠视图 .task 在页面出现时扫一次，用户在别的页面下载完
+            // 再切过来看到的是旧列表，必须手点「刷新」才出现新文件。
+            StoreDownloadLibrary.shared.reload()
             if StoreSettingsStore.shared.settings.autoInstall {
                 Task { @MainActor in
                     do {
