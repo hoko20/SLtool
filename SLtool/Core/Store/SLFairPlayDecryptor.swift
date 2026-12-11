@@ -136,7 +136,7 @@ enum SLFairPlayDecryptor {
     static func decrypt(ipaURL: URL,
                         isCancelled: () -> Bool = { false },
                         report: (SLDecryptProgress) -> Void = { _ in },
-                        log: (SLDecryptLine) -> Void = { _ in }) throws -> Outcome {
+                        log: @escaping (SLDecryptLine) -> Void = { _ in }) throws -> Outcome {
         lock.lock()
         guard !active else { lock.unlock(); throw Failure.busy }
         active = true
