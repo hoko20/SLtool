@@ -67,15 +67,59 @@ enum SLFairPlayDecryptor {
 
     // MARK: - 环境
 
-    /// App Group 共享容器。SLtool 的签名固定带 group.com.hoko20.SLtool。
+    /// App Group 共享容器。fairplayd 只认 group 容器，且签名后实际生效的 ID
+    /// 是 `group.<TeamID>.com.hoko20.SLtool`（免费账号强制团队前缀），
+    /// 与未签名 entitlements 里的 `group.com.hoko20.SLtool` 不同。
+    /// 依次尝试所有候选：先从 embedded profile 读出真实 group，再退回两个已知值。
     static func groupContainer() -> URL? {
         let fm = FileManager.default
-        guard let group = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.hoko20.SLtool") else {
-            return nil
+        let candidates = groupCandidates()
+        for identifier in candidates {
+            guard let group = fm.containerURL(forSecurityApplicationGroupIdentifier: identifier) else { continue }
+            // 必须可写才算数：有的 ID 在 entitlements 里但没进 profile，
+            // containerURL 仍返回路径，写入却失败。
+            let root = group.appendingPathComponent("FairPlay", isDirectory: true)
+            if isWritable(root) { return root }
         }
-        let root = group.appendingPathComponent("FairPlay", isDirectory: true)
-        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
+        return nil
+    }
+
+    /// 当前签名可能授权的 group 标识（按优先级）。
+    private static func groupCandidates() -> [String] {
+        var result: [String] = []
+        // 1. embedded provisioning profile 里真实带的那条，最可靠。
+        if let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: profileURL),
+           let text = String(data: data, encoding: .isoLatin1) {
+            // plist 里 application-groups 是 <string>group.xxx</string>，直接正则提取。
+            let pattern = "group\\.[A-Za-z0-9.\\-_]*SLtool[A-Za-z0-9.\\-_]*"
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(text.startIndex..., in: text)
+                for match in regex.matches(in: text, range: range) {
+                    if let r = Range(match.range, in: text) {
+                        let value = String(text[r])
+                        if !result.contains(value) { result.append(value) }
+                    }
+                }
+            }
+        }
+        // 2. 本机签名 entitlements 的开发值。
+        let dev = "group.com.hoko20.SLtool"
+        if !result.contains(dev) { result.append(dev) }
+        return result
+    }
+
+    private static func isWritable(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            guard (try? fm.createDirectory(at: url, withIntermediateDirectories: true)) != nil else { return false }
+        }
+        let probe = url.appendingPathComponent(".fp-probe-\(UUID().uuidString)")
+        do {
+            try Data("ok".utf8).write(to: probe, options: .atomic)
+            try fm.removeItem(at: probe)
+            return true
+        } catch { return false }
     }
 
     static func decryptedDirectory() -> URL {

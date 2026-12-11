@@ -19,7 +19,7 @@ enum SLNativeInstaller {
 
     // MARK: - 数据结构
 
-    struct InstalledApp: Decodable, Equatable {
+    struct InstalledApp: Decodable, Equatable, Sendable {
         var installed = false
         var bundleID: String?
         var name: String?
@@ -44,7 +44,7 @@ enum SLNativeInstaller {
         }
     }
 
-    struct Outcome: Equatable {
+    struct Outcome: Equatable, Sendable {
         let upgraded: Bool
         let after: InstalledApp?
     }
@@ -55,7 +55,7 @@ enum SLNativeInstaller {
         case installing(Double)
     }
 
-    struct Failure: LocalizedError, Equatable {
+    struct Failure: LocalizedError, Equatable, Sendable {
         let stage: String
         let detail: String
         var errorDescription: String? { SLNativeInstaller.message(stage: stage, detail: detail) }
@@ -185,7 +185,7 @@ enum SLNativeInstaller {
                                 package: URL? = nil,
                                 metadata: Data? = nil) throws -> String {
         guard isAvailable else { throw Failure(stage: "unavailable", detail: "当前构建不包含原生安装组件") }
-        guard isSystemVersionSupported else { throw Failure(stage: "os", detail: "原生安装需要 iOS 17.4 及以上") }
+        guard isSystemVersionSupported() else { throw Failure(stage: "os", detail: "原生安装需要 iOS 17.4 及以上") }
         guard FileManager.default.fileExists(atPath: pairingFile.path) else {
             throw Failure(stage: "pairing_file", detail: "找不到配对文件，请重新导入")
         }

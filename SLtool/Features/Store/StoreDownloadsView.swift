@@ -380,7 +380,7 @@ struct StoreDownloadsView: View {
         }
         do {
             let pairingFile = try SLNativeInstaller.preparePairingFile(pairing.content)
-            let resolvedID = bundleID.isEmpty ? (try? bundleID(from: fileURL)) ?? "" : bundleID
+            let resolvedID = bundleID.isEmpty ? (try? readBundleID(from: fileURL)) ?? "" : bundleID
             model.banner = "\(name) 正在原生安装，请保持 LocalDevVPN 连接…"
             let outcome = try await SLNativeInstaller.install(package: fileURL,
                                                               bundleID: resolvedID,
@@ -398,7 +398,7 @@ struct StoreDownloadsView: View {
     }
 
     /// 从 IPA 的 Info.plist 读 Bundle ID（只在 sidecar 缺失时用）。
-    private func bundleID(from ipa: URL) throws -> String {
+    private func readBundleID(from ipa: URL) throws -> String {
         guard let archive = Archive(url: ipa, accessMode: .read),
               let entry = archive.first(where: { $0.path.hasSuffix(".app/Info.plist") }) else {
             return ""
