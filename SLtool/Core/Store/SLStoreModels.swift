@@ -6,7 +6,7 @@ import Foundation
 // 不引入 ipadn 那套深度耦合的类型体系。与签名账号、下载账号存储完全无关。
 
 /// 搜索平台。App Store 的 entity 与 limit 参数随平台变化。
-enum SLStorePlatform: String, CaseIterable, Identifiable {
+enum SLStorePlatform: String, Codable, CaseIterable, Identifiable, Hashable {
     case iphone, ipad, tv, mac
 
     var id: String { rawValue }
@@ -90,7 +90,7 @@ enum SLStoreQuery: Equatable {
     }
 }
 
-enum SLStoreChart: String, CaseIterable, Identifiable {
+enum SLStoreChart: String, Codable, CaseIterable, Identifiable, Hashable {
     case free, paid, grossing
 
     var id: String { rawValue }

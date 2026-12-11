@@ -60,7 +60,7 @@ final class SLStoreService {
             do {
                 let rows = try await jsonRows(url)
                 answered = true
-                let matches = rows.filter { $0["trackId"]?.description == id || $0["bundleId"] != nil }
+                let matches = rows.filter { Self.string($0["trackId"]) == id || $0["bundleId"] != nil }
                 let apps = matches.map(Self.mapApp).filter { !$0.id.isEmpty }
                 if !apps.isEmpty { return Self.dedup(apps) }
             } catch is CancellationError {
