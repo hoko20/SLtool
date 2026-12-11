@@ -346,8 +346,17 @@ final class SLStoreDownloadEngine {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw DownloadError.message("下载 IPA 失败（HTTP \(code)）")
         }
-        guard let handle = try? FileHandle(forWritingTo: temp) else {
-            throw DownloadError.message("无法写入下载文件")
+        // 关键修复：FileHandle(forWritingTo:) 要求文件必须已存在。此前只创建了目录、
+        // 从未创建 temp 文件，导致每次下载在写第一个字节前就抛「无法写入下载文件」。
+        // 先落一个空文件再打开句柄；创建失败给出明确原因（多为磁盘空间/权限）。
+        guard fm.createFile(atPath: temp.path, contents: nil) else {
+            throw DownloadError.message("无法创建下载临时文件，请检查设备剩余空间后重试")
+        }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forWritingTo: temp)
+        } catch {
+            throw DownloadError.message("无法写入下载文件：\(error.localizedDescription)")
         }
 
         let total = expectedSize > 0 ? expectedSize : (http.expectedContentLength > 0 ? http.expectedContentLength : 0)
@@ -356,10 +365,11 @@ final class SLStoreDownloadEngine {
         buffer.reserveCapacity(64 * 1024)
         do {
             // AsyncBytes 的元素是 UInt8，按 64KB 分块写盘，避免逐字节 IO。
+            // 取消检查放在分块边界（约 900 次而非 5700 万次），大文件下载不再被逐字节检查拖慢。
             for try await byte in bytes {
-                try Task.checkCancellation()
                 buffer.append(byte)
                 if buffer.count >= 64 * 1024 {
+                    try Task.checkCancellation()
                     try handle.write(contentsOf: buffer)
                     received += Int64(buffer.count)
                     buffer.removeAll(keepingCapacity: true)
@@ -367,16 +377,24 @@ final class SLStoreDownloadEngine {
                     else { onProgress?(nil) }
                 }
             }
+            try Task.checkCancellation()
             if !buffer.isEmpty {
                 try handle.write(contentsOf: buffer)
                 received += Int64(buffer.count)
             }
             try? handle.close()
+        } catch is CancellationError {
+            try? handle.close()
+            throw DownloadError.cancelled
         } catch {
             try? handle.close()
-            throw error
+            throw DownloadError.message("写入下载文件失败（已接收 \(received) 字节）：\(error.localizedDescription)")
         }
         guard received > 0 else { throw DownloadError.message("下载的文件为空") }
+        // 大小明显不符时提前失败，避免把一个截断包当成 IPA 注入后落盘。
+        if total > 0, received < total / 2 {
+            throw DownloadError.message("下载不完整（预期 \(total) 字节，实际 \(received) 字节），请重试")
+        }
 
         // 落盘前先搬到稳定临时名（defer 只删 .download，不误删）
         let staged = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).staged")

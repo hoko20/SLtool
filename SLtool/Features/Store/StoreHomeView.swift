@@ -140,6 +140,9 @@ struct StoreHomeView: View {
                 Button { path.append(StoreRoute.testFlight) } label: {
                     actionTile(icon: "airplane", title: "TestFlight", detail: "实验性", tint: Color(red: 0.20, green: 0.62, blue: 0.92))
                 }
+                Button { path.append(StoreRoute.purchased) } label: {
+                    actionTile(icon: "bag.fill", title: "已购项目", detail: "含已下架 App", tint: Color(red: 0.85, green: 0.48, blue: 0.20))
+                }
             }
             .buttonStyle(.plain)
         }

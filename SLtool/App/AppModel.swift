@@ -2319,6 +2319,7 @@ final class AppModel: ObservableObject {
         case .storeIPAs: return AppPaths.sizeOfDirectory(AppPaths.storeIPAs)
         case .storeMetadata: return AppPaths.sizeOfDirectory(AppPaths.storeMetadata)
         case .storeIcons: return AppPaths.sizeOfDirectory(AppPaths.storeIcons)
+        case .storeOwned: return fileSize(Store.shared.url(for: "store-owned-apps"))
         case .storeTestFlight: return AppPaths.sizeOfDirectory(AppPaths.storeTestFlight)
         case .storeDecrypt: return AppPaths.sizeOfDirectory(AppPaths.storeDecrypt)
         }
@@ -2330,7 +2331,7 @@ final class AppModel: ObservableObject {
     enum CacheItem: String, CaseIterable, Identifiable {
         case ipa, container, staging, work, logs, anisette, anisetteServers, certificate, pairing
         case audioConvert, voiceCache
-        case storeIPAs, storeMetadata, storeIcons, storeTestFlight, storeDecrypt
+        case storeIPAs, storeMetadata, storeIcons, storeOwned, storeTestFlight, storeDecrypt
 
         var id: String { rawValue }
 
@@ -2350,6 +2351,7 @@ final class AppModel: ObservableObject {
             case .storeIPAs: return "商店下载的包"
             case .storeMetadata: return "商店元数据"
             case .storeIcons: return "商店图标缓存"
+            case .storeOwned: return "已购项目列表缓存"
             case .storeTestFlight: return "TestFlight 缓存"
             case .storeDecrypt: return "解密记录与结果"
             }
@@ -2371,6 +2373,7 @@ final class AppModel: ObservableObject {
             case .storeIPAs: return "商店下载的历史版本 / 已购 / TestFlight 安装包。清理后再次下载会重新联网，下载账号不受影响。"
             case .storeMetadata: return "版本列表、应用详情等，清理后自动重新拉取，不丢登录状态。"
             case .storeIcons: return "商店应用图标缓存，清理后再次浏览时重新下载。"
+            case .storeOwned: return "已购项目列表缓存。清理后进「商店 → 已购项目」重新同步即可，不丢登录状态。"
             case .storeTestFlight: return "TestFlight 测试应用资料与令牌缓存，清理后重新拉取。"
             case .storeDecrypt: return "FairPlay 解密记录与结果。清理后解密历史会清空，不影响已安装的 App。"
             }
@@ -2392,6 +2395,7 @@ final class AppModel: ObservableObject {
             case .storeIPAs: return "doc.zipper"
             case .storeMetadata: return "info.circle"
             case .storeIcons: return "square.grid.2x2"
+            case .storeOwned: return "bag.fill"
             case .storeTestFlight: return "airplane"
             case .storeDecrypt: return "lock.open"
             }
@@ -2458,6 +2462,7 @@ final class AppModel: ObservableObject {
         case .storeIPAs: try? FileManager.default.removeItem(at: AppPaths.storeIPAs)
         case .storeMetadata: try? FileManager.default.removeItem(at: AppPaths.storeMetadata)
         case .storeIcons: try? FileManager.default.removeItem(at: AppPaths.storeIcons)
+        case .storeOwned: Store.shared.remove("store-owned-apps")
         case .storeTestFlight: try? FileManager.default.removeItem(at: AppPaths.storeTestFlight)
         case .storeDecrypt: try? FileManager.default.removeItem(at: AppPaths.storeDecrypt)
         }
