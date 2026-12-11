@@ -98,7 +98,7 @@ struct StoreHomeView: View {
                     .tint(SLTheme.accent)
 
                     if accountStore.isSignedIn {
-                        Button { path.append(.purchased) } label: {
+                        Button { path.append(StoreRoute.purchased) } label: {
                             Label("已购项目", systemImage: "bag")
                                 .font(.system(size: 12.5, weight: .medium))
                         }
@@ -116,13 +116,13 @@ struct StoreHomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             SLSectionTitle(text: "功能")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                Button { path.append(.search("")) } label: {
+                Button { path.append(StoreRoute.search("")) } label: {
                     actionTile(icon: "magnifyingglass", title: "搜索应用", detail: "名称 / App ID / 链接", tint: SLTheme.accent)
                 }
-                Button { path.append(.delisted) } label: {
+                Button { path.append(StoreRoute.delisted) } label: {
                     actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
                 }
-                Button { path.append(.testFlight) } label: {
+                Button { path.append(StoreRoute.testFlight) } label: {
                     actionTile(icon: "airplane", title: "TestFlight", detail: "实验性", tint: Color(red: 0.20, green: 0.62, blue: 0.92))
                 }
             }
@@ -170,7 +170,7 @@ struct StoreHomeView: View {
     private func performSearch() {
         let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        path.append(.search(text))
+        path.append(StoreRoute.search(text))
     }
 
     // MARK: - 地区/平台
@@ -208,7 +208,7 @@ struct StoreHomeView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
-            Button { path.append(.chart(chart, country, platform)) } label: {
+            Button { path.append(StoreRoute.chart(chart, country, platform)) } label: {
                 HStack {
                     Text("查看完整榜单").font(.system(size: 13, weight: .medium))
                     Spacer()
