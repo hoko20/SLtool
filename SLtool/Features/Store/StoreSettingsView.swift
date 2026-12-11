@@ -13,9 +13,14 @@ struct StoreSettingsView: View {
     @State private var runtimeMessage: String?
     @State private var showResetConfirm = false
 
-    private var settings: StoreSettings {
-        get { settingsStore.settings }
-        set { settingsStore.settings = newValue }
+    private var settings: StoreSettings { settingsStore.settings }
+
+    /// escaping 闭包（Picker/Stepper/onChange）里不能直接改 struct View 的计算属性，
+    /// 统一走这个基于引用语义的更新入口。
+    private func update(_ mutate: (inout StoreSettings) -> Void) {
+        var value = settingsStore.settings
+        mutate(&value)
+        settingsStore.settings = value
     }
 
     var body: some View {
@@ -76,7 +81,7 @@ struct StoreSettingsView: View {
                         .font(.system(size: 12))
                         .padding(10)
                         .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .onChange(of: urlDraft) { _, newValue in settings.runtimeURL = newValue }
+                        .onChange(of: urlDraft) { _, newValue in update { $0.runtimeURL = newValue } }
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -88,7 +93,7 @@ struct StoreSettingsView: View {
                         .font(.system(size: 11.5))
                         .padding(10)
                         .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .onChange(of: shaDraft) { _, newValue in settings.runtimeSHA256 = newValue }
+                        .onChange(of: shaDraft) { _, newValue in update { $0.runtimeSHA256 = newValue } }
                     Text("填入后下载会校验文件完整性，防止下载损坏或地址被替换。")
                         .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                 }
@@ -159,7 +164,7 @@ struct StoreSettingsView: View {
 
                 Picker("默认地区", selection: Binding(
                     get: { settings.country },
-                    set: { settings.country = $0 }
+                    set: { value in update { $0.country = value } }
                 )) {
                     ForEach(SLStoreService.countries, id: \.code) { item in
                         Text(item.name).tag(item.code)
@@ -168,30 +173,30 @@ struct StoreSettingsView: View {
 
                 Picker("默认平台", selection: Binding(
                     get: { settings.platform },
-                    set: { settings.platform = $0 }
+                    set: { value in update { $0.platform = value } }
                 )) {
                     ForEach(SLStorePlatform.allCases) { p in Text(p.title).tag(p) }
                 }
 
                 Stepper("失败重试：\(settings.retryCount) 次", value: Binding(
                     get: { settings.retryCount },
-                    set: { settings.retryCount = $0 }
+                    set: { value in update { $0.retryCount = value } }
                 ), in: 0...5)
 
                 Stepper("请求超时：\(settings.timeoutSeconds) 秒", value: Binding(
                     get: { settings.timeoutSeconds },
-                    set: { settings.timeoutSeconds = $0 }
+                    set: { value in update { $0.timeoutSeconds = value } }
                 ), in: 10...120, step: 5)
 
                 Toggle("仅 Wi-Fi 下载", isOn: Binding(
                     get: { settings.wifiOnly },
-                    set: { settings.wifiOnly = $0 }
+                    set: { value in update { $0.wifiOnly = value } }
                 ))
                 .font(.system(size: 13))
 
                 Toggle("下载后自动安装", isOn: Binding(
                     get: { settings.autoInstall },
-                    set: { settings.autoInstall = $0 }
+                    set: { value in update { $0.autoInstall = value } }
                 ))
                 .font(.system(size: 13))
 
