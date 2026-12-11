@@ -149,8 +149,7 @@ final class SLVersionService {
                          scalar(record["CFBundleVersion"]), scalar(record["build"])]
                 .compactMap { $0 }
                 .first(where: { value in
-                    guard let value, !value.isEmpty else { return false }
-                    return value != version && value != rawID
+                    !value.isEmpty && value != version && value != rawID
                 }) ?? ""
             result.append(SLStoreVersion(
                 id: rawID,

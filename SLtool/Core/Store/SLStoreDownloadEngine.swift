@@ -169,13 +169,21 @@ private final class SLIPADownloadDelegate: NSObject, URLSessionDownloadDelegate 
 private final class SLURLSessionTaskBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionDownloadTask?
+    private var cancelRequested = false
 
     func set(_ task: URLSessionDownloadTask) {
-        lock.lock(); self.task = task; lock.unlock()
+        lock.lock()
+        self.task = task
+        let shouldCancel = cancelRequested
+        lock.unlock()
+        if shouldCancel { task.cancel() }
     }
 
     func cancel() {
-        lock.lock(); let task = self.task; lock.unlock()
+        lock.lock()
+        cancelRequested = true
+        let task = self.task
+        lock.unlock()
         task?.cancel()
     }
 }
