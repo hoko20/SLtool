@@ -234,6 +234,14 @@ enum SLAppleAuthentication {
         return .other
     }
 
+    /// Apple 在提交 2FA 验证码时偶发返回的业务临时码：同样的请求再发一次通常就通过。
+    /// 真机实测：首次返回 5005，用户手动再点一次登录即成功，因此这里统一自动重试。
+    private static let transientFailureTypes: Set<String> = ["5002", "5005"]
+    private static func isTransientFailure(_ raw: [String: Any]) -> Bool {
+        transientFailureTypes.contains(plistString(raw["failureType"])
+            .trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     @MainActor
     static func authenticate(endpoint: URL, body: Data, headers: [String: String] = [:],
         makeHeaders: (() async throws -> [String: String])? = nil,
@@ -241,7 +249,8 @@ enum SLAppleAuthentication {
         pause: () async throws -> Void = { try await Task.sleep(nanoseconds: 1_000_000_000) },
         report: (String) -> Void) async throws -> ([String: Any], HTTPURLResponse) {
         guard isEndpoint(endpoint) else { throw SLToolError.message("Apple 登录地址无效") }
-        for attempt in 1...2 {
+        let maxAttempts = 3
+        for attempt in 1...maxAttempts {
             try Task.checkCancellation()
             let requestHeaders = try await (makeHeaders?() ?? headers)
             let data: Data
@@ -251,7 +260,7 @@ enum SLAppleAuthentication {
             } catch {
                 let status = (error as? SLHTTPStatusError)?.code
                 report("stage=authentication; request=\(attempt); " + (status.map { "http=\($0)" } ?? errorCode(error)))
-                if attempt == 1, let status, status == 403 || status == 404 || (500...599).contains(status) {
+                if attempt < maxAttempts, let status, status == 403 || status == 404 || (500...599).contains(status) {
                     try await pause(); continue
                 }
                 throw error
@@ -259,10 +268,17 @@ enum SLAppleAuthentication {
             let format = kind(data)
             report("stage=authentication; request=\(attempt); http=\(response.statusCode); format=\(format.rawValue); bytes=\(data.count)")
             if response.statusCode == 200 {
-                if format == .plist, let raw = try? SLApplePropertyList.dictionary(data) { return (raw, response) }
+                if format == .plist, let raw = try? SLApplePropertyList.dictionary(data) {
+                    // 5005/5002 是临时失败，保持同一份 body 重试（等价于用户再点一次登录）。
+                    if attempt < maxAttempts, Self.isTransientFailure(raw) {
+                        report("stage=authentication; request=\(attempt); transient=\(plistString(raw["failureType"])); retry")
+                        try await pause(); continue
+                    }
+                    return (raw, response)
+                }
                 if storeMachineAction(raw: [:], response: response) != nil { return ([:], response) }
             }
-            if attempt == 1, response.statusCode == 200 || response.statusCode == 204 {
+            if attempt < maxAttempts, response.statusCode == 200 || response.statusCode == 204 {
                 try await pause(); continue
             }
             throw SLToolError.message("Apple 未返回有效的登录数据，请稍后重试或切换网络。")

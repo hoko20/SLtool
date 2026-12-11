@@ -67,7 +67,7 @@ struct StoreSignInView: View {
                     Image(systemName: "info.circle.fill").foregroundStyle(SLTheme.accent)
                     Text("这是下载账号").font(.system(size: 13, weight: .semibold))
                 }
-                Text("用于从 Apple 商店搜索、下载 IPA。与「设置 → 账号与授权」里的签名账号是两套独立体系，互不干扰。登录一次长期复用，不容易过期。")
+                Text("用于从 Apple 商店搜索、下载 IPA。与「设置 → 账号与授权」里的签名账号是两套独立体系，互不干扰。登录一次长期复用，不容易过期。登录后可到「管理账号 → 导出凭证文件」备份，换机或重装时导入即可免验证码恢复登录态。")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

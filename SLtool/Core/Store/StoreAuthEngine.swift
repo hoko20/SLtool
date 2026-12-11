@@ -218,6 +218,14 @@ final class StoreAuthEngine {
         return value
     }
 
+    /// 从凭证备份恢复设备 GUID，让 Apple 看到与导出时相同的设备身份，避免会话被判为换机而失效。
+    /// 非法值直接忽略，不破坏现有 GUID。
+    static func restoreDeviceGUID(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard trimmed.count == 12, trimmed.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+        UserDefaults.standard.set(trimmed, forKey: guidKey)
+    }
+
     /// 登录诊断信息（脱敏，只有阶段与安全 token），便于失败排查。
     private(set) var loginDiagnostic = ""
 

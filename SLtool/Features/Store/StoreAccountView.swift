@@ -58,7 +58,7 @@ struct StoreAccountView: View {
                 } header: {
                     Text("添加与备份")
                 } footer: {
-                    Text("导出的文件包含 dsid 与会话令牌，等同于账号钥匙，不要发给他人。")
+                    Text("导出文件包含 dsid、会话 Cookie 与设备身份，换机/重装后导入即可恢复登录态，通常无需重新输入验证码。等同于账号钥匙，不要发给他人。")
                         .font(.system(size: 11))
                 }
             }
@@ -128,11 +128,11 @@ struct StoreAccountView: View {
     }
 
     private func prepareExport() {
-        let accounts = store.exportAccounts()
-        guard !accounts.isEmpty else { return }
+        guard !store.accounts.isEmpty else { return }
         do {
-            let data = try JSONEncoder.sl.encode(accounts)
-            let url = AppPaths.storeWork.appendingPathComponent("download-accounts.json")
+            // 用完整备份格式：账号 + 设备 GUID，导入后可免验证码直接复用登录态。
+            let data = try store.exportBackupData()
+            let url = AppPaths.storeWork.appendingPathComponent("SLtool-download-accounts.json")
             try data.write(to: url, options: .atomic)
             exportURL = url
         } catch {
@@ -148,9 +148,8 @@ struct StoreAccountView: View {
             defer { url.stopAccessingSecurityScopedResource() }
             do {
                 let data = try Data(contentsOf: url)
-                let accounts = try JSONDecoder.sl.decode([StoreAccount].self, from: data)
-                let added = try store.importAccounts(accounts)
-                toast = "已导入 \(accounts.count) 个账号（新增 \(added)）"
+                let added = try store.importBackupData(data)
+                toast = "已导入凭证（新增 \(added) 个账号），登录态已恢复"
             } catch {
                 model.banner = "导入失败：\(error.localizedDescription)"
             }

@@ -21,6 +21,15 @@ struct StoreAccount: Codable, Identifiable, Equatable {
     var storeFront: String      // 两位/三位商店地区码
     var fullStoreFront: String
 
+    /// 导出备份结构：除账号列表外带上设备 GUID，便于重装/换机后恢复完整登录态，避免重新输入验证码。
+    /// 同时兼容旧版「纯数组」备份：导入时优先按本结构解码，失败再退回数组。
+    struct Backup: Codable {
+        var schema: Int = 1
+        var exportedAt: String = ""
+        var deviceGUID: String = ""
+        var accounts: [StoreAccount] = []
+    }
+
     /// 有可用的商店会话才算「已登录」。导入的占位账号凭据为空，需先登录。
     var hasValidSession: Bool {
         !dsid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -193,6 +202,34 @@ final class StoreAccountStore: ObservableObject {
     /// 导出凭证（供备份用）。包含敏感令牌，调用方需自行加密。
     func exportAccounts() -> [StoreAccount] { accounts }
 
+    /// 导出完整备份数据：账号 + 设备 GUID + schema，供「导入即恢复登录态」使用。
+    /// 包含 dsid / passwordToken / cookie / 设备身份，导入后通常无需重新输入验证码。
+    func exportBackupData() throws -> Data {
+        let backup = StoreAccount.Backup(
+            schema: 1,
+            exportedAt: ISO8601DateFormatter().string(from: Date()),
+            deviceGUID: StoreAuthEngine.deviceGUID,
+            accounts: accounts
+        )
+        return try JSONEncoder.sl.encode(backup)
+    }
+
+    /// 导入凭证文件：兼容两种格式。
+    ///   · 新版备份对象（含 deviceGUID）：同时恢复账号与设备身份；
+    ///   · 旧版纯账号数组：只恢复账号。
+    /// 合并进现有账号，同 Apple ID 覆盖；返回新增账号数。
+    @discardableResult
+    func importBackupData(_ data: Data) throws -> Int {
+        let incoming: [StoreAccount]
+        if let backup = try? JSONDecoder.sl.decode(StoreAccount.Backup.self, from: data) {
+            incoming = backup.accounts
+            if !backup.deviceGUID.isEmpty { StoreAuthEngine.restoreDeviceGUID(backup.deviceGUID) }
+        } else {
+            incoming = try JSONDecoder.sl.decode([StoreAccount].self, from: data)
+        }
+        return try importAccounts(incoming)
+    }
+
     /// 导入凭证文件：合并进现有账号，同 Apple ID 覆盖。
     @discardableResult
     func importAccounts(_ incoming: [StoreAccount]) throws -> Int {
@@ -201,7 +238,10 @@ final class StoreAccountStore: ObservableObject {
         for account in incoming {
             let normalized = StoreAccount.normalized(account.id)
             if let index = updated.firstIndex(where: { StoreAccount.normalized($0.id) == normalized }) {
-                updated[index] = account
+                // 若导入项会话无效而本地已有可用会话，保留本地有效的，避免把有效账号覆盖成占位账号。
+                if account.hasValidSession || !updated[index].hasValidSession {
+                    updated[index] = account
+                }
             } else {
                 updated.insert(account, at: 0)
                 added += 1
