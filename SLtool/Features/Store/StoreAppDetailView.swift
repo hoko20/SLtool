@@ -23,6 +23,7 @@ struct StoreAppDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 infoCard
+                primaryDownloadCard
                 downloadStatusCard
                 versionsSection
             }
@@ -82,6 +83,48 @@ struct StoreAppDetailView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(6)
                 }
+            }
+        }
+    }
+
+    /// 主下载入口：独立于历史版本列表，任何情况下都能下载当前/最新版本。
+    /// 历史版本解析失败也不会导致「没有下载按钮」。
+    private var primaryDownloadCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.app.fill").foregroundStyle(SLTheme.accent)
+                    Text("下载应用").font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 4)
+                    if !app.version.isEmpty {
+                        SLBadge(text: app.version, color: SLTheme.accent)
+                    }
+                }
+                Text(accountStore.isSignedIn
+                     ? "用当前下载账号获取 IPA，签名/续签账号不受影响。"
+                     : "下载 IPA 需先登录下载账号（商店页 → 登录下载账号）。浏览与查看版本无需登录。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    Task { await downloadCurrent() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if downloadingVersion != nil {
+                            ProgressView().tint(.white)
+                        } else {
+                            Label("下载当前版本", systemImage: "arrow.down.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 10)
+                    .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(downloadingVersion != nil)
             }
         }
     }
@@ -165,13 +208,18 @@ struct StoreAppDetailView: View {
                 SLCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(versionError).font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("完整版本列表需要商店账号；登录后可重新获取。")
+                        Text("版本列表来自 App Store 公开页面，可能临时不可用；上面的「下载当前版本」不受影响。")
                             .font(.system(size: 11)).foregroundStyle(.tertiary)
                     }
                 }
             } else if versions.isEmpty && !loadingVersions {
                 SLCard {
-                    Text("暂未获取到历史版本").font(.system(size: 12)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Apple 未返回可解析的历史版本，可直接用上方按钮下载当前版本。")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text("如需指定旧版本，可在搜索框输入「App ID 版本ID」。")
+                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    }
                 }
             } else {
                 SLCard {
@@ -237,20 +285,34 @@ struct StoreAppDetailView: View {
         versionError = nil
         defer { loadingVersions = false }
         do {
-            versions = try await SLStoreService.shared.versions(appID: app.id)
+            // 用当前 App 所在地区的商店页面抓取，命中率高于固定 cn。
+            let country = StoreSettingsStore.shared.settings.country
+            versions = try await SLStoreService.shared.versions(appID: app.id, country: country)
+            versionError = nil
         } catch {
             versionError = error.localizedDescription
         }
     }
 
-    /// 下载 IPA：真实走 SAP 设备验证 + Apple 商店下载链。
+    /// 下载当前/最新版本（版本列表缺失时的主入口）。
+    private func downloadCurrent() async {
+        await performDownload(versionID: nil, busyID: "__current__")
+    }
+
+    /// 下载指定历史版本。
     private func download(version: SLStoreVersion) async {
+        let versionID = version.id == app.externalVersionID ? nil : version.id
+        await performDownload(versionID: versionID, busyID: version.id)
+    }
+
+    /// 下载 IPA：真实走 SAP 设备验证 + Apple 商店下载链。
+    private func performDownload(versionID: String?, busyID: String) async {
         guard accountStore.isSignedIn, let account = accountStore.active else {
             downloadError = "请先在「商店」页登录下载账号，再下载 IPA"
             return
         }
         guard account.hasValidSession else {
-            downloadError = "下载账号会话已过期，请到「账号与授权」重新登录后再下载"
+            downloadError = "下载账号会话已失效，请到「下载账号」重新登录或导入凭证后再下载"
             return
         }
 
@@ -258,12 +320,10 @@ struct StoreAppDetailView: View {
         downloadError = nil
         downloadProgress = nil
         downloadStage = "准备下载"
-        downloadingVersion = version.id
+        downloadingVersion = busyID
         defer { downloadingVersion = nil }
 
         do {
-            // 历史版本传 externalVersionID；最新版本用 app 上带的 ID。
-            let versionID = version.id == app.externalVersionID ? nil : version.id
             let result = try await SLStoreDownloadEngine.shared.download(
                 appID: app.id,
                 versionID: versionID,
