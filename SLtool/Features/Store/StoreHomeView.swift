@@ -5,13 +5,15 @@ import SwiftUI
 struct StoreHomeView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var accountStore = StoreAccountStore.shared
+    @StateObject private var settingsStore = StoreSettingsStore.shared
 
     @State private var searchText = ""
-    @State private var country = "CN"
-    @State private var platform: SLStorePlatform = .iphone
+    @State private var country = StoreSettingsStore.shared.settings.country
+    @State private var platform: SLStorePlatform = StoreSettingsStore.shared.settings.platform
     @State private var chart: SLStoreChart = .free
     @State private var showAccountSheet = false
     @State private var showLogin = false
+    @State private var showSettings = false
     @State private var path = NavigationPath()
 
     var body: some View {
@@ -29,6 +31,16 @@ struct StoreHomeView: View {
             .background(SLTheme.background)
             .navigationTitle("商店")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("商店设置")
+                }
+            }
             .navigationDestination(for: StoreRoute.self) { route in
                 destination(for: route)
             }
@@ -37,6 +49,9 @@ struct StoreHomeView: View {
             }
             .sheet(isPresented: $showLogin) {
                 StoreSignInView().environmentObject(model)
+            }
+            .sheet(isPresented: $showSettings) {
+                StoreSettingsView()
             }
         }
     }

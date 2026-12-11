@@ -26,7 +26,18 @@ struct StoreSignInView: View {
                             Text(errorMessage).font(.system(size: 12)).foregroundStyle(SLTheme.danger)
                         }
                     }
-                    if !StoreAuthEngine.sapRuntimeURL.isEmpty && !StoreAuthEngine.runtimeReady {
+                    if StoreAuthEngine.sapRuntimeURL.isEmpty {
+                        SLCard {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(SLTheme.warning)
+                                    Text("尚未配置验证组件地址").font(.system(size: 12, weight: .semibold))
+                                }
+                                Text("请到「商店 → 右上角设置 → 验证组件地址」填写 zip 直链后再登录。")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                        }
+                    } else if !StoreAuthEngine.runtimeReady {
                         SLCard {
                             HStack(spacing: 8) {
                                 Image(systemName: "arrow.down.circle").foregroundStyle(SLTheme.warning)
