@@ -118,28 +118,24 @@ final class SLStoreService {
 
     // MARK: - 历史版本
 
-    /// 历史版本列表。读取当前地区 App Store 详情页内嵌的 serialized-server-data JSON，
-    /// 兼容旧版页面的版本片段。解析不到返回空数组；UI 有独立的「下载当前版本」按钮，不受影响。
+    /// 历史版本列表。对齐 ipadn：走用户配置的公开 JSON 来源（默认 Timbrd / Bilin / iosdump），
+    /// 多源并发合并 + 缓存，不再抓 Apple 网页（网页本身没有完整历史版本数据）。
+    /// country 保留以兼容调用方，来源接口与地区无关。
     func versions(appID: String, country: String = "CN") async throws -> [SLStoreVersion] {
-        // 对齐 ipadn：只请求当前地区一次，不走 4 个地区重复抓 2MB 页面（高内存 + 慢）。
-        // 版本历史缺失不阻断下载，UI 有独立的「下载当前版本」入口。
-        let url = try endpoint("https://apps.apple.com/\(country.lowercased())/app/id\(appID)", items: [])
-        let data = try await fetch(url, maxBytes: 3 * 1024 * 1024)
-        guard let html = String(data: data, encoding: .utf8) else { return [] }
-        return Self.parseVersions(from: html)
+        _ = country
+        return try await SLVersionService.shared.versions(
+            appID: appID, sources: SLVersionSourceStore.shared.sources
+        )
     }
 
     // MARK: - 底层请求（带超时，走系统 URLSession）
 
-    private func fetch(_ url: URL, timeout: TimeInterval = 15, maxBytes: Int? = nil) async throws -> Data {
+    private func fetch(_ url: URL, timeout: TimeInterval = 15) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw SLStoreError.network("HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)")
-        }
-        if let maxBytes, data.count > maxBytes {
-            throw SLStoreError.network("页面过大，跳过解析")
         }
         return data
     }
@@ -233,95 +229,6 @@ final class SLStoreService {
     private static func dedup(_ apps: [SLStoreApp]) -> [SLStoreApp] {
         var seen = Set<String>()
         return apps.filter { seen.insert($0.id).inserted }
-    }
-
-    // MARK: - 历史版本解析
-
-    /// Apple 详情页把版本历史嵌在 <script id="serialized-server-data"> 的 JSON 里，
-    /// 结构随改版变化。这里递归遍历整棵 JSON，凡同时含「版本号」+「更新说明或日期」的节点
-    /// 就当作一条版本记录；同时保留旧版内嵌字符串片段的正则兜底。
-    private static func parseVersions(from html: String) -> [SLStoreVersion] {
-        var result: [SLStoreVersion] = []
-        var seen = Set<String>()
-
-        func append(_ version: String, id: String?, date: String, notes: String) {
-            let v = version.trimmingCharacters(in: .whitespacesAndNewlines)
-            // 版本号形如 1 / 1.2 / 1.2.3 / 1.2.3.4，排除内部 schema 版本之类的长串
-            guard !v.isEmpty, v.count <= 24,
-                  v.split(separator: ".").allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }),
-                  !seen.contains(v) else { return }
-            seen.insert(v)
-            let notesClean = notes.replacingOccurrences(of: "\\n", with: "\n")
-                .replacingOccurrences(of: "\\\"", with: "\"")
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            result.append(SLStoreVersion(
-                id: (id?.isEmpty == false ? id! : v),
-                version: v, date: date, releaseNotes: notesClean
-            ))
-        }
-
-        // 1) 新版：serialized-server-data JSON，递归找版本节点
-        // 对齐 ipadn：访问节点与深度都设上限，超大页面不会把内存/CPU 拖垮。
-        if let blob = extractSerializedData(html),
-           let obj = try? JSONSerialization.jsonObject(with: Data(blob.utf8)) {
-            var visited = 0
-            walkForVersions(obj, append: append, depth: 0, visited: &visited)
-        }
-
-        // 2) 旧版兜底：内嵌 "version":"x" ... "releaseNotes":"..." 片段
-        if result.isEmpty {
-            let pattern = #""version(?:String|Display)?":"([^"]{1,40})".{0,800}?"releaseNotes":"((?:[^"\\]|\\.)*)""#
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) {
-                let ns = html as NSString
-                for match in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
-                    guard match.numberOfRanges >= 3 else { continue }
-                    append(ns.substring(with: match.range(at: 1)), id: nil, date: "",
-                           notes: ns.substring(with: match.range(at: 2)))
-                }
-            }
-        }
-        return result
-    }
-
-    /// 抽取 serialized-server-data 脚本文本。
-    private static func extractSerializedData(_ html: String) -> String? {
-        let pattern = #"<script[^>]*id="serialized-server-data"[^>]*>(.*?)</script>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return nil }
-        let ns = html as NSString
-        guard let match = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges >= 2 else { return nil }
-        return ns.substring(with: match.range(at: 1))
-    }
-
-    /// 递归遍历 JSON：识别「版本号 + 更新说明/日期」的节点为历史版本条目。
-    /// 深度与访问节点数设上限（对齐 ipadn 的 40 / 50,000），避免超大页面高内存/卡顿。
-    private static func walkForVersions(_ value: Any, append: (String, String?, String, String) -> Void,
-                                        depth: Int, visited: inout Int) {
-        guard depth < 40, visited < 50_000 else { return }
-        visited += 1
-        switch value {
-        case let dict as [String: Any]:
-            let version = firstString(in: dict, keys: ["versionDisplay", "versionString", "version", "bundleVersion"])
-            let notes = firstString(in: dict, keys: ["releaseNotes", "whatsNew", "releaseNotesForCurrentVersion"])
-            let date = firstString(in: dict, keys: ["uploadDate", "releaseDate", "versionHistoryDate", "date"])
-            if version != nil, notes != nil || date != nil {
-                let vid = firstString(in: dict, keys: ["externalVersionId", "externalVersionID", "versionId"])
-                append(version!, vid, date ?? "", notes ?? "")
-            }
-            for child in dict.values { walkForVersions(child, append: append, depth: depth + 1, visited: &visited) }
-        case let array as [Any]:
-            for child in array { walkForVersions(child, append: append, depth: depth + 1, visited: &visited) }
-        default:
-            break
-        }
-    }
-
-    private static func firstString(in dict: [String: Any], keys: [String]) -> String? {
-        for key in keys {
-            if let value = dict[key] as? String, !value.isEmpty { return value }
-            if let value = dict[key] as? NSNumber { return value.stringValue }
-        }
-        return nil
     }
 }
 

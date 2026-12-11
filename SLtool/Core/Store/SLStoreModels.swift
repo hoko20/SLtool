@@ -112,7 +112,7 @@ enum SLStoreChart: String, Codable, CaseIterable, Identifiable, Hashable {
 }
 
 /// 一个历史版本条目。
-struct SLStoreVersion: Codable, Identifiable, Hashable {
+struct SLStoreVersion: Codable, Identifiable, Hashable, Sendable {
     var id: String          // version id
     var version: String
     var date: String

@@ -208,16 +208,16 @@ struct StoreAppDetailView: View {
                 SLCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(versionError).font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("版本列表来自 App Store 公开页面，可能临时不可用；上面的「下载当前版本」不受影响。")
+                        Text("历史版本来自公开来源，可能临时不可用。可到「商店设置 → 历史版本来源」检测并更换来源；上面的「下载当前版本」不受影响。")
                             .font(.system(size: 11)).foregroundStyle(.tertiary)
                     }
                 }
             } else if versions.isEmpty && !loadingVersions {
                 SLCard {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Apple 未返回可解析的历史版本，可直接用上方按钮下载当前版本。")
+                        Text("未获取到历史版本，可直接用上方按钮下载当前版本。")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("如需指定旧版本，可在搜索框输入「App ID 版本ID」。")
+                        Text("可在「商店设置 → 历史版本来源」启用更多来源或检测连通性；也可在搜索框输入「App ID 版本ID」指定旧版本。")
                             .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                     }
                 }
