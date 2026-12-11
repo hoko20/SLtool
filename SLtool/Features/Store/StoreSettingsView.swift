@@ -186,6 +186,7 @@ struct StoreSettingsView: View {
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(versionSourceStore.sources.count >= 8)
 
                     Button {
                         SLVersionService.shared.clearCache()
@@ -199,6 +200,7 @@ struct StoreSettingsView: View {
 
                 Button("恢复默认来源") {
                     versionSourceStore.reset()
+                    SLVersionService.shared.clearCache()
                     sourceCheckMessage = nil
                     editingSourceID = nil
                 }
@@ -209,42 +211,36 @@ struct StoreSettingsView: View {
 
     @ViewBuilder
     private func sourceRow(_ source: SLVersionSource) -> some View {
-        if let index = versionSourceStore.sources.firstIndex(where: { $0.id == source.id }) {
-            let expanded = editingSourceID == source.id
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Toggle(isOn: Binding(
-                        get: { versionSourceStore.sources[index].enabled },
-                        set: { value in updateSource(at: index) { $0.enabled = value } }
-                    )) {
-                        Text(source.name).font(.system(size: 12.5, weight: .medium))
-                    }
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-
+        let id = source.id
+        let expanded = editingSourceID == id
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Toggle(isOn: sourceBinding(id, \.enabled, fallback: source.enabled)) {
                     Text(source.name).font(.system(size: 12.5, weight: .medium))
+                }
+                .toggleStyle(.switch)
+                .labelsHidden()
 
-                    Spacer()
+                Text(source.name).font(.system(size: 12.5, weight: .medium))
 
-                    if !source.hasPlaceholder {
-                        Text("缺少占位符").font(.system(size: 10)).foregroundStyle(SLTheme.warning)
-                    }
+                Spacer()
 
-                    Button {
-                        withAnimation { editingSourceID = expanded ? nil : source.id }
-                    } label: {
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12))
-                    }
-                    .buttonStyle(.plain).tint(SLTheme.accent)
+                if !source.hasPlaceholder {
+                    Text("缺少占位符").font(.system(size: 10)).foregroundStyle(SLTheme.warning)
                 }
 
-                if expanded {
-                    VStack(alignment: .leading, spacing: 6) {
-                        TextField("https://.../{id}", text: Binding(
-                            get: { versionSourceStore.sources[index].urlTemplate },
-                            set: { value in updateSource(at: index) { $0.urlTemplate = value } }
-                        ))
+                Button {
+                    withAnimation { editingSourceID = expanded ? nil : id }
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain).tint(SLTheme.accent)
+            }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("https://.../{id}", text: sourceBinding(id, \.urlTemplate, fallback: source.urlTemplate))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -252,43 +248,48 @@ struct StoreSettingsView: View {
                         .padding(9)
                         .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                        HStack(spacing: 12) {
-                            TextField("容器键（可空）", text: Binding(
-                                get: { versionSourceStore.sources[index].containerKey },
-                                set: { value in updateSource(at: index) { $0.containerKey = value } }
-                            ))
+                    HStack(spacing: 12) {
+                        TextField("容器键（可空）", text: sourceBinding(id, \.containerKey, fallback: source.containerKey))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.system(size: 11.5))
                             .padding(9)
                             .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                            Toggle("旧→新排序", isOn: Binding(
-                                get: { versionSourceStore.sources[index].reverse },
-                                set: { value in updateSource(at: index) { $0.reverse = value } }
-                            ))
+                        Toggle("旧→新排序", isOn: sourceBinding(id, \.reverse, fallback: source.reverse))
                             .font(.system(size: 11.5))
-                        }
-
-                        Button(role: .destructive) {
-                            versionSourceStore.sources.remove(at: index)
-                        } label: {
-                            Label("删除此来源", systemImage: "trash")
-                                .font(.system(size: 11.5))
-                        }
-                        .buttonStyle(.bordered).controlSize(.small)
                     }
-                    .padding(.leading, 4)
+
+                    Button(role: .destructive) {
+                        // 先收起编辑态，再按 ID 删除：不用捕获会失效的下标，避免越界闪退。
+                        withAnimation {
+                            editingSourceID = nil
+                            versionSourceStore.remove(id: id)
+                        }
+                        SLVersionService.shared.clearCache()
+                        sourceCheckMessage = "来源已删除，版本缓存已清除"
+                    } label: {
+                        Label("删除此来源", systemImage: "trash")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
                 }
+                .padding(.leading, 4)
             }
         }
     }
 
-    private func updateSource(at index: Int, _ mutate: (inout SLVersionSource) -> Void) {
-        var all = versionSourceStore.sources
-        guard all.indices.contains(index) else { return }
-        mutate(&all[index])
-        versionSourceStore.sources = all
+    /// 绑定按稳定 ID 定位当前数组元素；即使列表在编辑中被删除/重排，也不会用到失效下标。
+    private func sourceBinding<V>(_ id: UUID, _ keyPath: WritableKeyPath<SLVersionSource, V>,
+                                   fallback: V) -> Binding<V> {
+        Binding(
+            get: {
+                versionSourceStore.sources.first(where: { $0.id == id })?[keyPath: keyPath] ?? fallback
+            },
+            set: { value in
+                versionSourceStore.update(id: id) { $0[keyPath: keyPath] = value }
+            }
+        )
     }
 
     private func addSource() {

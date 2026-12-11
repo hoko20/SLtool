@@ -26,6 +26,7 @@ final class SLStoreDownloadEngine {
 
     enum DownloadError: LocalizedError {
         case reauthenticationRequired
+        case verificationRequired
         case notOwned
         case cancelled
         case message(String)
@@ -33,9 +34,11 @@ final class SLStoreDownloadEngine {
         var errorDescription: String? {
             switch self {
             case .reauthenticationRequired:
-                return "Apple 账号需要重新验证，请到「账号与授权」重新登录后再下载。"
+                return "下载账号的登录已过期，请到「商店 → 下载账号 → 登录新账号」用同一 Apple ID 重新登录后再下载（签名账号不受影响）。"
+            case .verificationRequired:
+                return "下载账号需要验证码验证：请到「商店 → 下载账号 → 登录新账号」用同一 Apple ID 重新登录并完成验证码，再重试下载。"
             case .notOwned:
-                return "当前账号未拥有此应用。请先用该账号在系统 App Store 获取一次。"
+                return "当前下载账号未拥有此应用。请先用该账号在系统 App Store 获取一次。"
             case .cancelled: return "已取消下载"
             case .message(let m): return m
             }
@@ -160,12 +163,21 @@ final class SLStoreDownloadEngine {
         let failure = plistString(raw["failureType"])
         lastDiagnostic = "stage=dispatch; failure=\(failure.isEmpty ? "-" : failure); fallback=\(fallback)"
 
-        if Self.requiresReauthentication(raw) { throw DownloadError.reauthenticationRequired }
-        if Self.isSessionExpired(failure), refreshed { throw DownloadError.reauthenticationRequired }
+        if Self.requiresReauthentication(raw) { throw DownloadError.verificationRequired }
+        if Self.isSessionExpired(failure) {
+            // 2034/2042/1008 = 令牌过期或设备验证失效。对齐 ipadn 的 refresh：
+            // 用本地保存的 Apple ID 密码静默重登换令牌，成功只重试一次；失败再要求用户介入。
+            if refreshed { throw DownloadError.reauthenticationRequired }
+            let fresh = try await refreshSession(account)
+            return try await fetchAsset(appID: appID, versionID: versionID, account: fresh, guid: guid,
+                                        fallback: fallback, refreshed: true, purchased: purchased,
+                                        postPurchaseRetries: postPurchaseRetries)
+        }
 
         if failure == "9610" && !purchased {
             // 未持有许可：用当前有效会话领取免费许可，不触发重新登录。
-            guard let updated = try await acquireFreeApp(appID, account: account, guid: guid) else {
+            guard let updated = try await acquireFreeApp(appID, account: account, guid: guid,
+                                                         refreshed: refreshed) else {
                 throw DownloadError.notOwned
             }
             return try await fetchAsset(appID: appID, versionID: versionID, account: updated, guid: guid,
@@ -234,7 +246,8 @@ final class SLStoreDownloadEngine {
 
     /// 返回更新后的账号（可能含 storefront 纠正），nil 表示账号未持有许可（5002 视为已有许可，返回原账号）。
     private func acquireFreeApp(_ appID: String, account: StoreAccount, guid: String,
-                                arcade: Bool = false, recovered: Bool = false) async throws -> StoreAccount? {
+                                arcade: Bool = false, recovered: Bool = false,
+                                refreshed: Bool = false) async throws -> StoreAccount? {
         try Task.checkCancellation()
         let payload: [String: Any] = [
             "appExtVrsId": "0",
@@ -263,15 +276,21 @@ final class SLStoreDownloadEngine {
         if Self.isStoreSetupRequired(raw) {
             throw DownloadError.message("请先用此账号在系统 App Store 同意条款并完成账号确认，再回来下载。")
         }
-        if Self.requiresReauthentication(raw) { throw DownloadError.reauthenticationRequired }
+        if Self.requiresReauthentication(raw) { throw DownloadError.verificationRequired }
         if failure == "5002" { return account }  // 已有许可
         if plistString(raw["customerMessage"]) == "Subscription Required" {
             throw DownloadError.message("此应用需订阅 Apple Arcade 后才能下载。")
         }
         if failure == "2059" && !arcade {
-            return try await acquireFreeApp(appID, account: account, guid: guid, arcade: true, recovered: recovered)
+            return try await acquireFreeApp(appID, account: account, guid: guid, arcade: true,
+                                            recovered: recovered, refreshed: refreshed)
         }
-        if Self.isSessionExpired(failure) { throw DownloadError.reauthenticationRequired }
+        if Self.isSessionExpired(failure) {
+            if refreshed { throw DownloadError.reauthenticationRequired }
+            let fresh = try await refreshSession(account)
+            return try await acquireFreeApp(appID, account: fresh, guid: guid, arcade: arcade,
+                                            recovered: recovered, refreshed: true)
+        }
         if let error = SLStoreHTTPClient.appleFailure(raw) { throw error }
         let docType = plistString(raw["jingleDocType"])
         let status = (raw["status"] as? NSNumber)?.intValue ?? 0
@@ -638,6 +657,26 @@ final class SLStoreDownloadEngine {
         defer { try? FileManager.default.removeItem(at: scratch) }
         try data.write(to: file, options: .atomic)
         try archive.addEntry(with: path, relativeTo: scratch, compressionMethod: .deflate)
+    }
+
+    /// 会话过期时用保存的密码静默重登换令牌（对齐 ipadn 的 refresh）。
+    /// 用 replace 而非 upsert，避免把正在检测的其它账号切为激活态。
+    private func refreshSession(_ account: StoreAccount) async throws -> StoreAccount {
+        try Task.checkCancellation()
+        guard !account.password.isEmpty else { throw DownloadError.verificationRequired }
+        do {
+            let fresh = try await StoreAuthEngine.shared.signIn(
+                email: account.id, password: account.password, onStage: { _ in }
+            )
+            try? StoreAccountStore.shared.replace(fresh)
+            return fresh
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch StoreAuthEngine.AuthError.twoFactorRequired {
+            throw DownloadError.verificationRequired
+        } catch {
+            throw DownloadError.reauthenticationRequired
+        }
     }
 
     private func signer() -> SLSAPSigner { SLSAPSigner.shared }

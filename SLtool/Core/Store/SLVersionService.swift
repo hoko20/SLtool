@@ -48,15 +48,23 @@ final class SLVersionService {
         // 用外部变量收集，避开 Swift 5.0 模式下元组 returning 的泛型推导问题。
         var lists = Array(repeating: [SLStoreVersion](), count: enabled.count)
         var complete = true
-        await withTaskGroup(of: (Int, [SLStoreVersion]?).self) { group in
+        var failureDetails: [String] = []
+        await withTaskGroup(of: (Int, [SLStoreVersion]?, String?).self) { group in
             for (index, source) in enabled.enumerated() {
                 group.addTask {
-                    (index, try? await Self.fetch(appID, source: source))
+                    do {
+                        return (index, try await Self.fetch(appID, source: source), nil)
+                    } catch {
+                        return (index, nil, "\(source.name)：\(error.localizedDescription)")
+                    }
                 }
             }
-            for await (index, versions) in group {
+            for await (index, versions, failure) in group {
                 if let versions { lists[index] = versions }
-                else { complete = false }
+                else {
+                    complete = false
+                    if let failure { failureDetails.append(failure) }
+                }
             }
         }
         try Task.checkCancellation()
@@ -71,7 +79,11 @@ final class SLVersionService {
                     return item
                 }
             }
-            throw SLStoreError.network("历史版本来源均不可用")
+            // 第三方来源全挂时，用 Apple 官方 lookup 兜底「当前版本」一条，
+            // id 留空表示最新版本（详情页据此传 nil，不会当成非法版本 ID）。
+            if let current = await Self.appleCurrentVersion(appID) { return [current] }
+            let detail = failureDetails.isEmpty ? "" : "（" + failureDetails.prefix(3).joined(separator: "；") + "）"
+            throw SLStoreError.network("历史版本来源均不可用\(detail)")
         }
 
         // 缓存淘汰：只留 7 天内、最多 cacheLimit 个 key。
@@ -139,6 +151,22 @@ final class SLVersionService {
             ))
         }
         return result
+    }
+
+    /// 第三方来源全不可用时的兜底：Apple 官方 lookup 只有当前版本，但至少让详情页有可用下载入口。
+    private static func appleCurrentVersion(_ appID: String) async -> SLStoreVersion? {
+        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(appID)&entity=software") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let results = object["results"] as? [[String: Any]], let first = results.first else { return nil }
+        let version = (first["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !version.isEmpty else { return nil }
+        let size = (first["fileSizeBytes"] as? String).flatMap(Int64.init) ?? 0
+        return SLStoreVersion(id: "", version: version,
+                              date: first["currentVersionReleaseDate"] as? String ?? "", size: size)
     }
 
     /// 按配置来源顺序合并：先出现的来源决定顺序，同 ID 取更可信的版本号与更完整字段。

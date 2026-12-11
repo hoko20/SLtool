@@ -342,6 +342,28 @@ final class StoreAuthEngine {
                             storeFront: storeFront, fullStoreFront: fullStore)
     }
 
+    /// 检测账号会话是否真的有效：用保存的密码静默重登，成功即刷新令牌。
+    /// 需要验证码 / 密码错误 / 无密码都视为需重新登录，返回可展示的原因。
+    /// 不写入账号仓库、不切换激活账号；由调用方决定是否保存刷新后的账号。
+    func checkSession(_ account: StoreAccount) async -> (valid: Bool, refreshed: StoreAccount?, message: String) {
+        guard account.hasValidSession else {
+            return (false, nil, "本地凭据不完整，请重新登录")
+        }
+        guard !account.password.isEmpty else {
+            return (false, nil, "此账号由凭证导入、未保存密码，无法静默检测；请重新登录")
+        }
+        do {
+            let fresh = try await signIn(email: account.id, password: account.password, onStage: { _ in })
+            return (true, fresh, "会话有效，已刷新令牌")
+        } catch is CancellationError {
+            return (false, nil, "检测已取消")
+        } catch AuthError.twoFactorRequired {
+            return (false, nil, "需要验证码，请用同一 Apple ID 重新登录")
+        } catch {
+            return (false, nil, "会话已失效：\(error.localizedDescription)")
+        }
+    }
+
     /// 中国大陆/印度手机号 Apple ID 登录时必须带 storefront 提示（对齐 ipadn/ipatool）。
     private static func phoneNumberStorefront(_ appleID: String) -> String? {
         var number = appleID.trimmingCharacters(in: .whitespaces)

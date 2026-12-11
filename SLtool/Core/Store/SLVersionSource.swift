@@ -84,4 +84,15 @@ final class SLVersionSourceStore: ObservableObject {
     }
 
     func reset() { sources = SLVersionSource.defaults }
+
+    /// 按稳定 ID 删除，避免调用方持有已失效的数组下标导致越界崩溃。
+    func remove(id: UUID) { sources.removeAll { $0.id == id } }
+
+    /// 按稳定 ID 更新，读写都以当前数组为准，不用调用方传入的下标。
+    func update(id: UUID, _ mutate: (inout SLVersionSource) -> Void) {
+        guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
+        var all = sources
+        mutate(&all[index])
+        sources = all
+    }
 }

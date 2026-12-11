@@ -12,7 +12,10 @@ struct StoreAccountView: View {
     @State private var showImporter = false
     @State private var confirmDelete: String?
     @State private var exportURL: URL?
+    @State private var exportIsSingle = false
     @State private var toast: String?
+    @State private var checkingID: String?
+    @State private var reverifyAccount: StoreAccount?
 
     var body: some View {
         NavigationStack {
@@ -33,7 +36,7 @@ struct StoreAccountView: View {
                 }
 
                 Section {
-                    Button { showLogin = true } label: {
+                    Button { reverifyAccount = nil; showLogin = true } label: {
                         Label("登录新账号（Apple ID + 验证码）", systemImage: "person.crop.circle.badge.plus")
                     }
                     .buttonStyle(.plain).tint(SLTheme.accent)
@@ -44,21 +47,22 @@ struct StoreAccountView: View {
                     .buttonStyle(.plain).tint(SLTheme.accent)
 
                     if let exportURL {
-                        ShareLink(item: exportURL, preview: SharePreview("下载账号凭证", image: Image(systemName: "key.fill"))) {
-                            Label("导出凭证文件", systemImage: "square.and.arrow.up")
+                        ShareLink(item: exportURL, preview: SharePreview(exportIsSingle ? "单个下载账号凭证" : "全部下载账号凭证",
+                                                                         image: Image(systemName: "key.fill"))) {
+                            Label(exportIsSingle ? "分享刚导出的单账号凭证" : "分享刚导出的全部凭证",
+                                  systemImage: "square.and.arrow.up")
                         }
                         .buttonStyle(.plain)
-                    } else {
-                        Button { prepareExport() } label: {
-                            Label("导出凭证文件", systemImage: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.plain).tint(SLTheme.accent)
-                        .disabled(store.accounts.isEmpty)
                     }
+                    Button { prepareExport(ids: nil) } label: {
+                        Label("导出全部账号凭证", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.plain).tint(SLTheme.accent)
+                    .disabled(store.accounts.isEmpty)
                 } header: {
                     Text("添加与备份")
                 } footer: {
-                    Text("导出文件包含 dsid、会话 Cookie 与设备身份，换机/重装后导入即可恢复登录态，通常无需重新输入验证码。等同于账号钥匙，不要发给他人。")
+                    Text("每个账号行左滑可单独「检测有效性 / 只导出此账号」；上面的按钮导出全部账号。文件含 dsid、会话 Cookie 与设备身份，换机/重装后导入即可恢复登录态，通常无需重新输入验证码。等同于账号钥匙，不要发给他人。")
                         .font(.system(size: 11))
                 }
             }
@@ -73,7 +77,7 @@ struct StoreAccountView: View {
                 }
             }
             .sheet(isPresented: $showLogin) {
-                StoreSignInView().environmentObject(model)
+                StoreSignInView(prefill: reverifyAccount).environmentObject(model)
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
                 Task { await importFile(result) }
@@ -109,34 +113,100 @@ struct StoreAccountView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(account.displayName).font(.system(size: 13, weight: .semibold))
                 Text(account.id).font(.system(size: 11)).foregroundStyle(.secondary)
-                Text(account.hasValidSession ? "会话有效 · \(account.storeFront)" : "需要重新登录")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(account.hasValidSession ? SLTheme.success : SLTheme.warning)
+                HStack(spacing: 5) {
+                    if checkingID == account.id { ProgressView().scaleEffect(0.55) }
+                    Text(account.hasValidSession ? "凭据已保存 · \(account.storeFront)" : "需要重新登录")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(account.hasValidSession ? SLTheme.success : SLTheme.warning)
+                }
             }
             Spacer(minLength: 4)
-            if !active {
-                Button("切换") { store.select(account.id) }
-                    .font(.system(size: 12, weight: .medium))
-                    .buttonStyle(.bordered).controlSize(.small)
+            Menu {
+                Button {
+                    Task { await check(account) }
+                } label: {
+                    Label("检测是否有效", systemImage: "checkmark.seal")
+                }
+                Button {
+                    prepareExport(ids: [account.id])
+                } label: {
+                    Label("只导出此账号凭证", systemImage: "square.and.arrow.up")
+                }
+                if !active {
+                    Button {
+                        store.select(account.id)
+                    } label: {
+                        Label("设为当前下载账号", systemImage: "arrow.left.arrow.right")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(SLTheme.accent)
             }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                Task { await check(account) }
+            } label: {
+                Label("检测", systemImage: "checkmark.seal")
+            }
+            .tint(SLTheme.accent)
+
+            Button {
+                prepareExport(ids: [account.id])
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }
+            .tint(SLTheme.tertiary)
+
             Button(role: .destructive) { confirmDelete = account.id } label: {
                 Label("删除", systemImage: "trash")
             }
         }
     }
 
-    private func prepareExport() {
-        guard !store.accounts.isEmpty else { return }
+    /// ids=nil 导出全部；传单个账号 ID 则只导出该账号，文件彼此独立、导入不互相覆盖。
+    private func prepareExport(ids: [String]?) {
         do {
-            // 用完整备份格式：账号 + 设备 GUID，导入后可免验证码直接复用登录态。
-            let data = try store.exportBackupData()
-            let url = AppPaths.storeWork.appendingPathComponent("SLtool-download-accounts.json")
+            let data = try store.exportBackupData(ids: ids.map { Set($0) })
+            let name = ids?.count == 1
+                ? "SLtool-download-account-\(Self.safeFilePart(ids!.first ?? "")).json"
+                : "SLtool-download-accounts.json"
+            // 放持久目录而不是 tmp：冷启动清理不会让待分享的文件消失。
+            let dir = AppPaths.store.appendingPathComponent("Exports", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(name)
             try data.write(to: url, options: .atomic)
             exportURL = url
+            exportIsSingle = ids != nil
+            toast = ids == nil ? "已生成全部账号凭证文件" : "已生成该账号的独立凭证文件"
         } catch {
             model.banner = "导出失败：\(error.localizedDescription)"
+        }
+    }
+
+    private static func safeFilePart(_ value: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>\n\r\t@")
+        let cleaned = value.components(separatedBy: invalid).joined(separator: "_")
+        return String((cleaned.isEmpty ? "account" : cleaned).prefix(60))
+    }
+
+    private func check(_ account: StoreAccount) async {
+        guard checkingID == nil else { return }
+        checkingID = account.id
+        defer { checkingID = nil }
+        let result = await StoreAuthEngine.shared.checkSession(account)
+        if result.valid, let refreshed = result.refreshed {
+            // 用 replace 不切换激活账号，避免检测顺手改了当前下载账号。
+            try? store.replace(refreshed)
+        }
+        toast = result.message
+        if !result.valid, result.message.contains("重新登录") {
+            reverifyAccount = account
+            showLogin = true
         }
     }
 

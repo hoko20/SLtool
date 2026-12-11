@@ -208,7 +208,7 @@ struct StoreAppDetailView: View {
                 SLCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(versionError).font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("历史版本来自公开来源，可能临时不可用。可到「商店设置 → 历史版本来源」检测并更换来源；上面的「下载当前版本」不受影响。")
+                        Text("历史版本来源全部失败时会回退到 Apple 官方的当前版本。可到「商店设置 → 历史版本来源」检测并更换来源；上面的「下载当前版本」始终可用。")
                             .font(.system(size: 11)).foregroundStyle(.tertiary)
                     }
                 }
@@ -301,8 +301,9 @@ struct StoreAppDetailView: View {
 
     /// 下载指定历史版本。
     private func download(version: SLStoreVersion) async {
-        let versionID = version.id == app.externalVersionID ? nil : version.id
-        await performDownload(versionID: versionID, busyID: version.id)
+        // 空 id 是 Apple lookup 兜底出来的「当前版本」条目，按最新版下载。
+        let versionID = version.id.isEmpty || version.id == app.externalVersionID ? nil : version.id
+        await performDownload(versionID: versionID, busyID: version.id.isEmpty ? "__current__" : version.id)
     }
 
     /// 下载 IPA：真实走 SAP 设备验证 + Apple 商店下载链。

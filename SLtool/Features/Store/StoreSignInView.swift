@@ -14,6 +14,12 @@ struct StoreSignInView: View {
     @State private var busy = false
     @State private var stage: String?
     @State private var errorMessage: String?
+    /// 重登/验证码场景：预填同一 Apple ID 与已保存的密码，避免用户重复输入。
+    private let prefill: StoreAccount?
+
+    init(prefill: StoreAccount? = nil) {
+        self.prefill = prefill
+    }
 
     var body: some View {
         NavigationStack {
@@ -56,6 +62,11 @@ struct StoreSignInView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
                 }
+            }
+            .onAppear {
+                guard let prefill else { return }
+                email = prefill.id
+                password = prefill.password
             }
         }
     }

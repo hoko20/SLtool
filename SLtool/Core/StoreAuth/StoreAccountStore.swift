@@ -185,11 +185,22 @@ final class StoreAccountStore: ObservableObject {
         }
     }
 
+    /// 替换账号数据但保持当前激活账号不变（用于令牌刷新/有效性检测，避免副作用切换账号）。
+    func replace(_ account: StoreAccount) throws {
+        guard account.hasValidSession else { throw StoreAccountError.invalidCredential }
+        let normalized = StoreAccount.normalized(account.id)
+        guard let index = accounts.firstIndex(where: { StoreAccount.normalized($0.id) == normalized }) else { return }
+        var updated = accounts
+        updated[index] = account
+        try StoreAccountKeychain.save(updated)
+        accounts = updated
+    }
+
     func remove(_ id: String) throws {
         let updated = accounts.filter { StoreAccount.normalized($0.id) != StoreAccount.normalized(id) }
         try StoreAccountKeychain.save(updated)
         accounts = updated
-        if activeID == id { select(nil) }
+        if let activeID, StoreAccount.normalized(activeID) == StoreAccount.normalized(id) { select(nil) }
     }
 
     /// 清空全部下载账号。只清本体系的钥匙串项与激活键，签名账号原样保留。
@@ -202,14 +213,23 @@ final class StoreAccountStore: ObservableObject {
     /// 导出凭证（供备份用）。包含敏感令牌，调用方需自行加密。
     func exportAccounts() -> [StoreAccount] { accounts }
 
-    /// 导出完整备份数据：账号 + 设备 GUID + schema，供「导入即恢复登录态」使用。
+    /// 导出备份数据：账号 + 设备 GUID + schema，供「导入即恢复登录态」使用。
+    /// - Parameter ids: 指定要导出的账号 ID；nil 表示全部账号。单账号导出彼此隔离，
+    ///   每个文件只含那一个账号，导入时不会覆盖其它账号。
     /// 包含 dsid / passwordToken / cookie / 设备身份，导入后通常无需重新输入验证码。
-    func exportBackupData() throws -> Data {
+    func exportBackupData(ids: Set<String>? = nil) throws -> Data {
+        let selected: [StoreAccount]
+        if let ids {
+            selected = accounts.filter { ids.contains(StoreAccount.normalized($0.id)) }
+        } else {
+            selected = accounts
+        }
+        guard !selected.isEmpty else { throw StoreAccountError.invalidCredential }
         let backup = StoreAccount.Backup(
             schema: 1,
             exportedAt: ISO8601DateFormatter().string(from: Date()),
             deviceGUID: StoreAuthEngine.deviceGUID,
-            accounts: accounts
+            accounts: selected
         )
         return try JSONEncoder.sl.encode(backup)
     }
