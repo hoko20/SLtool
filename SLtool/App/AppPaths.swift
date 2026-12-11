@@ -15,6 +15,38 @@ enum AppPaths {
     /// 刷新时复用的已解包目录
     static var staging: URL { support.appendingPathComponent("Staging", isDirectory: true) }
 
+    // MARK: - 商店（应用获取链）缓存
+    //
+    // 按「能不能删、删了会怎样」分三类，绝不混在一起：
+    //   · 账号凭据放钥匙串（StoreAccountStore），不是文件夹，删了要重新登录；
+    //   · 下载下来的持久内容放 support/Store，可手动清理，删了会重新拉取但不丢账号；
+    //   · 下载中/解密中的中间产物放 tmp/StoreWork，冷启动自动清，进程被杀不留垃圾。
+    // 这样缓存页可以按目录逐项列出大小与清理后果，用户心里有数。
+
+    /// 商店数据的持久根目录（Application Support/SLtool/Store）
+    static var store: URL { support.appendingPathComponent("Store", isDirectory: true) }
+
+    /// 商店下载下来的 IPA（历史版本 / 已购 / TestFlight）
+    static var storeIPAs: URL { store.appendingPathComponent("IPAs", isDirectory: true) }
+
+    /// 商店元数据：版本列表、应用详情、价格等，删了会重新拉取
+    static var storeMetadata: URL { store.appendingPathComponent("Metadata", isDirectory: true) }
+
+    /// 应用图标缓存
+    static var storeIcons: URL { store.appendingPathComponent("Icons", isDirectory: true) }
+
+    /// 已购项目清单快照
+    static var storeOwned: URL { store.appendingPathComponent("Owned", isDirectory: true) }
+
+    /// TestFlight 缓存
+    static var storeTestFlight: URL { store.appendingPathComponent("TestFlight", isDirectory: true) }
+
+    /// FairPlay 解密记录与结果
+    static var storeDecrypt: URL { store.appendingPathComponent("Decrypt", isDirectory: true) }
+
+    /// 商店的临时工作目录（下载中 / 解密中），跟随 work 的冷启动清理策略
+    static var storeWork: URL { work.appendingPathComponent("StoreWork", isDirectory: true) }
+
     /// 本地 Anisette（ODA）所需的 ADI 原生库目录。
     ///
     /// 这两个 .so 不在 IPA 里，由用户从外部导入（文件选择器 / Documents 拖入），
@@ -67,7 +99,9 @@ enum AppPaths {
     static func prepare() -> Bool {
         migrateContainerIfNeeded()
         var ok = true
-        for url in [support, ipaCache, container, staging, work, anisetteLocalLibs, anisetteImport] {
+        for url in [support, ipaCache, container, staging, work, anisetteLocalLibs, anisetteImport,
+                    store, storeIPAs, storeMetadata, storeIcons, storeOwned, storeTestFlight,
+                    storeDecrypt, storeWork] {
             do {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             } catch {
