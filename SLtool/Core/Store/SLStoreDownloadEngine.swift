@@ -444,7 +444,7 @@ final class SLStoreDownloadEngine {
         }
     }
 
-    private func readSmallPlist(_ entry: Archive.Entry, archive: Archive) throws -> [String: Any] {
+    private func readSmallPlist(_ entry: Entry, archive: Archive) throws -> [String: Any] {
         let limit = 2 * 1024 * 1024
         var data = Data()
         _ = try archive.extract(entry) { chunk in
