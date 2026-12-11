@@ -143,11 +143,20 @@ final class SLVersionService {
                   rawID.allSatisfy({ $0.isASCII && $0.isNumber }),
                   seen.insert(rawID).inserted else { continue }
             let version = sanitizedVersion(scalar(record["bundle_version"]), rejectingID: rawID)
+            // 默认三来源只给 bundle_version（展示版本），没有 CFBundleVersion。
+            // 兼容自定义来源提供的 build / build_version / CFBundleVersion 字段。
+            let build = [scalar(record["build_version"]), scalar(record["buildVersion"]),
+                         scalar(record["CFBundleVersion"]), scalar(record["build"])]
+                .first(where: { value in
+                    guard let value, !value.isEmpty else { return false }
+                    return value != version && value != rawID
+                }) ?? ""
             result.append(SLStoreVersion(
                 id: rawID,
                 version: version,
                 date: scalar(record["created_at"]) ?? "",
-                size: Int64(scalar(record["size"]) ?? "") ?? 0
+                size: Int64(scalar(record["size"]) ?? "") ?? 0,
+                build: build
             ))
         }
         return result
@@ -183,6 +192,7 @@ final class SLVersionService {
                     item.version = preferredVersion(item.version, over: current.version, rejectingID: item.id)
                     if item.date.isEmpty { item.date = current.date }
                     if item.size == 0 { item.size = current.size }
+                    if item.build.isEmpty { item.build = current.build }
                     result[index] = item
                 } else if result.count < mergedLimit {
                     indices[item.id] = result.count
@@ -228,6 +238,6 @@ final class SLVersionService {
     private static func cacheKey(appID: String, sources: [SLVersionSource]) -> String {
         let signature = sources.map { "\($0.name)|\($0.urlTemplate)|\($0.containerKey)|\($0.reverse)" }
             .joined(separator: ";")
-        return "v2|\(appID)|\(signature)"
+        return "v3|\(appID)|\(signature)"
     }
 }

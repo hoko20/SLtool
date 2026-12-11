@@ -29,6 +29,7 @@ enum RootTab: String, CaseIterable, Identifiable {
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var downloads = StoreDownloadCenter.shared
     /// 记住上次停留的页签。容器启动必然会让进程重启一次，若不记住，
     /// 用户点完「运行」再回来会莫名其妙落在「我的应用」页 —— 看起来就像
     /// 「点启动之后被跳转到了另一个页面」。
@@ -100,6 +101,11 @@ struct RootView: View {
         }
         .overlay { autoMaintainOverlay }
         .overlay { signingMismatchNoticeOverlay }
+        .overlay(alignment: .bottom) {
+            StoreDownloadHUD()
+                .environmentObject(downloads)
+                .animation(.easeInOut(duration: 0.2), value: downloads.jobs.first(where: { $0.status == .running })?.id)
+        }
         .onOpenURL { url in
             if url.isFileURL {
                 model.pendingImportURL = url

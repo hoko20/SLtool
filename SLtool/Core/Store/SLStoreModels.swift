@@ -113,15 +113,24 @@ enum SLStoreChart: String, Codable, CaseIterable, Identifiable, Hashable {
 
 /// 一个历史版本条目。
 struct SLStoreVersion: Codable, Identifiable, Hashable, Sendable {
-    var id: String          // version id
+    var id: String          // Apple external version id（构建 ID）
     var version: String
     var date: String
     var size: Int64 = 0
     var releaseNotes = ""
+    /// 来源提供的 CFBundleVersion；公开历史接口通常不带，缺失时用构建 ID 展示。
+    var build = ""
 
     var sizeText: String {
         guard size > 0 else { return "" }
         return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    var buildText: String {
+        var parts: [String] = []
+        if !build.isEmpty { parts.append("Build \(build)") }
+        if !id.isEmpty { parts.append("Build ID \(id)") }
+        return parts.joined(separator: " · ")
     }
 }
 

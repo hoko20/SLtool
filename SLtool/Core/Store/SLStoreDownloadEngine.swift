@@ -1,5 +1,184 @@
 import Foundation
+import UIKit
 import ZIPFoundation
+
+/// 下载字节进度。百分比、已下载字节、总字节、瞬时速度都来自 URLSession 的真实回调。
+struct SLIPADownloadProgress: Sendable {
+    let fraction: Double?
+    let received: Int64
+    let expected: Int64
+    let bytesPerSecond: Int64
+    var finished: Bool = false
+}
+
+/// URLSession 下载任务的系统级落盘 + 进度回调。
+///
+/// 之前使用 `URLSession.bytes` 逐字节 `Data.append(UInt8)`，65 MB 包要执行 6500 万次
+/// Swift 循环与 IO 判断，真机上只有几个百分点/分钟。这里对齐 ipadn 的做法，改用
+/// `URLSessionDownloadTask`：系统负责写临时文件，delegate 按网络缓冲区回调字节进度，
+/// 不再在 App 内逐字节拷贝。
+private final class SLIPADownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    private let destination: URL
+    private let declaredSize: Int64
+    private let progressHandler: (SLIPADownloadProgress) -> Void
+    private let lock = NSLock()
+
+    private var settled = false
+    private var copiedLocation: URL?
+    private var completion: ((Result<URL, Error>) -> Void)?
+    private var httpError: Error?
+    private var lastSpeedSample = Date.distantPast
+    private var lastSpeedBytes: Int64 = 0
+    private var lastPublish = Date.distantPast
+    private var bytesPerSecond: Int64 = 0
+
+    init(destination: URL, declaredSize: Int64,
+         progressHandler: @escaping (SLIPADownloadProgress) -> Void) {
+        self.destination = destination
+        self.declaredSize = declaredSize
+        self.progressHandler = progressHandler
+    }
+
+    func setCompletion(_ handler: @escaping (Result<URL, Error>) -> Void) {
+        lock.lock()
+        completion = handler
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+        if (200...299).contains(code) {
+            completionHandler(.allow)
+        } else {
+            lock.lock()
+            httpError = SLStoreDownloadEngine.DownloadError.message("下载 IPA 失败（HTTP \(code)）")
+            lock.unlock()
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        let now = Date()
+        var shouldPublish = false
+        var speed: Int64 = 0
+        lock.lock()
+        let elapsed = now.timeIntervalSince(lastSpeedSample)
+        if elapsed >= 0.5 {
+            speed = max(0, Int64(Double(totalBytesWritten - lastSpeedBytes) / max(elapsed, 0.001)))
+            bytesPerSecond = speed
+            lastSpeedSample = now
+            lastSpeedBytes = totalBytesWritten
+        } else {
+            speed = bytesPerSecond
+        }
+        if now.timeIntervalSince(lastPublish) >= 0.1 {
+            lastPublish = now
+            shouldPublish = true
+        }
+        lock.unlock()
+
+        guard shouldPublish else { return }
+        // Apple dispatch 通常会给出 file-size；网络层有时返回 -1，优先用已声明的大小。
+        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : declaredSize
+        let fraction: Double? = expected > 0 ? min(1, max(0, Double(totalBytesWritten) / Double(expected))) : nil
+        progressHandler(SLIPADownloadProgress(fraction: fraction,
+                                               received: totalBytesWritten,
+                                               expected: expected,
+                                               bytesPerSecond: speed))
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+            try fm.copyItem(at: location, to: destination)
+            lock.lock()
+            copiedLocation = destination
+            lock.unlock()
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let responseError = httpError
+        lock.unlock()
+        if let responseError {
+            finish(.failure(responseError))
+            return
+        }
+        if let error {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                finish(.failure(SLStoreDownloadEngine.DownloadError.cancelled))
+            } else {
+                finish(.failure(error))
+            }
+            return
+        }
+        lock.lock()
+        let copied = copiedLocation
+        lock.unlock()
+        if let copied {
+            finish(.success(copied))
+        } else {
+            finish(.failure(SLStoreDownloadEngine.DownloadError.message("系统下载完成但没有拿到 IPA 文件")))
+        }
+    }
+
+    private func copiedSize() -> Int64 {
+        lock.lock()
+        let location = copiedLocation
+        lock.unlock()
+        guard let location,
+              let size = try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber else {
+            return 0
+        }
+        return size.int64Value
+    }
+
+    private func finish(_ result: Result<URL, Error>) {
+        lock.lock()
+        guard !settled else { lock.unlock(); return }
+        settled = true
+        let handler = completion
+        completion = nil
+        lock.unlock()
+        if case .success = result {
+            // 保证 UI 停在 100%，随后由 finalize 阶段接管状态文案。
+            let expected = declaredSize > 0 ? declaredSize : copiedSize()
+            progressHandler(SLIPADownloadProgress(fraction: 1, received: expected,
+                                                   expected: expected, bytesPerSecond: 0,
+                                                   finished: true))
+        }
+        handler?(result)
+    }
+}
+
+/// 取消回调可能在任意线程触发，单独用锁保存 URLSessionTask。
+private final class SLURLSessionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDownloadTask?
+
+    func set(_ task: URLSessionDownloadTask) {
+        lock.lock(); self.task = task; lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock(); let task = self.task; lock.unlock()
+        task?.cancel()
+    }
+}
 
 /// 商店 IPA 下载引擎（从 iPadn AppleService 的下载链精简移植）。
 ///
@@ -45,11 +224,11 @@ final class SLStoreDownloadEngine {
         }
     }
 
-    /// 下载进度：0...1；nil 表示 indeterminate。
-    typealias ProgressHandler = (Double?) -> Void
+    /// 下载进度：百分比、已下载字节、总字节、实时速度。
+    typealias ProgressHandler = (SLIPADownloadProgress) -> Void
     typealias StageHandler = (Stage) -> Void
 
-    struct DownloadedIPA: Sendable {
+    struct DownloadedIPA: Sendable, Equatable {
         let fileURL: URL
         let appID: String
         let version: String
@@ -333,73 +512,62 @@ final class SLStoreDownloadEngine {
         let settings = StoreSettingsStore.shared.settings
         let fm = FileManager.default
         try? fm.createDirectory(at: AppPaths.storeWork, withIntermediateDirectories: true)
-        let temp = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).download")
-        defer { try? fm.removeItem(at: temp) }
+        let staged = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).staged")
+        defer { try? fm.removeItem(at: staged) }
 
         var request = URLRequest(url: url)
         request.setValue(SLStoreHTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
-        let timeout = TimeInterval(max(30, settings.timeoutSeconds * 3))
-        request.timeoutInterval = timeout
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw DownloadError.message("下载 IPA 失败（HTTP \(code)）")
+        let delegate = SLIPADownloadDelegate(destination: staged, declaredSize: expectedSize) { progress in
+            onProgress?(progress)
         }
-        // 关键修复：FileHandle(forWritingTo:) 要求文件必须已存在。此前只创建了目录、
-        // 从未创建 temp 文件，导致每次下载在写第一个字节前就抛「无法写入下载文件」。
-        // 先落一个空文件再打开句柄；创建失败给出明确原因（多为磁盘空间/权限）。
-        guard fm.createFile(atPath: temp.path, contents: nil) else {
-            throw DownloadError.message("无法创建下载临时文件，请检查设备剩余空间后重试")
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = TimeInterval(max(60, settings.timeoutSeconds * 3))
+        config.timeoutIntervalForResource = 24 * 3600
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: .main)
+        defer { session.invalidateAndCancel() }
+
+        // App 退到后台时给系统一点额外时间把这次 IPA 传输写完；页面退出不影响任务。
+        var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "SLtool IPA download") {
+            let current = backgroundTask
+            if current != .invalid {
+                UIApplication.shared.endBackgroundTask(current)
+                backgroundTask = .invalid
+            }
         }
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forWritingTo: temp)
-        } catch {
-            throw DownloadError.message("无法写入下载文件：\(error.localizedDescription)")
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+                backgroundTask = .invalid
+            }
         }
 
-        let total = expectedSize > 0 ? expectedSize : (http.expectedContentLength > 0 ? http.expectedContentLength : 0)
-        var received: Int64 = 0
-        var buffer = Data()
-        buffer.reserveCapacity(64 * 1024)
-        do {
-            // AsyncBytes 的元素是 UInt8，按 64KB 分块写盘，避免逐字节 IO。
-            // 取消检查放在分块边界（约 900 次而非 5700 万次），大文件下载不再被逐字节检查拖慢。
-            for try await byte in bytes {
-                buffer.append(byte)
-                if buffer.count >= 64 * 1024 {
-                    try Task.checkCancellation()
-                    try handle.write(contentsOf: buffer)
-                    received += Int64(buffer.count)
-                    buffer.removeAll(keepingCapacity: true)
-                    if total > 0 { onProgress?(min(1, Double(received) / Double(total))) }
-                    else { onProgress?(nil) }
+        let taskBox = SLURLSessionTaskBox()
+        let copied: URL = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.setCompletion { result in
+                    switch result {
+                    case .success(let file): continuation.resume(returning: file)
+                    case .failure(let error): continuation.resume(throwing: error)
+                    }
                 }
+                let task = session.downloadTask(with: request)
+                taskBox.set(task)
+                task.resume()
             }
-            try Task.checkCancellation()
-            if !buffer.isEmpty {
-                try handle.write(contentsOf: buffer)
-                received += Int64(buffer.count)
-            }
-            try? handle.close()
-        } catch is CancellationError {
-            try? handle.close()
-            throw DownloadError.cancelled
-        } catch {
-            try? handle.close()
-            throw DownloadError.message("写入下载文件失败（已接收 \(received) 字节）：\(error.localizedDescription)")
-        }
-        guard received > 0 else { throw DownloadError.message("下载的文件为空") }
-        // 大小明显不符时提前失败，避免把一个截断包当成 IPA 注入后落盘。
-        if total > 0, received < total / 2 {
-            throw DownloadError.message("下载不完整（预期 \(total) 字节，实际 \(received) 字节），请重试")
+        } onCancel: {
+            taskBox.cancel()
         }
 
-        // 落盘前先搬到稳定临时名（defer 只删 .download，不误删）
-        let staged = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).staged")
-        try fm.moveItem(at: temp, to: staged)
-        return staged
+        let size = (try? fm.attributesOfItem(atPath: copied.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else { throw DownloadError.message("下载的文件为空") }
+        if expectedSize > 0, size < expectedSize / 2 {
+            throw DownloadError.message("下载不完整（预期 \(expectedSize) 字节，实际 \(size) 字节），请重试")
+        }
+        return copied
     }
 
     // MARK: - 注入授权并落盘

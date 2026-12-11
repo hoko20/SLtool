@@ -89,7 +89,7 @@ struct StoreHomeView: View {
                              : "下载账号未登录")
                             .font(.system(size: 14, weight: .semibold))
                         Text(accountStore.isSignedIn
-                             ? "用于下载 IPA · 与续签账号互不干扰"
+                             ? "\(accountStore.active?.regionLabel ?? "地区未知") · 与续签账号互不干扰"
                              : "浏览无需登录；下载 IPA 前需登录商店账号")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)

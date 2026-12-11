@@ -107,13 +107,10 @@ final class SLStoreService {
     // MARK: - 详情
 
     /// 用 App ID 拿最新详情（版本、大小、更新说明）。
+    /// 榜单来自 RSS / Apple Marketing Tools，字段比 /search 少；详情统一走 /lookup，
+    /// 并按搜索页同样的地区列表回退，避免榜单点进去只剩名字和图标。
     func detail(appID: String, country: String = "CN") async throws -> SLStoreApp? {
-        let url = try endpoint("https://itunes.apple.com/lookup", items: [
-            URLQueryItem(name: "id", value: appID),
-            URLQueryItem(name: "country", value: country)
-        ])
-        let rows = try await jsonRows(url)
-        return rows.first.map(Self.mapApp)
+        try await lookupAppID(appID, context: SLStoreContext(country: country, platform: .iphone)).first
     }
 
     // MARK: - 历史版本

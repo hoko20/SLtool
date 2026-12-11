@@ -115,7 +115,7 @@ struct StoreAccountView: View {
                 Text(account.id).font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack(spacing: 5) {
                     if checkingID == account.id { ProgressView().scaleEffect(0.55) }
-                    Text(account.hasValidSession ? "凭据已保存 · \(account.storeFront)" : "需要重新登录")
+                    Text(account.hasValidSession ? "凭据已保存 · \(account.regionLabel)" : "需要重新登录 · \(account.regionLabel)")
                         .font(.system(size: 10.5))
                         .foregroundStyle(account.hasValidSession ? SLTheme.success : SLTheme.warning)
                 }
