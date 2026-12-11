@@ -31,8 +31,6 @@ final class StoreDownloadCenter: ObservableObject {
         var bytesPerSecond: Int64 = 0
         var error: String?
         var result: SLStoreDownloadEngine.DownloadedIPA?
-        /// 只隐藏悬浮进度条，不取消任务。下载完成后随记录一起清理。
-        var hiddenFromHUD = false
     }
 
     @Published private(set) var jobs: [Job] = []
@@ -75,6 +73,10 @@ final class StoreDownloadCenter: ObservableObject {
         jobs.insert(job, at: 0)
         let id = job.id
 
+        // 只在真正新建任务时提示一次：顶部一条 banner 说明「哪个软件开始下载」，
+        // 不再叠加底部悬浮进度条/胶囊。进度统一到「商店 → 下载任务」查看。
+        AppModel.shared.banner = "「\(appName)」开始下载 · 进度见「下载任务」"
+
         // 不绑定到任何 SwiftUI 视图生命周期：视图退出不会触发取消。
         let task = Task { [weak self] in
             guard let self else { return }
@@ -101,12 +103,6 @@ final class StoreDownloadCenter: ObservableObject {
     /// 详情页展示用：优先进行中，其次最近一次已完成/失败的任务。
     @MainActor
     func latestJob(appID: String) -> Job? { jobs.first { $0.appID == appID } }
-
-    /// X 只收起悬浮条；任务继续跑，可从「商店 → 下载任务」查看。
-    @MainActor
-    func hideHUD(id: UUID) {
-        update(id) { $0.hiddenFromHUD = true }
-    }
 
     @MainActor
     func cancel(id: UUID) {
@@ -164,7 +160,6 @@ final class StoreDownloadCenter: ObservableObject {
                 if job.expected <= 0 { job.expected = result.size }
                 job.result = result
                 job.error = nil
-                job.hiddenFromHUD = true
             }
             if StoreSettingsStore.shared.settings.autoInstall {
                 Task { @MainActor in
@@ -180,14 +175,12 @@ final class StoreDownloadCenter: ObservableObject {
                 job.status = .cancelled
                 job.stage = "已取消"
                 job.error = "已取消下载"
-                job.hiddenFromHUD = true
             }
         } catch {
             update(id) { job in
                 job.status = .failed
                 job.stage = "失败"
                 job.error = error.localizedDescription
-                job.hiddenFromHUD = true
             }
         }
     }
@@ -241,9 +234,13 @@ final class StoreDownloadCenter: ObservableObject {
 
     nonisolated private static func isRetryable(_ error: Error) -> Bool {
         let text = error.localizedDescription.lowercased()
+        // 内容校验失败（gzip 未解压 / 错误页 / 坏包）多为 CDN 偶发或下载链接一次性失效，
+        // 重试会重新走 fetchAsset 拿新链接，成功率很高，因此纳入自动重试。
         return text.contains("http 5") || text.contains("网络") ||
                text.contains("timed out") || text.contains("超时") ||
-               text.contains("connection was lost")
+               text.contains("connection was lost") ||
+               text.contains("不是有效的 ipa") || text.contains("gzip") ||
+               text.contains("返回了网页") || text.contains("返回了错误信息")
     }
 
     @MainActor
@@ -285,80 +282,8 @@ private final class StoreNetworkMonitor {
     }
 }
 
-/// 全局下载悬浮条：点 X 只收起进度，任务继续在后台跑并可从下载列表查看。
-struct StoreDownloadHUD: View {
-    @EnvironmentObject private var center: StoreDownloadCenter
-    @EnvironmentObject private var model: AppModel
-    var onOpenDownloads: () -> Void = {}
-
-    private var running: [StoreDownloadCenter.Job] {
-        center.jobs.filter { $0.status == .running }
-    }
-
-    var body: some View {
-        if let job = running.first(where: { !$0.hiddenFromHUD }) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundStyle(SLTheme.accent)
-                    Text(job.appName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let fraction = job.fraction {
-                        Text(String(format: "%.0f%%", fraction * 100))
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    }
-                    Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            center.hideHUD(id: job.id)
-                        }
-                        model.banner = "已在后台任务下载，到「商店 → 下载任务」查看进度"
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("收起进度条，后台继续下载")
-                }
-                ProgressView(value: job.fraction ?? 0)
-                    .progressViewStyle(.linear)
-                    .tint(SLTheme.accent)
-                Text(Self.detail(job))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .padding(12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(SLTheme.accent.opacity(0.18), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 82)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else if !running.isEmpty {
-            // 已收起进度：只保留一枚小胶囊作为入口，不遮挡内容。
-            Button { onOpenDownloads() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down.circle")
-                    Text(running.count > 1 ? "\(running.count) 个后台下载 · 查看" : "后台下载中 · 查看")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
-                .overlay {
-                    Capsule().stroke(SLTheme.accent.opacity(0.18), lineWidth: 1)
-                }
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.primary)
-            .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
-            .padding(.bottom, 82)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-
+/// 下载字节数/速度的格式化工具。悬浮进度条已移除，进度统一在「商店 → 下载任务」查看。
+enum StoreDownloadHUD {
     static func detail(_ job: StoreDownloadCenter.Job) -> String {
         let parts: [String] = [
             job.stage,

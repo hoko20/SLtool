@@ -66,7 +66,7 @@ struct StoreHomeView: View {
             }
             .sheet(isPresented: $showCache) {
                 NavigationStack {
-                    CacheView().environmentObject(model)
+                    StoreCacheView().environmentObject(model)
                 }
             }
             .onAppear {

@@ -50,7 +50,9 @@ private final class SLIPADownloadDelegate: NSObject, URLSessionDownloadDelegate 
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-        if (200...299).contains(code) {
+        if code < 400 {
+            // Apple 的下载链接常 302/307 跳转到 CDN，必须放行使 URLSession 自动跟随。
+            // 旧逻辑只放行 2xx，会把重定向当成失败直接 cancel。
             completionHandler(.allow)
         } else {
             lock.lock()
@@ -526,7 +528,10 @@ final class SLStoreDownloadEngine {
 
         var request = URLRequest(url: url)
         request.setValue(SLStoreHTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        // 对齐 ipadn：不要手动设 Accept-Encoding。URLSession 默认 acceptsGzipContent=true，
+        // 会自动解压 CDN 返回的 gzip 并剥掉 Content-Encoding；手动设 identity 会让系统
+        // 放弃解压，Apple CDN 一旦仍回 gzip，下到的就是 1f 8b 开头而非 PK 的 zip，
+        // finalize 校验必然报「不是有效的 IPA」。
 
         let delegate = SLIPADownloadDelegate(destination: staged, declaredSize: expectedSize) { progress in
             onProgress?(progress)
@@ -588,13 +593,30 @@ final class SLStoreDownloadEngine {
         let fm = FileManager.default
         try? fm.createDirectory(at: AppPaths.storeIPAs, withIntermediateDirectories: true)
 
-        // 校验确为 zip（IPA 即 zip）：读本地文件头 PK\x03\x04
-        guard let handle = try? FileHandle(forReadingFrom: staged),
-              let magic = try? handle.read(upToCount: 4), magic.count >= 2,
-              magic[0] == 0x50, magic[1] == 0x4B else {
-            throw DownloadError.message("下载的文件不是有效的 IPA 安装包")
+        // 校验确为 zip（IPA 即 zip）：读本地文件头 PK\x03\x04。
+        // 失败时按内容特征给出诊断，便于区分「压缩未解压 / 错误页 / 坏包」。
+        var prefix = Data()
+        if let probeHandle = try? FileHandle(forReadingFrom: staged) {
+            prefix = (try? probeHandle.read(upToCount: 64)) ?? Data()
+            try? probeHandle.close()
         }
-        try? handle.close()
+        let isZip = prefix.count >= 4 && prefix[0] == 0x50 && prefix[1] == 0x4B &&
+                    (prefix[2] == 0x03 || prefix[2] == 0x05 || prefix[2] == 0x07)
+        if !isZip {
+            lastDiagnostic = "stage=finalize; bad-magic=\(prefix.prefix(8).map { String(format: "%02x", Int($0)) }.joined())"
+            if prefix.count >= 2 && prefix[0] == 0x1f && prefix[1] == 0x8b {
+                throw DownloadError.message("下载到的是 gzip 压缩包而非 IPA，请重试；若反复出现请到「商店设置」把验证组件地址切回默认后重试")
+            }
+            let head = String(data: prefix, encoding: .utf8)?
+                .trimmingCharacters(in: .controlCharacters).lowercased() ?? ""
+            if head.contains("<html") || head.contains("<!doctype") || head.contains("<head") {
+                throw DownloadError.message("下载链接返回了网页而非 IPA，通常是登录态失效；请到「下载账号」重新登录后重试")
+            }
+            if head.contains("<?xml") || head.contains("bplist") || head.contains("failure") {
+                throw DownloadError.message("下载链接返回了错误信息而非 IPA，请重试；若反复出现请重新登录下载账号")
+            }
+            throw DownloadError.message("下载的文件不是有效的 IPA 安装包，请重试")
+        }
 
         guard let archive = Archive(url: staged, accessMode: .update) else {
             throw DownloadError.message("无法打开下载的安装包")

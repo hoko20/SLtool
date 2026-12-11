@@ -2424,6 +2424,11 @@ final class AppModel: ObservableObject {
             allCases.filter { !$0.isDangerous }
         }
 
+        /// 商店页「缓存清理」专用：只含商店自己的缓存，与设置页的全局缓存管理相互独立。
+        static var storeItems: [CacheItem] {
+            [.storeIPAs, .storeMetadata, .storeIcons, .storeOwned, .storeTestFlight, .storeDecrypt]
+        }
+
         /// 是否需要二次确认（危险项）
         var needsConfirm: Bool { isDangerous }
     }

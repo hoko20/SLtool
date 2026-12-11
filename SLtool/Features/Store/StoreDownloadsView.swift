@@ -23,21 +23,6 @@ struct StoreDownloadsView: View {
         .background(SLTheme.background)
         .navigationTitle("下载任务")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if downloads.runningCount > 0 {
-                    Button {
-                        for job in downloads.jobs where job.status == .running {
-                            downloads.hideHUD(id: job.id)
-                        }
-                        model.banner = "已在后台任务下载，到本页查看进度"
-                    } label: {
-                        Image(systemName: "rectangle.and.arrow.up.right.and.arrow.down.left")
-                            .accessibilityLabel("收起悬浮进度条")
-                    }
-                }
-            }
-        }
         .task { library.reload() }
         .onReceive(NotificationCenter.default.publisher(for: .slCacheDidClean)) { _ in
             library.reload()
@@ -101,7 +86,7 @@ struct StoreDownloadsView: View {
                     }
                 }
             } footer: {
-                Text("任务运行在全局下载中心：退出详情页、切换页签都不会中断。收起进度条只会隐藏提示，不会取消下载。")
+                Text("任务运行在全局下载中心：退出详情页、切换页签都不会中断。开始下载时顶部会提示一次，进度统一在这里查看。")
                     .font(.system(size: 10.5))
             }
         }
@@ -129,8 +114,6 @@ struct StoreDownloadsView: View {
                 Text(progressText(job))
                     .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 10) {
-                    Button("收起进度") { downloads.hideHUD(id: job.id) }
-                        .font(.system(size: 11))
                     Button("取消下载", role: .destructive) { downloads.cancel(id: job.id) }
                         .font(.system(size: 11))
                 }
