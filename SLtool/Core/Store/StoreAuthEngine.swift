@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import ZIPFoundation
 
 /// 商店登录引擎（接口层 + SAP 运行时准备）。
@@ -8,7 +7,7 @@ import ZIPFoundation
 /// 由它生成设备证明，再调用 Apple 的 authenticate 接口换 dsid + passwordToken。
 /// 该运行时体积大，按用户选择「首次登录时联网下载」，不打包进 App。
 ///
-/// 本文件负责：运行时地址的解析、下载、SHA256 校验、解压到持久目录，
+/// 本文件负责：运行时地址的解析、下载、完整性检查、解压到持久目录，
 /// 并定义登录接口供 UI 调用；具体的 SAP/WASM 签名与 Apple 鉴权在后续接入。
 final class StoreAuthEngine {
     static let shared = StoreAuthEngine()
@@ -17,23 +16,12 @@ final class StoreAuthEngine {
     // MARK: - 运行时地址
 
     /// 内置默认下载地址。托管在独立 Release tag，不会被 CI 的 latest 重建覆盖。
-    /// 用户在商店设置里留空即用此地址；填了自定义地址则优先自定义。
+    /// 商店设置里直接显示这个值；用户改动后就是自定义地址，无「留空=默认」的隐式逻辑。
     static let builtinRuntimeURL = "https://github.com/hoko20/SLtool/releases/download/sap-runtime-v1/sap-runtime.zip"
 
-    /// 内置默认的 zip SHA256。仅当 zip 内容更新时才需要改这里。
-    static let builtinRuntimeSHA256 = "7180f2f4405d253d06b16383f0f53cd49d99bbc4b841a237f8119a9cbc2706c5"
-
-    /// 当前生效的运行时地址：优先用户的自定义地址，其次内置默认。
+    /// 当前生效的运行时地址：直接取设置里的值（默认即内置地址）。
     static var sapRuntimeURL: String {
-        let custom = StoreSettingsStore.shared.settings.trimmedRuntimeURL
-        return custom.isEmpty ? builtinRuntimeURL : custom
-    }
-
-    /// 当前生效的校验值：自定义校验值优先，否则用内置默认。
-    static var effectiveSHA256: String {
-        let custom = StoreSettingsStore.shared.settings.runtimeSHA256
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return custom.isEmpty ? builtinRuntimeSHA256 : custom
+        StoreSettingsStore.shared.settings.trimmedRuntimeURL
     }
 
     /// 运行时解压后的落点（持久，可手动清理）。
@@ -63,7 +51,6 @@ final class StoreAuthEngine {
     enum Stage: String {
         case preparing = "准备验证环境"
         case downloading = "下载验证组件（首次约 55MB）"
-        case verifying = "校验组件完整性"
         case extracting = "安装验证组件"
         case authenticating = "连接 Apple"
         case verifying2 = "设备验证"
@@ -73,7 +60,6 @@ final class StoreAuthEngine {
 
     enum AuthError: LocalizedError {
         case runtimeNotConfigured
-        case runtimeChecksumMismatch
         case runtimeIncomplete
         case invalidCredentials
         case cancelled
@@ -83,9 +69,7 @@ final class StoreAuthEngine {
         var errorDescription: String? {
             switch self {
             case .runtimeNotConfigured:
-                return "尚未配置验证组件下载地址。请到「商店 → 右上角设置 → 验证组件地址」填写 zip 直链。"
-            case .runtimeChecksumMismatch:
-                return "验证组件校验失败（SHA256 不符），文件可能下载损坏或被替换。请重新下载或更换地址。"
+                return "验证组件下载地址为空。请到「商店 → 右上角设置 → 验证组件」填写 zip 直链。"
             case .runtimeIncomplete:
                 return "验证组件不完整，缺少必要文件。请删除后重新下载。"
             case .invalidCredentials: return "Apple ID 或密码错误"
@@ -118,19 +102,9 @@ final class StoreAuthEngine {
         let (tempURL, totalBytes) = try await download(url, timeout: TimeInterval(max(10, settings.timeoutSeconds)))
         _ = totalBytes
 
-        // 下载完成后挪到固定的 zip 路径，便于校验与续传
+        // 下载完成后挪到固定的 zip 路径
         try? fm.removeItem(at: Self.runtimeZipURL)
         try fm.moveItem(at: tempURL, to: Self.runtimeZipURL)
-
-        onStage(.verifying)
-        let expected = Self.effectiveSHA256.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !expected.isEmpty {
-            let actual = sha256(of: Self.runtimeZipURL)
-            guard actual.lowercased() == expected.lowercased() else {
-                try? fm.removeItem(at: Self.runtimeZipURL)
-                throw AuthError.runtimeChecksumMismatch
-            }
-        }
 
         onStage(.extracting)
         // 解压到临时目录，成功后再整体替换，避免中途失败留下半套文件
@@ -184,18 +158,6 @@ final class StoreAuthEngine {
                    isDir.boolValue &&
                    fm.fileExists(atPath: child.appendingPathComponent("sap.wasm").path)
         }
-    }
-
-    /// 流式计算文件 SHA256，避免一次性把 28MB 读进内存。
-    private func sha256(of url: URL) -> String {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// 删除已安装的运行时（设置页「清除」用）。

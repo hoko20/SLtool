@@ -6,8 +6,7 @@ struct StoreSettingsView: View {
     @StateObject private var settingsStore = StoreSettingsStore.shared
     @Environment(\.dismiss) private var dismiss
 
-    @State private var urlDraft = ""
-    @State private var shaDraft = ""
+    @State private var urlDraft = StoreAuthEngine.builtinRuntimeURL
     @State private var runtimeBusy = false
     @State private var runtimeStage: String?
     @State private var runtimeMessage: String?
@@ -43,13 +42,12 @@ struct StoreSettingsView: View {
             }
             .onAppear {
                 urlDraft = settings.runtimeURL
-                shaDraft = settings.runtimeSHA256
             }
             .alert("恢复默认设置", isPresented: $showResetConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("恢复", role: .destructive) { resetSettings() }
             } message: {
-                Text("将下载地址、校验值与下载偏好恢复为默认值。已下载的验证组件不受影响。")
+                Text("将验证组件地址与下载偏好恢复为默认值。已下载的验证组件不受影响。")
             }
         }
     }
@@ -67,7 +65,7 @@ struct StoreSettingsView: View {
                     statusBadge
                 }
 
-                Text("首次登录下载账号时需要一套约 55MB 的验证组件（zip）。留空则使用内置托管地址（已附带 SHA256 校验，开箱即用）；也可填自己的直链，例如 GitHub Release 附件地址。")
+                Text("首次登录下载账号时需要一套约 55MB 的验证组件（zip）。下方默认已填好内置托管地址，可直接用；也可改成自己的直链（如 GitHub Release 附件地址）。下载后会检查解压文件是否完整。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -82,20 +80,6 @@ struct StoreSettingsView: View {
                         .padding(10)
                         .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .onChange(of: urlDraft) { _, newValue in update { $0.runtimeURL = newValue } }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("SHA256 校验值（可选）")
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                    TextField("留空跳过校验；填入则严格比对", text: $shaDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(size: 11.5))
-                        .padding(10)
-                        .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .onChange(of: shaDraft) { _, newValue in update { $0.runtimeSHA256 = newValue } }
-                    Text("填入后下载会校验文件完整性，防止下载损坏或地址被替换。")
-                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                 }
 
                 if let runtimeStage {
@@ -245,8 +229,7 @@ struct StoreSettingsView: View {
 
     private func resetSettings() {
         settingsStore.reset()
-        urlDraft = ""
-        shaDraft = ""
+        urlDraft = StoreAuthEngine.builtinRuntimeURL
         runtimeMessage = "已恢复默认设置"
     }
 }

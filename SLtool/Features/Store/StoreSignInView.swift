@@ -33,7 +33,7 @@ struct StoreSignInView: View {
                                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(SLTheme.warning)
                                     Text("尚未配置验证组件地址").font(.system(size: 12, weight: .semibold))
                                 }
-                                Text("请到「商店 → 右上角设置 → 验证组件地址」填写 zip 直链后再登录。")
+                                Text("请到「商店 → 右上角设置 → 验证组件」填写 zip 直链后再登录。")
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                             }
                         }

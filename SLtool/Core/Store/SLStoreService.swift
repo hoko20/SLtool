@@ -118,40 +118,28 @@ final class SLStoreService {
 
     // MARK: - 历史版本
 
-    /// 历史版本列表。读取 App Store 详情页内嵌的 serialized-server-data JSON，
-    /// 兼容 Apple 旧版页面里的版本片段。任何一个地区拿到结果即返回；全部失败返回空数组，
-    /// UI 仍提供「下载当前版本」按钮，不依赖历史版本接口。
+    /// 历史版本列表。读取当前地区 App Store 详情页内嵌的 serialized-server-data JSON，
+    /// 兼容旧版页面的版本片段。解析不到返回空数组；UI 有独立的「下载当前版本」按钮，不受影响。
     func versions(appID: String, country: String = "CN") async throws -> [SLStoreVersion] {
-        let storefront = country.lowercased()
-        let candidates = ([storefront] + ["us", "cn", "hk"]).removingDuplicates()
-        var lastError: Error?
-        for c in candidates {
-            try Task.checkCancellation()
-            let url = try endpoint("https://apps.apple.com/\(c)/app/id\(appID)", items: [])
-            do {
-                let data = try await fetch(url)
-                guard let html = String(data: data, encoding: .utf8) else { continue }
-                let found = Self.parseVersions(from: html)
-                if !found.isEmpty { return found }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if lastError == nil { lastError = error }
-            }
-        }
-        // 解析不到历史版本不应阻断下载：空数组由 UI 兜底提示。
-        _ = lastError
-        return []
+        // 对齐 ipadn：只请求当前地区一次，不走 4 个地区重复抓 2MB 页面（高内存 + 慢）。
+        // 版本历史缺失不阻断下载，UI 有独立的「下载当前版本」入口。
+        let url = try endpoint("https://apps.apple.com/\(country.lowercased())/app/id\(appID)", items: [])
+        let data = try await fetch(url, maxBytes: 3 * 1024 * 1024)
+        guard let html = String(data: data, encoding: .utf8) else { return [] }
+        return Self.parseVersions(from: html)
     }
 
     // MARK: - 底层请求（带超时，走系统 URLSession）
 
-    private func fetch(_ url: URL, timeout: TimeInterval = 15) async throws -> Data {
+    private func fetch(_ url: URL, timeout: TimeInterval = 15, maxBytes: Int? = nil) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw SLStoreError.network("HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)")
+        }
+        if let maxBytes, data.count > maxBytes {
+            throw SLStoreError.network("页面过大，跳过解析")
         }
         return data
     }
@@ -273,9 +261,11 @@ final class SLStoreService {
         }
 
         // 1) 新版：serialized-server-data JSON，递归找版本节点
+        // 对齐 ipadn：访问节点与深度都设上限，超大页面不会把内存/CPU 拖垮。
         if let blob = extractSerializedData(html),
            let obj = try? JSONSerialization.jsonObject(with: Data(blob.utf8)) {
-            walkForVersions(obj, append: append, depth: 0)
+            var visited = 0
+            walkForVersions(obj, append: append, depth: 0, visited: &visited)
         }
 
         // 2) 旧版兜底：内嵌 "version":"x" ... "releaseNotes":"..." 片段
@@ -304,8 +294,11 @@ final class SLStoreService {
     }
 
     /// 递归遍历 JSON：识别「版本号 + 更新说明/日期」的节点为历史版本条目。
-    private static func walkForVersions(_ value: Any, append: (String, String?, String, String) -> Void, depth: Int) {
-        guard depth < 24 else { return }
+    /// 深度与访问节点数设上限（对齐 ipadn 的 40 / 50,000），避免超大页面高内存/卡顿。
+    private static func walkForVersions(_ value: Any, append: (String, String?, String, String) -> Void,
+                                        depth: Int, visited: inout Int) {
+        guard depth < 40, visited < 50_000 else { return }
+        visited += 1
         switch value {
         case let dict as [String: Any]:
             let version = firstString(in: dict, keys: ["versionDisplay", "versionString", "version", "bundleVersion"])
@@ -315,9 +308,9 @@ final class SLStoreService {
                 let vid = firstString(in: dict, keys: ["externalVersionId", "externalVersionID", "versionId"])
                 append(version!, vid, date ?? "", notes ?? "")
             }
-            for child in dict.values { walkForVersions(child, append: append, depth: depth + 1) }
+            for child in dict.values { walkForVersions(child, append: append, depth: depth + 1, visited: &visited) }
         case let array as [Any]:
-            for child in array { walkForVersions(child, append: append, depth: depth + 1) }
+            for child in array { walkForVersions(child, append: append, depth: depth + 1, visited: &visited) }
         default:
             break
         }

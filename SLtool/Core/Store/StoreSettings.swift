@@ -9,13 +9,8 @@ import Combine
 // 这里不含任何凭据，只是地址与偏好。
 
 struct StoreSettings: Codable {
-    /// 自定义 SAP 运行时下载地址（zip）。留空表示使用内置默认地址。
-    /// 内置默认地址为空时，登录页会提示先配置。
-    var runtimeURL = ""
-
-    /// 期望的 zip SHA256（可选）。填了会在下载后严格校验，防篡改/损坏；
-    /// 留空则跳过校验（此时仍会校验解压后关键文件是否存在）。
-    var runtimeSHA256 = ""
+    /// SAP 运行时 zip 下载地址。默认直接填入内置托管地址，可直接改；不再有「留空=用默认」的隐式逻辑。
+    var runtimeURL = StoreAuthEngine.builtinRuntimeURL
 
     /// 下载 IPA 时的商店地区（两位码），如 CN / US / JP
     var country = "CN"
@@ -37,11 +32,12 @@ struct StoreSettings: Codable {
 
     /// 校验输入的下载地址是否合法（http/https），避免用户粘贴错格式
     var hasValidRuntimeURL: Bool {
-        let text = runtimeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmedRuntimeURL
         guard !text.isEmpty, let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
     }
 
+    /// 去除首尾空白的地址。设置里默认就是内置地址，不会为空（除非用户手动清空）。
     var trimmedRuntimeURL: String {
         runtimeURL.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -57,7 +53,12 @@ final class StoreSettingsStore: ObservableObject {
     }
 
     private init() {
-        settings = Store.shared.read(StoreSettings.self, from: Self.storeName) ?? StoreSettings()
+        var loaded = Store.shared.read(StoreSettings.self, from: Self.storeName) ?? StoreSettings()
+        // 迁移旧版本：过去留空表示用内置地址，且曾存过 SHA256。现在默认地址直接写入、校验字段移除。
+        if loaded.runtimeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            loaded.runtimeURL = StoreAuthEngine.builtinRuntimeURL
+        }
+        settings = loaded
     }
 
     private func persist() {
