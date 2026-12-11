@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Network
 
 /// 商店 IPA 下载的全局任务中心。
 ///
@@ -30,12 +31,28 @@ final class StoreDownloadCenter: ObservableObject {
         var bytesPerSecond: Int64 = 0
         var error: String?
         var result: SLStoreDownloadEngine.DownloadedIPA?
+        /// 只隐藏悬浮进度条，不取消任务。下载完成后随记录一起清理。
+        var hiddenFromHUD = false
     }
 
     @Published private(set) var jobs: [Job] = []
     private var tasks: [UUID: Task<Void, Never>] = [:]
 
-    private init() {}
+    private init() {
+        StoreNetworkMonitor.shared.start()
+    }
+
+    private enum CenterError: LocalizedError {
+        case wifiRequired
+        case unknown
+
+        var errorDescription: String? {
+            switch self {
+            case .wifiRequired: return "已开启「仅 Wi-Fi 下载」，当前不是 Wi-Fi 网络，下载未开始。"
+            case .unknown: return "下载失败，请重试"
+            }
+        }
+    }
 
     /// 同一个 App + 版本只保留一个进行中的任务，重复点击直接返回已存在的任务 ID。
     @discardableResult
@@ -51,6 +68,7 @@ final class StoreDownloadCenter: ObservableObject {
             return active.id
         }
 
+        prune()
         let job = Job(id: UUID(), appID: appID, appName: appName,
                       versionID: versionID, versionLabel: versionLabel,
                       startedAt: Date())
@@ -67,6 +85,9 @@ final class StoreDownloadCenter: ObservableObject {
     }
 
     @MainActor
+    var runningCount: Int { jobs.filter { $0.status == .running }.count }
+
+    @MainActor
     func isActive(appID: String, versionID: String? = nil) -> Bool {
         jobs.contains { job in
             job.appID == appID && job.status == .running &&
@@ -80,6 +101,12 @@ final class StoreDownloadCenter: ObservableObject {
     /// 详情页展示用：优先进行中，其次最近一次已完成/失败的任务。
     @MainActor
     func latestJob(appID: String) -> Job? { jobs.first { $0.appID == appID } }
+
+    /// X 只收起悬浮条；任务继续跑，可从「商店 → 下载任务」查看。
+    @MainActor
+    func hideHUD(id: UUID) {
+        update(id) { $0.hiddenFromHUD = true }
+    }
 
     @MainActor
     func cancel(id: UUID) {
@@ -104,37 +131,31 @@ final class StoreDownloadCenter: ObservableObject {
         jobs.removeAll { $0.status != .running }
     }
 
+    /// 会话内任务记录限界：避免反复下载把 jobs 数组越攒越大。
+    /// 已完成的 IPA 本体由 StoreDownloadLibrary 从目录读取，不依赖这里的记录。
+    @MainActor
+    private func prune() {
+        let finished = jobs.filter { $0.status != .running }
+        if finished.count > 20 {
+            let keep = Set(finished.suffix(20).map(\.id))
+            jobs.removeAll { $0.status != .running && !keep.contains($0.id) }
+        }
+        if jobs.count > 60 {
+            let keep = Set(jobs.prefix(60).map(\.id))
+            jobs.removeAll { !keep.contains($0.id) }
+        }
+    }
+
     @MainActor
     private func run(id: UUID, account: StoreAccount) async {
         defer { tasks[id] = nil }
-        guard let current = job(for: id) else { return }
+        guard job(for: id) != nil else { return }
 
         do {
-            let result = try await SLStoreDownloadEngine.shared.download(
-                appID: current.appID,
-                versionID: current.versionID,
-                account: account,
-                onStage: { [weak self] stage in
-                    self?.update(id) { job in
-                        job.stage = stage.rawValue
-                        if stage == .finalizing {
-                            job.fraction = 1
-                        }
-                    }
-                },
-                onProgress: { [weak self] progress in
-                    self?.update(id) { job in
-                        if progress.received >= 0 { job.received = progress.received }
-                        if progress.expected > 0 { job.expected = progress.expected }
-                        if let fraction = progress.fraction { job.fraction = fraction }
-                        if progress.bytesPerSecond > 0 { job.bytesPerSecond = progress.bytesPerSecond }
-                        if progress.finished {
-                            job.fraction = 1
-                            job.stage = "写入授权信息"
-                        }
-                    }
-                }
-            )
+            if StoreSettingsStore.shared.settings.wifiOnly && !StoreNetworkMonitor.shared.isWiFi {
+                throw CenterError.wifiRequired
+            }
+            let result = try await performDownload(id: id, account: account)
             update(id) { job in
                 job.status = .succeeded
                 job.stage = "完成"
@@ -143,20 +164,86 @@ final class StoreDownloadCenter: ObservableObject {
                 if job.expected <= 0 { job.expected = result.size }
                 job.result = result
                 job.error = nil
+                job.hiddenFromHUD = true
+            }
+            if StoreSettingsStore.shared.settings.autoInstall {
+                Task { @MainActor in
+                    do {
+                        try await AppModel.shared.install(ipa: result.fileURL)
+                    } catch {
+                        AppModel.shared.banner = "下载完成，自动安装失败：\(error.localizedDescription)"
+                    }
+                }
             }
         } catch is CancellationError {
             update(id) { job in
                 job.status = .cancelled
                 job.stage = "已取消"
                 job.error = "已取消下载"
+                job.hiddenFromHUD = true
             }
         } catch {
             update(id) { job in
                 job.status = .failed
                 job.stage = "失败"
                 job.error = error.localizedDescription
+                job.hiddenFromHUD = true
             }
         }
+    }
+
+    @MainActor
+    private func performDownload(id: UUID, account: StoreAccount) async throws -> SLStoreDownloadEngine.DownloadedIPA {
+        let attempts = max(1, StoreSettingsStore.shared.settings.retryCount + 1)
+        var lastError: Error?
+        for attempt in 1...attempts {
+            guard let current = job(for: id) else { throw CancellationError() }
+            do {
+                return try await SLStoreDownloadEngine.shared.download(
+                    appID: current.appID,
+                    versionID: current.versionID,
+                    account: account,
+                    onStage: { [weak self] stage in
+                        self?.update(id) { job in
+                            job.stage = stage.rawValue
+                            if stage == .finalizing { job.fraction = 1 }
+                        }
+                    },
+                    onProgress: { [weak self] progress in
+                        self?.update(id) { job in
+                            if progress.received >= 0 { job.received = progress.received }
+                            if progress.expected > 0 { job.expected = progress.expected }
+                            if let fraction = progress.fraction { job.fraction = fraction }
+                            if progress.bytesPerSecond > 0 { job.bytesPerSecond = progress.bytesPerSecond }
+                            if progress.finished {
+                                job.fraction = 1
+                                job.stage = "写入授权信息"
+                            }
+                        }
+                    }
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                guard attempt < attempts, Self.isRetryable(error) else { throw error }
+                update(id) { job in
+                    job.stage = "网络波动，正在重试 \(attempt)/\(attempts - 1)"
+                    job.fraction = nil
+                    job.received = 0
+                    job.expected = 0
+                }
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+        }
+        throw lastError ?? CenterError.unknown
+    }
+
+    nonisolated private static func isRetryable(_ error: Error) -> Bool {
+        let text = error.localizedDescription.lowercased()
+        return text.contains("http 5") || text.contains("网络") ||
+               text.contains("timed out") || text.contains("超时") ||
+               text.contains("connection was lost")
     }
 
     @MainActor
@@ -166,12 +253,50 @@ final class StoreDownloadCenter: ObservableObject {
     }
 }
 
-/// 全局下载悬浮条：离开详情页后仍能看到进度并取消，点按回到商店页。
+/// 常驻的网络类型监测。只在「仅 Wi-Fi 下载」开启时用于前置判断，
+/// 不在列表/详情页反复创建 NWPathMonitor，避免无谓的线程和内存开销。
+private final class StoreNetworkMonitor {
+    static let shared = StoreNetworkMonitor()
+
+    private let monitor = NWPathMonitor()
+    private let lock = NSLock()
+    private var started = false
+    private var currentIsWiFi = true
+
+    var isWiFi: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentIsWiFi
+    }
+
+    func start() {
+        lock.lock()
+        guard !started else { lock.unlock(); return }
+        started = true
+        lock.unlock()
+
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            self.lock.lock()
+            self.currentIsWiFi = path.usesInterfaceType(.wifi)
+            self.lock.unlock()
+        }
+        monitor.start(queue: DispatchQueue(label: "SLtool.StoreNetworkMonitor"))
+    }
+}
+
+/// 全局下载悬浮条：点 X 只收起进度，任务继续在后台跑并可从下载列表查看。
 struct StoreDownloadHUD: View {
     @EnvironmentObject private var center: StoreDownloadCenter
+    @EnvironmentObject private var model: AppModel
+    var onOpenDownloads: () -> Void = {}
+
+    private var running: [StoreDownloadCenter.Job] {
+        center.jobs.filter { $0.status == .running }
+    }
 
     var body: some View {
-        if let job = center.jobs.first(where: { $0.status == .running }) {
+        if let job = running.first(where: { !$0.hiddenFromHUD }) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
@@ -183,11 +308,15 @@ struct StoreDownloadHUD: View {
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     }
                     Button {
-                        center.cancel(id: job.id)
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            center.hideHUD(id: job.id)
+                        }
+                        model.banner = "已在后台任务下载，到「商店 → 下载任务」查看进度"
                     } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("收起进度条，后台继续下载")
                 }
                 ProgressView(value: job.fraction ?? 0)
                     .progressViewStyle(.linear)
@@ -205,6 +334,26 @@ struct StoreDownloadHUD: View {
             }
             .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
             .padding(.horizontal, 18)
+            .padding(.bottom, 82)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if !running.isEmpty {
+            // 已收起进度：只保留一枚小胶囊作为入口，不遮挡内容。
+            Button { onOpenDownloads() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle")
+                    Text(running.count > 1 ? "\(running.count) 个后台下载 · 查看" : "后台下载中 · 查看")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule().stroke(SLTheme.accent.opacity(0.18), lineWidth: 1)
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
             .padding(.bottom, 82)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }

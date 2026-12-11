@@ -151,7 +151,11 @@ enum SLStoreError: LocalizedError {
         switch self {
         case .badURL: return "接口地址错误"
         case .emptyResult: return "没有找到应用"
-        case .network(let msg): return "网络请求失败：\(msg)"
+        case .network(let msg):
+            if msg.contains("502") || msg.contains("503") || msg.contains("504") {
+                return "服务暂时不可用（\(msg)），已尝试备用接口，请稍后重试。"
+            }
+            return "网络请求失败：\(msg)"
         case .delisted: return "该应用已从商店下架"
         }
     }

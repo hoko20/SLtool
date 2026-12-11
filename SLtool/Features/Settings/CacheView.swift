@@ -5,7 +5,8 @@ import SwiftUI
 struct CacheView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var selected: Set<AppModel.CacheItem> = []
+    /// 进页面默认勾好全部安全项；高风险项（凭据/证书/容器副本）仍需用户手动勾选。
+    @State private var selected: Set<AppModel.CacheItem> = Set(AppModel.CacheItem.safeItems)
     @State private var confirmItems: Set<AppModel.CacheItem> = []
     @State private var showConfirm = false
     @State private var toast: String?
@@ -87,7 +88,7 @@ struct CacheView: View {
                       : (hasDangerousSelection ? .red : SLTheme.accent))
                 .disabled(selected.isEmpty)
             } footer: {
-                Text("红色感叹号的项目会删除登录凭据、证书、Ani 节点配置、配对文件或容器应用列表，删除后无法恢复，默认不勾选。其余普通缓存可随时清理；「全选安全项」不会选中高风险项。")
+                Text("进入页面默认勾选全部安全项，高风险项不勾选。红色感叹号的项目会删除登录凭据、证书、Ani 节点配置、配对文件或容器应用列表，删除后无法恢复；「全选安全项」也不会选中它们。")
                     .font(.system(size: 11))
             }
 

@@ -615,6 +615,18 @@ final class SLStoreDownloadEngine {
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         try fm.moveItem(at: staged, to: destination)
 
+        // 给「商店 → 下载任务 → 已下载」留一份轻量索引：只写文本字段，
+        // 列文件时不解压、不读 IPA 本体，避免几十 MB 的包反复进出内存。
+        StoreDownloadLibrary.writeMetadata(StoreIPAMetadata(
+            appID: asset.appID,
+            appName: asset.displayName,
+            bundleID: asset.bundleID,
+            version: asset.version,
+            build: plistString(asset.metadata["bundleVersion"]),
+            versionID: asset.externalVersionID,
+            downloadedAt: Date()
+        ), for: destination)
+
         return DownloadedIPA(fileURL: destination, appID: asset.appID, version: asset.version,
                              bundleID: asset.bundleID, displayName: asset.displayName, size: size)
     }

@@ -4,6 +4,11 @@ import UIKit
 import SideSign
 import Combine
 
+extension Notification.Name {
+    /// 缓存页清理完成后广播，供下载列表等页面刷新自己的文件快照。
+    static let slCacheDidClean = Notification.Name("SLtool.cacheDidClean")
+}
+
 /// 全局状态：账号、已装应用、设置。
 @MainActor
 final class AppModel: ObservableObject {
@@ -31,6 +36,8 @@ final class AppModel: ObservableObject {
     @Published var installed: [InstalledApp] = []
     @Published var settings = Settings()
     @Published var banner: String?
+    /// 悬浮下载条 / 后台任务提示要求打开「商店 → 下载任务」。
+    @Published var pendingStoreDownloads = false
     @Published var activeTask: InstallTask?
     @Published var bulkDone: Int = 0
     @Published var bulkTotal: Int = 0
@@ -2372,7 +2379,7 @@ final class AppModel: ObservableObject {
             case .voiceCache: return "试听 .aud / .amr 时解码生成的 WAV 缓存，文件查看器、音频转换、语音转发共用。清理后再次试听会重新解码，源文件不受影响。"
             case .storeIPAs: return "商店下载的历史版本 / 已购 / TestFlight 安装包。清理后再次下载会重新联网，下载账号不受影响。"
             case .storeMetadata: return "版本列表、应用详情等，清理后自动重新拉取，不丢登录状态。"
-            case .storeIcons: return "商店应用图标缓存，清理后再次浏览时重新下载。"
+            case .storeIcons: return "商店图标只在内存里复用（上限 120 张），不落磁盘；清理后再次浏览重新下载。"
             case .storeOwned: return "已购项目列表缓存。清理后进「商店 → 已购项目」重新同步即可，不丢登录状态。"
             case .storeTestFlight: return "TestFlight 测试应用资料与令牌缓存，清理后重新拉取。"
             case .storeDecrypt: return "FairPlay 解密记录与结果。清理后解密历史会清空，不影响已安装的 App。"
@@ -2461,7 +2468,9 @@ final class AppModel: ObservableObject {
             SLVoiceConverter.clearCache()
         case .storeIPAs: try? FileManager.default.removeItem(at: AppPaths.storeIPAs)
         case .storeMetadata: try? FileManager.default.removeItem(at: AppPaths.storeMetadata)
-        case .storeIcons: try? FileManager.default.removeItem(at: AppPaths.storeIcons)
+        case .storeIcons:
+            SLStoreIconCache.clear()
+            try? FileManager.default.removeItem(at: AppPaths.storeIcons)
         case .storeOwned: Store.shared.remove("store-owned-apps")
         case .storeTestFlight: try? FileManager.default.removeItem(at: AppPaths.storeTestFlight)
         case .storeDecrypt: try? FileManager.default.removeItem(at: AppPaths.storeDecrypt)
@@ -2471,6 +2480,7 @@ final class AppModel: ObservableObject {
         let message = "\(item.title) 已清理"
         banner = message
         LogStore.shared.info(message)
+        NotificationCenter.default.post(name: .slCacheDidClean, object: item.rawValue)
         return message
     }
 }

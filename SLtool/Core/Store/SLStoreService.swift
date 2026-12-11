@@ -77,31 +77,90 @@ final class SLStoreService {
 
     // MARK: - 榜单
 
-    /// Apple RSS 榜单。country 用两位码（如 cn/us），平台决定 genre 与 limit。
+    /// Apple 榜单：30 分钟磁盘缓存 + 双接口回退 + 7 天陈旧缓存兜底。
+    /// 之前免费榜只打 marketing tools 一个地址，502 时整页空白且每次都要等满 15 秒。
     private func loadChart(_ chart: SLStoreChart, context: SLStoreContext, limit: Int) async throws -> [SLStoreApp] {
         let country = context.country.lowercased()
-        let urlString = "https://rss.applemarketingtools.com/api/v2/\(country)/apps/top-free/\(min(limit, 100))/apps.json"
-        // 付费榜/畅销榜走 itunes RSS 的旧接口；免费榜用新的 marketing tools，数据更稳
-        let url: URL
-        if chart == .free {
-            url = try endpoint(urlString, items: [])
-        } else {
-            url = try endpoint("https://itunes.apple.com/\(country)/rss/\(chart.rssType)/limit=\(min(limit, 100))/json", items: [])
+        let cacheURL = Self.chartCacheURL(chart: chart, country: country, platform: context.platform)
+        if let fresh = Self.readChartCache(cacheURL, chart: chart, maxAge: 30 * 60) {
+            return fresh
         }
-        let data = try await fetch(url)
+
+        var lastError: Error?
+        for url in Self.chartEndpoints(chart: chart, country: country, limit: min(limit, 100)) {
+            do {
+                let data = try await fetch(url, timeout: 8)
+                let apps = try Self.parseChart(data, chart: chart)
+                Self.writeChartCache(data, to: cacheURL)
+                return apps
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if lastError == nil { lastError = error }
+            }
+        }
+
+        // 备用接口也失败：宁可展示最近一次成功结果，也不要空白页。
+        if let stale = Self.readChartCache(cacheURL, chart: chart, maxAge: 7 * 24 * 3600) {
+            return stale
+        }
+        throw lastError ?? SLStoreError.network("榜单请求失败")
+    }
+
+    /// 主接口 marketing tools，备接口 itunes 老 RSS；任一成功即返回。
+    private static func chartEndpoints(chart: SLStoreChart, country: String, limit: Int) -> [URL] {
+        let marketingPath: String
+        switch chart {
+        case .free: marketingPath = "top-free"
+        case .paid: marketingPath = "top-paid"
+        case .grossing: marketingPath = "top-grossing"
+        }
+        return [
+            "https://rss.applemarketingtools.com/api/v2/\(country)/apps/\(marketingPath)/\(limit)/apps.json",
+            "https://itunes.apple.com/\(country)/rss/\(chart.rssType)/limit=\(limit)/json"
+        ].compactMap(URL.init(string:))
+    }
+
+    /// 兼容两种榜单 JSON 结构：新的 feed.results 与旧的 feed.entry。
+    private static func parseChart(_ data: Data, chart: SLStoreChart) throws -> [SLStoreApp] {
+        _ = chart
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let feed = obj["feed"] as? [String: Any] else {
+            throw SLStoreError.network("榜单返回格式错误")
+        }
         let rows: [[String: Any]]
-        if chart == .free {
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let feed = obj["feed"] as? [String: Any],
-                  let results = feed["results"] as? [[String: Any]] else { return [] }
+        if let results = feed["results"] as? [[String: Any]] {
             rows = results
+        } else if let entries = feed["entry"] as? [[String: Any]] {
+            rows = entries.map { normalizeRSS($0) }
         } else {
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let feed = obj["feed"] as? [String: Any],
-                  let entries = feed["entry"] as? [[String: Any]] else { return [] }
-            rows = entries.map { Self.normalizeRSS($0) }
+            throw SLStoreError.network("榜单返回格式错误")
         }
-        return Self.dedup(rows.map(Self.mapApp))
+        return dedup(rows.map(mapApp))
+    }
+
+    private static func chartCacheURL(chart: SLStoreChart, country: String,
+                                      platform: SLStorePlatform) -> URL {
+        let name = "chart-\(country)-\(platform.rawValue)-\(chart.rawValue).json"
+        return AppPaths.storeMetadata
+            .appendingPathComponent("Charts", isDirectory: true)
+            .appendingPathComponent(name)
+    }
+
+    private static func readChartCache(_ url: URL, chart: SLStoreChart,
+                                       maxAge: TimeInterval) -> [SLStoreApp]? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+              let modified = values.contentModificationDate,
+              Date().timeIntervalSince(modified) <= maxAge,
+              let data = try? Data(contentsOf: url),
+              let apps = try? parseChart(data, chart: chart), !apps.isEmpty else { return nil }
+        return apps
+    }
+
+    private static func writeChartCache(_ data: Data, to url: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 
     // MARK: - 详情

@@ -17,7 +17,11 @@ struct ChartListView: View {
                 Section { HStack { Spacer(); ProgressView(); Spacer() } }
             }
             if let errorMessage {
-                Section { Text(errorMessage).font(.system(size: 12)).foregroundStyle(SLTheme.danger) }
+                Section {
+                    Text(errorMessage).font(.system(size: 12)).foregroundStyle(SLTheme.danger)
+                    Button("重试") { Task { await load() } }
+                        .font(.system(size: 12))
+                }
             }
             if !loading && apps.isEmpty && errorMessage == nil {
                 Section { Text("榜单暂时为空").font(.system(size: 12)).foregroundStyle(.secondary) }
@@ -30,6 +34,10 @@ struct ChartListView: View {
                         StoreAppRow(app: app)
                     }
                 }
+            }
+            Section {
+                Text("榜单做了 30 分钟本地缓存；网络失败时最多回退 7 天内的结果，图标只做内存复用。")
+                    .font(.system(size: 10)).foregroundStyle(.tertiary)
             }
         }
         .listStyle(.insetGrouped)

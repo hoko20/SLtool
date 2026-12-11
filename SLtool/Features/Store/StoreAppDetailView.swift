@@ -151,7 +151,7 @@ struct StoreAppDetailView: View {
                         Text(result.fileURL.lastPathComponent)
                             .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                             .textSelection(.enabled)
-                        Text("已存到 设置 → 缓存管理 → 商店 IPA。\(StoreDownloadHUD.bytes(result.size))")
+                        Text("已存到「商店 → 下载任务 → 已下载」。\(StoreDownloadHUD.bytes(result.size))")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                         HStack(spacing: 10) {
                             Button {
@@ -275,7 +275,22 @@ struct StoreAppDetailView: View {
                     Text(version.date).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
                 if !version.buildText.isEmpty {
-                    Text(version.buildText).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                    HStack(spacing: 5) {
+                        Text(version.buildText)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .textSelection(.enabled)
+                        Button {
+                            UIPasteboard.general.string = version.buildText
+                            model.banner = "已复制 \(version.buildText)"
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 10))
+                        }
+                        .buttonStyle(.plain)
+                        .tint(SLTheme.accent)
+                        .accessibilityLabel("复制构建号")
+                    }
                 }
                 if !version.sizeText.isEmpty {
                     Text(version.sizeText).font(.system(size: 10.5)).foregroundStyle(.tertiary)

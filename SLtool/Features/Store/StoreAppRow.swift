@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 商店应用列表行：异步图标 + 名称/开发者/版本 + 价格。图标懒加载并写入 storeIcons 缓存。
+/// 商店应用列表行：异步图标 + 名称/开发者/版本 + 价格。图标只做内存 LRU 复用，不写磁盘。
 struct StoreAppRow: View {
     let app: SLStoreApp
     @State private var image: UIImage?

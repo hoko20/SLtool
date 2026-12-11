@@ -6,6 +6,7 @@ struct StoreHomeView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var accountStore = StoreAccountStore.shared
     @StateObject private var settingsStore = StoreSettingsStore.shared
+    @StateObject private var downloads = StoreDownloadCenter.shared
 
     @State private var searchText = ""
     @State private var country = StoreSettingsStore.shared.settings.country
@@ -14,6 +15,7 @@ struct StoreHomeView: View {
     @State private var showAccountSheet = false
     @State private var showLogin = false
     @State private var showSettings = false
+    @State private var showCache = false
     @State private var path = NavigationPath()
 
     var body: some View {
@@ -21,6 +23,7 @@ struct StoreHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     accountCard
+                    downloadsEntry
                     quickActions
                     searchBar
                     contextPicker
@@ -32,6 +35,14 @@ struct StoreHomeView: View {
             .navigationTitle("商店")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showCache = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .accessibilityLabel("缓存清理")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettings = true
@@ -53,12 +64,31 @@ struct StoreHomeView: View {
             .sheet(isPresented: $showSettings) {
                 StoreSettingsView()
             }
+            .sheet(isPresented: $showCache) {
+                NavigationStack {
+                    CacheView().environmentObject(model)
+                }
+            }
+            .onAppear {
+                consumePendingDownloadsRequest()
+            }
+            .onChange(of: model.pendingStoreDownloads) { _, newValue in
+                if newValue { consumePendingDownloadsRequest() }
+            }
         }
+    }
+
+    private func consumePendingDownloadsRequest() {
+        guard model.pendingStoreDownloads else { return }
+        model.pendingStoreDownloads = false
+        path.append(StoreRoute.downloads)
     }
 
     @ViewBuilder
     private func destination(for route: StoreRoute) -> some View {
         switch route {
+        case .downloads:
+            StoreDownloadsView().environmentObject(model)
         case .search(let query):
             SearchView(initialQuery: query, country: country, platform: platform).environmentObject(model)
         case .delisted:
@@ -72,6 +102,35 @@ struct StoreHomeView: View {
         case .detail(let app):
             StoreAppDetailView(app: app).environmentObject(model)
         }
+    }
+
+    // MARK: - 下载任务入口
+
+    private var downloadsEntry: some View {
+        Button { path.append(StoreRoute.downloads) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+                    .frame(width: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("下载任务 / 已下载")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(downloads.runningCount > 0
+                         ? "\(downloads.runningCount) 个任务在后台下载，点此查看进度"
+                         : "查看任务、已下载 IPA，支持安装 / 重命名 / 导出 / 分享")
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                if downloads.runningCount > 0 {
+                    SLBadge(text: "\(downloads.runningCount)", color: SLTheme.accent)
+                }
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .padding(13)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 下载账号卡片

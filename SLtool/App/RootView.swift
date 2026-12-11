@@ -102,9 +102,13 @@ struct RootView: View {
         .overlay { autoMaintainOverlay }
         .overlay { signingMismatchNoticeOverlay }
         .overlay(alignment: .bottom) {
-            StoreDownloadHUD()
-                .environmentObject(downloads)
-                .animation(.easeInOut(duration: 0.2), value: downloads.jobs.first(where: { $0.status == .running })?.id)
+            StoreDownloadHUD {
+                tab = .store
+                model.pendingStoreDownloads = true
+            }
+            .environmentObject(downloads)
+            .environmentObject(model)
+            .animation(.easeInOut(duration: 0.2), value: downloads.runningCount)
         }
         .onOpenURL { url in
             if url.isFileURL {
