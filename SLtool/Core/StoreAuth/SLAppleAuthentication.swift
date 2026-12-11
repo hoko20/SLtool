@@ -107,7 +107,7 @@ enum SLAppleAuthentication {
         baseHeaders: [String: String],
         loadProof: @escaping () async throws -> [String: String]?,
         provisionProof: (String) async throws -> [String: String],
-        resetProof: () -> Void,
+        @MainActor resetProof: () -> Void,
         execute: (@escaping (URL) async throws -> [String: String]) async throws -> ([String: Any], HTTPURLResponse)
     ) async throws -> ([String: Any], HTTPURLResponse) {
         let strippedBase = baseHeaders.filter { !proofHeaderNames.contains($0.key.lowercased()) }

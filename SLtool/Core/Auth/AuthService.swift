@@ -124,6 +124,27 @@ final class AuthService {
         let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .renew)
         portal = Self.makePortal(settings: settings)
 
+        // ★ 关键修复：先用「新 Anisette + 原令牌」真校验一次。
+        // 用户手动点「校验授权」能成功、续签却报要验证码，根因就在这里：
+        // 本地按 expirationDate 把令牌判成过期，或旧 Anisette 被 Apple 拒，
+        // 但令牌本身往往还有效。verify() 换一份新 Anisette 后 fetchAccount 就通过了。
+        // 续签以前跳过这一步直接走票据/密码重登，没票据又没存密码就抛「要验证码」。
+        // 现在把这一步前置：校验通过就直接返回，免票据、免密码、免验证码。
+        // 只有校验真失败（1100 等），才继续下面的票据 → 密码重登链路。
+        var probe = session
+        probe.anisetteData = anisette
+        do {
+            let stillValid = try await Self.withNetworkRetry("令牌续期预检") {
+                try await portal.fetchAccount(session: probe)
+            }
+            LogStore.shared.info("令牌预检通过（新 Anisette）：原令牌仍有效，跳过重登，无需验证码")
+            return (stillValid, probe)
+        } catch {
+            // 预检失败只是说明这份令牌现在用不了，继续走票据/密码重登；
+            // 不把错误抛出去——重登链路可能用票据或已存密码救回来。
+            LogStore.shared.warn("令牌续期预检未通过，继续票据/密码重登：\(error.localizedDescription)")
+        }
+
         if session.hasGrandSlamTicket {
             do {
                 let renewed = try await Self.withNetworkRetry("长效票据续期") {
