@@ -16,14 +16,24 @@ final class StoreAuthEngine {
 
     // MARK: - 运行时地址
 
-    /// 内置默认下载地址。留空表示必须由用户在商店设置里填自定义地址。
-    /// 用户建好 GitHub Release 后，也可以在源码里填这里作为开箱即用的默认值。
-    static let builtinRuntimeURL = ""
+    /// 内置默认下载地址。托管在独立 Release tag，不会被 CI 的 latest 重建覆盖。
+    /// 用户在商店设置里留空即用此地址；填了自定义地址则优先自定义。
+    static let builtinRuntimeURL = "https://github.com/hoko20/SLtool/releases/download/sap-runtime-v1/sap-runtime.zip"
+
+    /// 内置默认的 zip SHA256。仅当 zip 内容更新时才需要改这里。
+    static let builtinRuntimeSHA256 = "7180f2f4405d253d06b16383f0f53cd49d99bbc4b841a237f8119a9cbc2706c5"
 
     /// 当前生效的运行时地址：优先用户的自定义地址，其次内置默认。
     static var sapRuntimeURL: String {
         let custom = StoreSettingsStore.shared.settings.trimmedRuntimeURL
         return custom.isEmpty ? builtinRuntimeURL : custom
+    }
+
+    /// 当前生效的校验值：自定义校验值优先，否则用内置默认。
+    static var effectiveSHA256: String {
+        let custom = StoreSettingsStore.shared.settings.runtimeSHA256
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? builtinRuntimeSHA256 : custom
     }
 
     /// 运行时解压后的落点（持久，可手动清理）。
@@ -113,7 +123,7 @@ final class StoreAuthEngine {
         try fm.moveItem(at: tempURL, to: Self.runtimeZipURL)
 
         onStage(.verifying)
-        let expected = settings.runtimeSHA256.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = Self.effectiveSHA256.trimmingCharacters(in: .whitespacesAndNewlines)
         if !expected.isEmpty {
             let actual = sha256(of: Self.runtimeZipURL)
             guard actual.lowercased() == expected.lowercased() else {
@@ -196,19 +206,214 @@ final class StoreAuthEngine {
 
     // MARK: - 登录
 
-    /// 密码 + 2FA 登录。会先确保运行时就绪，再做 SAP 签名与 Apple 鉴权（后续接入）。
-    /// - Parameters:
-    ///   - email: Apple ID
-    ///   - password: 密码
-    ///   - code: 验证码（两步验证时二次提交）
-    ///   - onStage: 进度回调
-    /// - Returns: 登录成功后的下载账号
+    /// 设备 GUID：Apple 看到的本机标识，12 位十六进制，持久化。
+    /// 与 ipadn 的 LocalResources.guid 对齐；换 GUID 相当于换一台设备。
+    private static let guidKey = "sl.storeauth.guid"
+    static var deviceGUID: String {
+        let defaults = UserDefaults.standard
+        if let value = defaults.string(forKey: guidKey), value.count == 12,
+           value.allSatisfy({ $0.isASCII && $0.isHexDigit }) { return value }
+        let value = (0..<6).map { _ in String(format: "%02X", UInt8.random(in: 0...255)) }.joined()
+        defaults.set(value, forKey: guidKey)
+        return value
+    }
+
+    /// 登录诊断信息（脱敏，只有阶段与安全 token），便于失败排查。
+    private(set) var loginDiagnostic = ""
+
+    /// 密码 + 2FA 登录。确保运行时就绪后，走 SAP 设备签名 → Apple authenticate → 落库。
     func signIn(email: String, password: String, code: String? = nil,
                 onStage: (Stage) -> Void) async throws -> StoreAccount {
+        let appleID = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appleID.isEmpty, !password.isEmpty else {
+            throw AuthError.message("请填写 Apple 账号和密码")
+        }
+        guard code.isEmpty || (code.count == 6 && code.allSatisfy({ $0.isASCII && $0.isNumber })) else {
+            throw AuthError.message("请输入 6 位数字验证码")
+        }
+
         onStage(.preparing)
         _ = try await ensureRuntime(onStage: onStage)
+
+        let deviceID = Self.deviceGUID
+        let signer = SLSAPSigner.shared
+        let http = SLStoreHTTPClient.shared
+
+        // 1) 取登录配置 bag，解析 authenticate 端点
         onStage(.authenticating)
-        // 运行时已在 WKWebView 就绪；WKWebView 签名与 Apple authenticate 在下一步接入。
-        throw AuthError.message("验证组件已就绪，Apple 登录交互正在接入中")
+        loginDiagnostic = "stage=configuration"
+        let endpoint: URL
+        do {
+            endpoint = try await SLAppleAuthentication.configuration(
+                guid: deviceID,
+                send: { url in try await http.request(url, headers: ["Accept": "application/xml"]) },
+                report: { self.loginDiagnostic = $0 }
+            )
+        } catch is CancellationError {
+            throw AuthError.cancelled
+        } catch {
+            throw AuthError.message("无法获取 Apple 登录配置，请检查网络后重试。")
+        }
+
+        // 2) 构造登录 plist + SAP 签名
+        onStage(.verifying2)
+        loginDiagnostic = "stage=signing"
+        let body = try SLStoreHTTPClient.encodePlist([
+            "appleId": appleID,
+            "attempt": code.isEmpty ? "1" : "2",
+            "guid": deviceID,
+            "password": password + code,
+            "rmp": "0",
+            "why": "signIn"
+        ])
+        let signature: String
+        do {
+            signature = try await signer.sign(body, guid: deviceID, useCache: true, cacheSignature: false)
+        } catch is CancellationError {
+            throw AuthError.cancelled
+        } catch let err as SLSAPRuntimeError {
+            loginDiagnostic = "stage=signing; " + err.diagnosticCode
+            throw AuthError.message(err.localizedDescription)
+        }
+
+        var headers = ["Content-Type": "application/x-apple-plist", "X-Apple-ActionSignature": signature]
+        if let storefront = Self.phoneNumberStorefront(appleID) {
+            headers["X-Apple-Store-Front"] = storefront
+        }
+
+        // 3) authenticate（含 X-Apple-AMD 设备证明的供给/供给挑战）
+        loginDiagnostic = "stage=authentication"
+        let raw: [String: Any]
+        let response: HTTPURLResponse
+        do {
+            let result = try await SLAppleAuthentication.withStoreProof(
+                endpoint: endpoint,
+                baseHeaders: headers,
+                loadProof: { try await signer.storeProofHeaders(guid: deviceID, useCache: true) },
+                provisionProof: { challenge in
+                    try await signer.provisionStoreProof(challenge: challenge, guid: deviceID, useCache: true)
+                },
+                resetProof: { signer.resetStoreProof(guid: deviceID) },
+                execute: { headerProvider in
+                    try await SLAppleAuthentication.authenticate(
+                        endpoint: endpoint, body: body,
+                        makeHeaders: { try await headerProvider(endpoint) },
+                        send: { url, body, headers in
+                            try await http.request(url, method: "POST", body: body, headers: headers,
+                                                   appleRedirects: true, authentication: true,
+                                                   refreshHeaders: headerProvider)
+                        },
+                        report: { self.loginDiagnostic = $0 }
+                    )
+                }
+            )
+            raw = result.0; response = result.1
+        } catch is CancellationError {
+            throw AuthError.cancelled
+        } catch {
+            throw AuthError.message(error.localizedDescription)
+        }
+
+        // 4) 判定 2FA / 业务失败
+        if let failure = Self.loginFailure(raw, submittedCode: !code.isEmpty) {
+            if case .verificationRequired = failure { throw AuthError.twoFactorRequired }
+            throw AuthError.message(failure.localizedDescription)
+        }
+
+        // 5) 解析 dsid / passwordToken / cookie / storefront
+        var cookieHeaders: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            cookieHeaders[String(describing: key)] = String(describing: value)
+        }
+        let cookies = response.url.map { HTTPCookie.cookies(withResponseHeaderFields: cookieHeaders, for: $0) } ?? []
+        let cookie = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+
+        var resolvedDSID = plistString(raw["dsPersonId"])
+        if resolvedDSID.isEmpty,
+           let headerDSID = response.value(forHTTPHeaderField: "X-Dsid")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !headerDSID.isEmpty, headerDSID.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            resolvedDSID = headerDSID
+        }
+        if resolvedDSID.isEmpty {
+            for item in cookies {
+                for prefix in ["mz_at0-", "mz_at_ssl-"] where item.name.hasPrefix(prefix) {
+                    let candidate = String(item.name.dropFirst(prefix.count))
+                    if !candidate.isEmpty, candidate.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                        resolvedDSID = candidate; break
+                    }
+                }
+                if !resolvedDSID.isEmpty { break }
+            }
+        }
+        let info = raw["accountInfo"] as? [String: Any] ?? [:]
+        let reportedID = plistString(info["appleId"])
+        let passwordToken = plistString(raw["passwordToken"])
+        let id = reportedID.isEmpty && !resolvedDSID.isEmpty && !passwordToken.isEmpty ? appleID : reportedID
+        guard !id.isEmpty else { throw AuthError.message("Apple 未返回完整登录信息，请重试") }
+        guard !resolvedDSID.isEmpty, !passwordToken.isEmpty else {
+            throw AuthError.message("Apple 返回的登录凭据不完整，请重新登录")
+        }
+
+        let address = info["address"] as? [String: Any] ?? [:]
+        let name = [plistString(address["firstName"]), plistString(address["lastName"])]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        let setStore = response.value(forHTTPHeaderField: "X-Set-Apple-Store-Front")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let requestStore = response.value(forHTTPHeaderField: "X-Apple-Request-Store-Front")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fullStore = setStore.isEmpty ? requestStore : setStore
+        let storeFront = fullStore.split(separator: ",").first.map(String.init) ?? fullStore
+
+        loginDiagnostic += "; result=signed-in"
+        onStage(.done)
+        return StoreAccount(id: id, name: name.isEmpty ? id : name, password: password,
+                            cookie: cookie, dsid: resolvedDSID, passwordToken: passwordToken,
+                            storeFront: storeFront, fullStoreFront: fullStore)
+    }
+
+    /// 中国大陆/印度手机号 Apple ID 登录时必须带 storefront 提示（对齐 ipadn/ipatool）。
+    private static func phoneNumberStorefront(_ appleID: String) -> String? {
+        var number = appleID.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "-", with: "")
+        var international = false
+        if number.hasPrefix("+") { international = true; number.removeFirst() }
+        else if number.hasPrefix("00") { international = true; number.removeFirst(2) }
+        guard !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        if number.count == 13 && number.hasPrefix("861") { return "143465" }
+        if number.count == 12 && number.hasPrefix("91") { number.removeFirst(2) }
+        else if international { return nil }
+        if number.count == 11 && number.hasPrefix("1") { return "143465" }
+        if !international && number.count == 11 && number.hasPrefix("0") { number.removeFirst() }
+        if number.count == 10, let first = number.first, ("6"..."9").contains(first) { return "143467" }
+        return nil
+    }
+
+    private enum LoginFailure: LocalizedError {
+        case verificationRequired
+        case message(String)
+        var errorDescription: String? {
+            switch self {
+            case .verificationRequired: return "请在受信任设备上允许登录，然后输入收到的 6 位验证码。"
+            case .message(let m): return m
+            }
+        }
+    }
+
+    private static func loginFailure(_ response: [String: Any], submittedCode: Bool) -> LoginFailure? {
+        if let apple = SLStoreHTTPClient.appleFailure(response) {
+            return .message(apple.localizedDescription)
+        }
+        let message = plistString(response["customerMessage"])
+        if message == "MZFinance.BadLogin.Configurator_message" {
+            return submittedCode
+                ? .message("Apple 未接受本次验证，请检查账号密码和最新验证码后重试。")
+                : .verificationRequired
+        }
+        if message.hasPrefix("AMD-Action") { return .message("设备验证未完成，请稍后重试。") }
+        if let info = response["accountInfo"] as? [String: Any], !plistString(info["appleId"]).isEmpty { return nil }
+        if message.isEmpty, !plistString(response["passwordToken"]).isEmpty { return nil }
+        if message.hasPrefix("MZ") { return .message("Apple 暂时无法完成登录，请稍后重试。") }
+        return .message(message.isEmpty ? "Apple 未返回登录信息，请检查账号后重试。" : message)
     }
 }

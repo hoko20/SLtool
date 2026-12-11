@@ -67,7 +67,7 @@ struct StoreSettingsView: View {
                     statusBadge
                 }
 
-                Text("首次登录下载账号时需要一套约 55MB 的验证组件（zip）。留空则使用内置地址；你也可以填自己的直链，例如 GitHub Release 附件地址。")
+                Text("首次登录下载账号时需要一套约 55MB 的验证组件（zip）。留空则使用内置托管地址（已附带 SHA256 校验，开箱即用）；也可填自己的直链，例如 GitHub Release 附件地址。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
