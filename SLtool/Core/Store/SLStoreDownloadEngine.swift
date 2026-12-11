@@ -524,7 +524,12 @@ final class SLStoreDownloadEngine {
         let fm = FileManager.default
         try? fm.createDirectory(at: AppPaths.storeWork, withIntermediateDirectories: true)
         let staged = AppPaths.storeWork.appendingPathComponent("ipa-\(UUID().uuidString).staged")
-        defer { try? fm.removeItem(at: staged) }
+        // 关键：staged 就是最终交给 finalize 注入授权并落盘的文件，不能在这里无条件删除。
+        // 之前写成 `defer { removeItem(staged) }`，函数返回时先删掉文件，finalize 再打开
+        // 到的是空路径，PK 校验必然失败，报「不是有效的 IPA」。现在只在失败/取消时清理，
+        // 成功时把文件交给 finalize（它自己有 defer 负责最终清理）。
+        var handedOff = false
+        defer { if !handedOff { try? fm.removeItem(at: staged) } }
 
         var request = URLRequest(url: url)
         request.setValue(SLStoreHTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
@@ -582,6 +587,8 @@ final class SLStoreDownloadEngine {
         if expectedSize > 0, size < expectedSize / 2 {
             throw DownloadError.message("下载不完整（预期 \(expectedSize) 字节，实际 \(size) 字节），请重试")
         }
+        // 成功：文件移交给 finalize，禁用本地清理 defer。
+        handedOff = true
         return copied
     }
 
@@ -593,17 +600,24 @@ final class SLStoreDownloadEngine {
         let fm = FileManager.default
         try? fm.createDirectory(at: AppPaths.storeIPAs, withIntermediateDirectories: true)
 
-        // 校验确为 zip（IPA 即 zip）：读本地文件头 PK\x03\x04。
-        // 失败时按内容特征给出诊断，便于区分「压缩未解压 / 错误页 / 坏包」。
-        var prefix = Data()
-        if let probeHandle = try? FileHandle(forReadingFrom: staged) {
-            prefix = (try? probeHandle.read(upToCount: 64)) ?? Data()
-            try? probeHandle.close()
-        }
-        let isZip = prefix.count >= 4 && prefix[0] == 0x50 && prefix[1] == 0x4B &&
-                    (prefix[2] == 0x03 || prefix[2] == 0x05 || prefix[2] == 0x07)
-        if !isZip {
-            lastDiagnostic = "stage=finalize; bad-magic=\(prefix.prefix(8).map { String(format: "%02x", Int($0)) }.joined())"
+        // 对齐 ipadn PackageService.finish：不靠脆弱的 PK 魔数硬判断，而是直接用
+        // ZIPFoundation 打开并做结构校验（含 Payload/*.app/Info.plist 才视为合法 IPA）。
+        // 打开失败时再按文件头内容给出细分诊断，方便真机定位。
+        guard let archive = Archive(url: staged, accessMode: .update),
+              archive.first(where: { entry in
+                  let parts = entry.path.split(separator: "/")
+                  return parts.count == 3 && parts[0] == "Payload" &&
+                         parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
+              }) != nil else {
+            // 结构校验失败：读文件头做细分诊断。
+            var prefix = Data()
+            if let probe = try? FileHandle(forReadingFrom: staged) {
+                prefix = (try? probe.read(upToCount: 64)) ?? Data()
+                try? probe.close()
+            }
+            let hex = prefix.prefix(8).map { String(format: "%02x", Int($0)) }.joined()
+            let fileSize = (try? staged.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            lastDiagnostic = "stage=finalize; invalid-ipa; magic=\(hex); size=\(fileSize)"
             if prefix.count >= 2 && prefix[0] == 0x1f && prefix[1] == 0x8b {
                 throw DownloadError.message("下载到的是 gzip 压缩包而非 IPA，请重试；若反复出现请到「商店设置」把验证组件地址切回默认后重试")
             }
@@ -615,11 +629,11 @@ final class SLStoreDownloadEngine {
             if head.contains("<?xml") || head.contains("bplist") || head.contains("failure") {
                 throw DownloadError.message("下载链接返回了错误信息而非 IPA，请重试；若反复出现请重新登录下载账号")
             }
-            throw DownloadError.message("下载的文件不是有效的 IPA 安装包，请重试")
-        }
-
-        guard let archive = Archive(url: staged, accessMode: .update) else {
-            throw DownloadError.message("无法打开下载的安装包")
+            // 区分「文件根本没落盘/为空」和「落盘但不是 zip」，避免再被同一个笼统文案误导。
+            if fileSize == 0 {
+                throw DownloadError.message("下载文件为空，请重试；若反复失败请检查设备剩余空间")
+            }
+            throw DownloadError.message("下载的文件不是有效的 IPA 安装包（文件头 \(hex)），请重试")
         }
         // 注入 iTunesMetadata.plist（记录购买者，系统 App Store 才能识别为自有应用）
         let metadataData = try PropertyListSerialization.data(fromPropertyList: asset.metadata, format: .binary, options: 0)

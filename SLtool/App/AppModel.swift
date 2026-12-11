@@ -2483,7 +2483,8 @@ final class AppModel: ObservableObject {
         _ = AppPaths.prepare()
         refreshCacheSize()
         let message = "\(item.title) 已清理"
-        banner = message
+        // 不要在全局 banner 再弹一次：设置页/商店页的缓存视图各自有本地 toast 提示，
+        // 这里再设 banner 会导致同一次清理出现两个「已清理」弹窗。
         LogStore.shared.info(message)
         NotificationCenter.default.post(name: .slCacheDidClean, object: item.rawValue)
         return message
