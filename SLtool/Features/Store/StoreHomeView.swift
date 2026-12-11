@@ -1,0 +1,223 @@
+import SwiftUI
+
+/// 商店页：应用获取链的入口。搜索/榜单/详情走公开接口，未登录即可浏览；
+/// 下载 IPA 才需要商店账号（与签名账号隔离，见 StoreAccountStore）。
+struct StoreHomeView: View {
+    @EnvironmentObject private var model: AppModel
+    @StateObject private var accountStore = StoreAccountStore.shared
+
+    @State private var searchText = ""
+    @State private var country = "CN"
+    @State private var platform: SLStorePlatform = .iphone
+    @State private var chart: SLStoreChart = .free
+    @State private var showAccountSheet = false
+    @State private var showLogin = false
+    @State private var path = NavigationPath()
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    accountCard
+                    quickActions
+                    searchBar
+                    contextPicker
+                    chartSection
+                }
+                .padding(18)
+            }
+            .background(SLTheme.background)
+            .navigationTitle("商店")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: StoreRoute.self) { route in
+                destination(for: route)
+            }
+            .sheet(isPresented: $showAccountSheet) {
+                StoreAccountView().environmentObject(model)
+            }
+            .sheet(isPresented: $showLogin) {
+                StoreSignInView().environmentObject(model)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(for route: StoreRoute) -> some View {
+        switch route {
+        case .search(let query):
+            SearchView(initialQuery: query, country: country, platform: platform).environmentObject(model)
+        case .delisted:
+            DelistedView(country: country).environmentObject(model)
+        case .testFlight:
+            TestFlightHomeView().environmentObject(model)
+        case .purchased:
+            PurchasedView().environmentObject(model)
+        case .chart(let c, let cty, let p):
+            ChartListView(chart: c, country: cty, platform: p).environmentObject(model)
+        case .detail(let app):
+            StoreAppDetailView(app: app).environmentObject(model)
+        }
+    }
+
+    // MARK: - 下载账号卡片
+
+    private var accountCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(accountStore.isSignedIn ? SLTheme.success : SLTheme.tertiary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(accountStore.isSignedIn
+                             ? (accountStore.active?.displayName ?? "已登录")
+                             : "下载账号未登录")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(accountStore.isSignedIn
+                             ? "用于下载 IPA · 与续签账号互不干扰"
+                             : "浏览无需登录；下载 IPA 前需登录商店账号")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    SLBadge(text: accountStore.isSignedIn ? "已登录" : "未登录",
+                            color: accountStore.isSignedIn ? SLTheme.success : SLTheme.tertiary)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        if accountStore.isSignedIn { showAccountSheet = true }
+                        else { showLogin = true }
+                    } label: {
+                        Label(accountStore.isSignedIn ? "管理账号" : "登录下载账号",
+                              systemImage: accountStore.isSignedIn ? "person.2" : "person.crop.circle.badge.plus")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(SLTheme.accent)
+
+                    if accountStore.isSignedIn {
+                        Button { path.append(.purchased) } label: {
+                            Label("已购项目", systemImage: "bag")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 功能入口
+
+    private var quickActions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SLSectionTitle(text: "功能")
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                Button { path.append(.search("")) } label: {
+                    actionTile(icon: "magnifyingglass", title: "搜索应用", detail: "名称 / App ID / 链接", tint: SLTheme.accent)
+                }
+                Button { path.append(.delisted) } label: {
+                    actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
+                }
+                Button { path.append(.testFlight) } label: {
+                    actionTile(icon: "airplane", title: "TestFlight", detail: "实验性", tint: Color(red: 0.20, green: 0.62, blue: 0.92))
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func actionTile(icon: String, title: String, detail: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 38, height: 38)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(detail).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: - 搜索框
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索应用名称 / App ID / 链接", text: $searchText)
+                .font(.system(size: 13))
+                .submitLabel(.search)
+                .onSubmit(performSearch)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func performSearch() {
+        let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        path.append(.search(text))
+    }
+
+    // MARK: - 地区/平台
+
+    private var contextPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Picker("地区", selection: $country) {
+                    ForEach(SLStoreService.countries, id: \.code) { item in
+                        Text(item.name).tag(item.code)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Picker("平台", selection: $platform) {
+                    ForEach(SLStorePlatform.allCases) { p in
+                        Text(p.title).tag(p)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+    }
+
+    // MARK: - 榜单预览
+
+    private var chartSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SLSectionTitle(text: "榜单")
+                Spacer()
+                Picker("榜单", selection: $chart) {
+                    ForEach(SLStoreChart.allCases) { c in Text(c.title).tag(c) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            Button { path.append(.chart(chart, country, platform)) } label: {
+                HStack {
+                    Text("查看完整榜单").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
