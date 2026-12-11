@@ -107,7 +107,7 @@ enum SLAppleAuthentication {
         baseHeaders: [String: String],
         loadProof: @escaping () async throws -> [String: String]?,
         provisionProof: (String) async throws -> [String: String],
-        @MainActor resetProof: () -> Void,
+        resetProof: @escaping () async -> Void,
         execute: (@escaping (URL) async throws -> [String: String]) async throws -> ([String: Any], HTTPURLResponse)
     ) async throws -> ([String: Any], HTTPURLResponse) {
         let strippedBase = baseHeaders.filter { !proofHeaderNames.contains($0.key.lowercased()) }
@@ -123,7 +123,7 @@ enum SLAppleAuthentication {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            resetProof()
+            await resetProof()
             state.buffered = nil
             state.isProvisioned = false
         }
@@ -154,7 +154,7 @@ enum SLAppleAuthentication {
                     throw SLToolError.message("设备验证未完成，请稍后重试。")
                 }
                 didReset = true
-                resetProof()
+                await resetProof()
                 state.buffered = nil
                 state.isProvisioned = false
             case .provision(let challenge):

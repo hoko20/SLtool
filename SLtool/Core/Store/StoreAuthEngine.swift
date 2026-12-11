@@ -294,7 +294,7 @@ final class StoreAuthEngine {
                 provisionProof: { challenge in
                     try await signer.provisionStoreProof(challenge: challenge, guid: deviceID, useCache: true)
                 },
-                resetProof: { signer.resetStoreProof(guid: deviceID) },
+                resetProof: { await MainActor.run { signer.resetStoreProof(guid: deviceID) } },
                 execute: { headerProvider in
                     try await SLAppleAuthentication.authenticate(
                         endpoint: endpoint, body: body,
