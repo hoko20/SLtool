@@ -11,6 +11,26 @@ struct SLIPADownloadProgress: Sendable {
     var finished: Bool = false
 }
 
+/// 分段下载的并发进度回调会来自多个 task，用锁保护的速度采样器，避免捕获局部 var 的数据竞争。
+private final class SLSpeedMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastBytes: Int64 = 0
+    private var lastTime = Date()
+    private var bps: Int64 = 0
+
+    func sample(_ received: Int64) -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let now = Date()
+        let dt = now.timeIntervalSince(lastTime)
+        if dt >= 0.5 {
+            bps = max(0, Int64(Double(received - lastBytes) / max(dt, 0.001)))
+            lastBytes = received
+            lastTime = now
+        }
+        return bps
+    }
+}
+
 /// URLSession 下载任务的系统级落盘 + 进度回调。
 ///
 /// 之前使用 `URLSession.bytes` 逐字节 `Data.append(UInt8)`，65 MB 包要执行 6500 万次
@@ -291,6 +311,7 @@ final class SLStoreDownloadEngine {
         onStage(.downloading)
         lastDiagnostic = "stage=download; bytes=\(asset.fileSize)"
         let tempIPA = try await downloadIPA(from: asset.url, expectedSize: asset.fileSize,
+                                            appID: asset.appID, versionID: asset.externalVersionID,
                                             onProgress: onProgress)
 
         // 3) 注入授权信息（iTunesMetadata.plist + sinfs）并原子落盘
@@ -518,6 +539,7 @@ final class SLStoreDownloadEngine {
     // MARK: - IPA 下载（流式）
 
     private func downloadIPA(from url: URL, expectedSize: Int64,
+                             appID: String, versionID: String?,
                              onProgress: ProgressHandler?) async throws -> URL {
         try Task.checkCancellation()
         let settings = StoreSettingsStore.shared.settings
@@ -530,6 +552,57 @@ final class SLStoreDownloadEngine {
         // 成功时把文件交给 finalize（它自己有 defer 负责最终清理）。
         var handedOff = false
         defer { if !handedOff { try? fm.removeItem(at: staged) } }
+
+        // ④ 增量更新：本地有同 App 旧包时，只拉 ZIP 变化切片，重组并逐条目校验；
+        //    省流量不足 30%、无旧包、CDN 不支持 Range 或校验失败都自动回退，绝不影响正常下载。
+        if settings.incrementalUpdate,
+           let base = Self.incrementalBase(appID: appID, versionID: versionID) {
+            let meter = SLSpeedMeter()
+            let result = await SLIncrementalUpdater.update(
+                baseURL: base, newURL: url, newSize: expectedSize, appID: appID,
+                userAgent: SLStoreHTTPClient.userAgent) { received, total in
+                    let speed = meter.sample(received)
+                    let fraction: Double? = total > 0 ? min(1, max(0, Double(received) / Double(total))) : nil
+                    onProgress?(SLIPADownloadProgress(fraction: fraction, received: received,
+                                                       expected: total, bytesPerSecond: speed))
+                }
+            if case .success(let file) = result {
+                handedOff = true
+                let size = ((try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value) ?? 0
+                progressDone(onProgress, expected: expectedSize > 0 ? expectedSize : size)
+                return file
+            }
+            // .unavailable / .failed：静默回退下面两种全量下载方式
+        }
+
+        // ③ 分段并发下载 + 断点续传：CDN 支持 Range 时走多连接，中断后只补缺失片段。
+        //    不支持 Range / 分段失败时静默回退到下面的单连接下载，保证"分段不会让下载变差"。
+        if settings.segmentedDownload {
+            let meter = SLSpeedMeter()
+            let result = await SLSegmentedDownloader.shared.download(
+                url: url, destination: staged, expectedSize: expectedSize,
+                connections: settings.downloadConnections,
+                userAgent: SLStoreHTTPClient.userAgent) { received, total in
+                    let speed = meter.sample(received)
+                    let fraction: Double? = total > 0 ? min(1, max(0, Double(received) / Double(total))) : nil
+                    onProgress?(SLIPADownloadProgress(fraction: fraction, received: received,
+                                                       expected: total, bytesPerSecond: speed))
+                }
+            switch result {
+            case .success(let file):
+                handedOff = true
+                let attrs = try? fm.attributesOfItem(atPath: file.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                guard size > 0 else { throw DownloadError.message("下载的文件为空") }
+                progressDone(onProgress, expected: expectedSize > 0 ? expectedSize : size)
+                return file
+            case .failure(let error):
+                if error is CancellationError { throw DownloadError.cancelled }
+                try? fm.removeItem(at: staged)
+            case .unsupported:
+                try? fm.removeItem(at: staged)
+            }
+        }
 
         var request = URLRequest(url: url)
         request.setValue(SLStoreHTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
@@ -927,5 +1000,32 @@ final class SLStoreDownloadEngine {
 
     private func persist(_ account: StoreAccount) {
         try? StoreAccountStore.shared.upsert(account)
+    }
+
+    /// 找同 appID 的已下载旧包作为增量更新的 base。只读 sidecar 小 JSON，不解压 IPA。
+    /// 取最新一份，且跳过正在下载的版本（versionID 相同则内容一样，增量无意义）。
+    private nonisolated static func incrementalBase(appID: String, versionID: String?) -> URL? {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: AppPaths.storeIPAs,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
+        ) else { return nil }
+        let decoder = JSONDecoder()
+        var best: (url: URL, date: Date)?
+        for url in urls where url.pathExtension.lowercased() == "ipa" {
+            guard let data = try? Data(contentsOf: StoreDownloadLibrary.metadataURL(for: url)),
+                  let meta = try? decoder.decode(StoreIPAMetadata.self, from: data),
+                  meta.appID == appID else { continue }
+            if let versionID, !meta.versionID.isEmpty, meta.versionID == versionID { continue }
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if best == nil || date > best!.date { best = (url, date) }
+        }
+        return best?.url
+    }
+
+    /// 下载成功时给 UI 一个停在 100% 的收尾进度，随后由 finalize 阶段接管文案。
+    private func progressDone(_ onProgress: ProgressHandler?, expected: Int64) {
+        onProgress?(SLIPADownloadProgress(fraction: 1, received: expected,
+                                          expected: expected, bytesPerSecond: 0, finished: true))
     }
 }

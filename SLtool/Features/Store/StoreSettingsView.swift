@@ -33,6 +33,7 @@ struct StoreSettingsView: View {
                     runtimeCard
                     versionSourceCard
                     downloadCard
+                    otaCard
                     introCard
                 }
                 .padding(18)
@@ -376,8 +377,86 @@ struct StoreSettingsView: View {
                 ))
                 .font(.system(size: 13))
 
+                Divider().padding(.vertical, 2)
+
+                Toggle("分段并发下载", isOn: Binding(
+                    get: { settings.segmentedDownload },
+                    set: { value in update { $0.segmentedDownload = value } }
+                ))
+                .font(.system(size: 13))
+
+                if settings.segmentedDownload {
+                    Stepper("并发连接：\(settings.downloadConnections)", value: Binding(
+                        get: { settings.downloadConnections },
+                        set: { value in update { $0.downloadConnections = value } }
+                    ), in: 2...16)
+                    Text("大包用 Range 多连接并行下载，中断后只补缺失片段；CDN 不支持 Range 时自动回退单连接。连接数过高可能被服务端限流，建议 6–8。")
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Toggle("增量更新（同 App 旧包复用）", isOn: Binding(
+                        get: { settings.incrementalUpdate },
+                        set: { value in update { $0.incrementalUpdate = value } }
+                    ))
+                    .font(.system(size: 12))
+                    Text("已有同 App 旧包时只下载 ZIP 变化切片，重组后逐条目校验；省流量不足 30% 或校验失败自动全量下载。")
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Text("这些偏好会影响商店页的默认地区/平台，以及后续 IPA 下载与安装。")
                     .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    /// OTA 备用安装：manifest 必须走 https，需用户自备一个网关。
+    private var otaCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .foregroundStyle(SLTheme.accent)
+                    Text("OTA 备用安装").font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    SLBadge(text: settings.otaManifestGateway.isEmpty ? "未启用" : "已配置",
+                            color: settings.otaManifestGateway.isEmpty ? SLTheme.tertiary : SLTheme.success)
+                }
+
+                Text("原生安装和重签都失败时的最后一条备用通道：App 在本机起临时服务提供 IPA，再用系统 itms-services 安装。iOS 强制 manifest 地址必须是 https，本机 http 无法直接充当，因此需要你自备一个 https 网关把本机地址包装成 plist——App 不预置任何第三方网关，也不会替你把数据发给别人。")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("HTTPS manifest 网关").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    TextField("https://your.domain/genPlist?url={ipa}", text: Binding(
+                        get: { settings.otaManifestGateway },
+                        set: { value in update { $0.otaManifestGateway = value } }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.system(size: 12))
+                    .padding(10)
+                    .background(SLTheme.background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .onChange(of: settings.otaManifestGateway) { _, newValue in
+                        update { $0.otaManifestGateway = newValue }
+                    }
+
+                    Text("{ipa} 会被替换为本机 IPA 地址；网关需返回标准 itms plist。留空则下载页不显示 OTA 安装入口。")
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !settings.otaManifestGateway.isEmpty {
+                    if let url = URL(string: settings.otaManifestGateway), url.scheme?.lowercased() == "https" {
+                        Text("网关地址格式有效，可在已下载 IPA 的菜单里选择「OTA 备用安装」。")
+                            .font(.system(size: 10.5)).foregroundStyle(SLTheme.success)
+                    } else {
+                        Text("网关地址必须以 https 开头，否则系统不会接受 itms-services 链接。")
+                            .font(.system(size: 10.5)).foregroundStyle(SLTheme.warning)
+                    }
+                }
             }
         }
     }

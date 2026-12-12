@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 商店页：应用获取链的入口。搜索/榜单/详情走公开接口，未登录即可浏览；
 /// 下载 IPA 才需要商店账号（与签名账号隔离，见 StoreAccountStore）。
@@ -17,6 +18,8 @@ struct StoreHomeView: View {
     @State private var showSettings = false
     @State private var showCache = false
     @State private var path = NavigationPath()
+    @State private var decryptTarget: StoreDecryptTarget?
+    @State private var showIPAImporter = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -44,12 +47,30 @@ struct StoreHomeView: View {
                     .accessibilityLabel("缓存清理")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
+                    HStack(spacing: 14) {
+                        Button {
+                            showIPAImporter = true
+                        } label: {
+                            Image(systemName: "lock.open")
+                        }
+                        .accessibilityLabel("导入 IPA 解密")
+
+                        NavigationLink {
+                            SLWiFiShareView(root: AppPaths.storeIPAs,
+                                            title: "Wi-Fi 传安装包",
+                                            intro: "同一 Wi-Fi 下用电脑浏览器下载已下载的 IPA")
+                        } label: {
+                            Image(systemName: "wifi")
+                        }
+                        .accessibilityLabel("Wi-Fi 局域网传输")
+
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .accessibilityLabel("商店设置")
                     }
-                    .accessibilityLabel("商店设置")
                 }
             }
             .navigationDestination(for: StoreRoute.self) { route in
@@ -68,6 +89,14 @@ struct StoreHomeView: View {
                 NavigationStack {
                     StoreCacheView().environmentObject(model)
                 }
+            }
+            .sheet(item: $decryptTarget) { target in
+                StoreDecryptSheet(target: target).environmentObject(model)
+            }
+            .fileImporter(isPresented: $showIPAImporter,
+                          allowedContentTypes: ipaContentTypes,
+                          allowsMultipleSelection: false) { result in
+                Task { await importIPAForDecrypt(result) }
             }
             .onAppear {
                 consumePendingDownloadsRequest()
@@ -274,6 +303,46 @@ struct StoreHomeView: View {
                 }
                 .pickerStyle(.segmented)
             }
+        }
+    }
+
+    // MARK: - 导入 IPA 解密
+
+    /// IPA 文件导入类型：优先用系统 .ipa UTI，取不到时用通用 data 兜底。
+    private var ipaContentTypes: [UTType] {
+        var types: [UTType] = []
+        if let ipa = UTType(filenameExtension: "ipa") { types.append(ipa) }
+        types.append(.data)
+        return types
+    }
+
+    /// 从文件 App 导入 IPA：先复制到 storeWork 临时区（安全作用域只在读取期间有效），
+    /// 再交给共享的解密 sheet。只认 .ipa 扩展，其它文件直接提示。
+    private func importIPAForDecrypt(_ result: Result<[URL], Error>) async {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            guard url.startAccessingSecurityScopedResource() else {
+                model.banner = "无法读取所选文件"
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let name = url.lastPathComponent
+            guard name.lowercased().hasSuffix(".ipa") else {
+                model.banner = "请选择 .ipa 安装包"
+                return
+            }
+            do {
+                let dir = AppPaths.storeWork.appendingPathComponent("ImportedForDecrypt", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent("\(UUID().uuidString).ipa")
+                try FileManager.default.copyItem(at: url, to: dest)
+                decryptTarget = StoreDecryptTarget(fileURL: dest, displayName: name, isTemporary: true)
+            } catch {
+                model.banner = "导入 IPA 失败：\(error.localizedDescription)"
+            }
+        case .failure(let err):
+            model.banner = "导入 IPA 失败：\(err.localizedDescription)"
         }
     }
 

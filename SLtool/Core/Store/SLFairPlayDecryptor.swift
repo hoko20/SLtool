@@ -36,6 +36,8 @@ enum SLFairPlayDecryptor {
         let machO: Int
         let elapsed: TimeInterval
         let partial: Bool
+        /// true 表示命中产物索引直接复用，未重新解包/解密（秒开）。
+        let reused: Bool
     }
 
     enum Failure: LocalizedError {
@@ -132,7 +134,8 @@ enum SLFairPlayDecryptor {
 
     // MARK: - 主流程
 
-    /// 解密 IPA，产物写到「商店/Decrypt/<名字>-decrypted.ipa」。阻塞调用，放后台线程。
+    /// 解密 IPA，产物写到「商店/Decrypt/<名字>-<指纹8位>-decrypted.ipa」。阻塞调用，放后台线程。
+    /// 源包内容未变时命中产物索引直接复用，不重复解密。
     static func decrypt(ipaURL: URL,
                         isCancelled: () -> Bool = { false },
                         report: (SLDecryptProgress) -> Void = { _ in },
@@ -148,6 +151,21 @@ enum SLFairPlayDecryptor {
         let fm = FileManager.default
         let started = Date()
         let stem = ipaURL.deletingPathExtension().lastPathComponent
+
+        // 0) 产物复用：源包内容没变（ZIP 指纹一致）且上次完整解密的产物还在，直接秒开。
+        //    指纹只遍历中央目录，开销可忽略；这样重复解密同一个包不再走解包/砸壳/打包。
+        //    指纹算一次复用到底：落盘文件名也带指纹前缀，避免两个同名 IPA 解密后
+        //    产物互相覆盖、索引里两条记录指向同一文件而误复用。
+        let fingerprint = SLDecryptIndex.fingerprint(of: ipaURL)
+        if let fingerprint, let cached = SLDecryptIndex.reusable(fingerprint: fingerprint) {
+            let url = SLDecryptIndex.outputURL(for: cached)
+            report(SLDecryptProgress(phase: "复用已解密产物", fraction: 1, detail: url.lastPathComponent))
+            log(SLDecryptLine(kind: .ok, text: "命中解密产物索引，直接复用上次结果（源包内容未变化）"))
+            return Outcome(outputURL: url, decrypted: cached.decryptedCount, plain: 0,
+                           failed: cached.failedCount, machO: 0, elapsed: Date().timeIntervalSince(started),
+                           partial: false, reused: true)
+        }
+
         let work = root.appendingPathComponent("fpwork-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: work) }
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
@@ -276,7 +294,10 @@ enum SLFairPlayDecryptor {
         let outDir = decryptedDirectory()
         let partial = failed > 0 || stillEncrypted > 0
         let suffix = partial ? "-PARTIAL" : "-decrypted"
-        let output = outDir.appendingPathComponent("\(stem)\(suffix).ipa")
+        // 文件名带源包指纹前 8 位：同名但内容不同的 IPA 解密产物各占一份，
+        // 索引与文件一一对应，避免复用判定串包。
+        let fingerprintTag = fingerprint.map { String($0.prefix(8)) } ?? UUID().uuidString.prefix(8)
+        let output = outDir.appendingPathComponent("\(stem)-\(fingerprintTag)\(suffix).ipa")
         let temp = output.appendingPathExtension("tmp")
         try? fm.removeItem(at: temp)
         do { try pack(directory: work, to: temp) }
@@ -289,9 +310,42 @@ enum SLFairPlayDecryptor {
         report(SLDecryptProgress(phase: "校验产物", fraction: 0.92, detail: output.lastPathComponent))
         let verifyEncrypted = MachOScan.scanTree(appDir).flatMap(\.slices).filter { $0.cryptid != 0 }.count
         report(SLDecryptProgress(phase: "完成", fraction: 1, detail: output.lastPathComponent))
+
+        // 6. 登记产物索引：仅完整产物（非 PARTIAL）可供下次复用。
+        if let fingerprint, !(partial || verifyEncrypted > 0) {
+            let info = readIPAIdentity(appDir: appDir)
+            let artifact = SLDecryptArtifact(
+                fingerprint: fingerprint,
+                sourceName: ipaURL.lastPathComponent,
+                outputName: output.lastPathComponent,
+                bundleID: info.bundleID,
+                appName: info.appName,
+                version: info.version,
+                createdAt: Date(),
+                outputBytes: (try? fm.attributesOfItem(atPath: output.path)[.size] as? Int64) ?? 0,
+                decryptedCount: decrypted,
+                failedCount: failed,
+                partial: false
+            )
+            SLDecryptIndex.record(artifact: artifact)
+        }
         return Outcome(outputURL: output, decrypted: decrypted, plain: plain, failed: failed,
                        machO: after.count, elapsed: Date().timeIntervalSince(started),
-                       partial: partial || verifyEncrypted > 0)
+                       partial: partial || verifyEncrypted > 0, reused: false)
+    }
+
+    /// 从解包目录的 Info.plist 读几个展示字段，供产物索引列表用。只读小文件。
+    private static func readIPAIdentity(appDir: URL) -> (bundleID: String, appName: String, version: String) {
+        let plistURL = appDir.appendingPathComponent("Info.plist")
+        guard let info = (try? PropertyListSerialization.propertyList(
+            from: Data(contentsOf: plistURL), format: nil)) as? [String: Any] else {
+            return ("", "", "")
+        }
+        return (
+            info["CFBundleIdentifier"] as? String ?? "",
+            info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "",
+            info["CFBundleShortVersionString"] as? String ?? info["CFBundleVersion"] as? String ?? ""
+        )
     }
 
     // MARK: - 诊断

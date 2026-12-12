@@ -30,6 +30,22 @@ struct StoreSettings: Codable {
     /// 下载完成后自动用当前签名证书安装
     var autoInstall = true
 
+    /// 是否启用分段并发下载（Range 多连接 + 断点续传）。CDN 不支持 Range 时自动回退单连接。
+    var segmentedDownload = true
+
+    /// 分段下载并发连接数（2–16）
+    var downloadConnections = 6
+
+    /// 增量更新：本地已有同 App 旧包、且 CDN 支持 Range 时，只下载 ZIP 变化切片。
+    /// 省流量不足 30% 或任何校验失败都会自动回退全量下载。
+    var incrementalUpdate = true
+
+    /// OTA 备用安装的 HTTPS manifest 网关模板。
+    /// itms-services 强制 manifest 走 https，本机 http 服务无法直接当 manifest 地址，
+    /// 需一个用户自选的 https 网关把本机 IPA 地址包成 plist。支持 {ipa} 占位符；
+    /// 留空表示未启用 OTA 安装（不会生成假链接）。不预置任何第三方地址，避免隐式外发数据。
+    var otaManifestGateway = ""
+
     /// 校验输入的下载地址是否合法（http/https），避免用户粘贴错格式
     var hasValidRuntimeURL: Bool {
         let text = trimmedRuntimeURL
