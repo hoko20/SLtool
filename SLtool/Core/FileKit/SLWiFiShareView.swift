@@ -5,6 +5,9 @@ import CoreImage
 /// Wi-Fi 共享：手机开一个小网页，电脑浏览器上传/下载当前工具目录。
 struct SLWiFiShareView: View {
     let root: URL
+    /// 可选：自定义导航标题与说明（商店 IPA 传输复用本页时传入）。
+    var title: String = "Wi-Fi 共享"
+    var intro: String = "在同一 Wi-Fi 下用电脑浏览器传文件"
 
     @StateObject private var server = SLWiFiServer()
     @State private var usePassword = false
@@ -24,7 +27,7 @@ struct SLWiFiShareView: View {
             .padding(18)
         }
         .background(SLTheme.background)
-        .navigationTitle("Wi-Fi 共享")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
             server.stop()
@@ -35,7 +38,7 @@ struct SLWiFiShareView: View {
     private var setupCard: some View {
         SLCard {
             VStack(alignment: .leading, spacing: 14) {
-                Label("在同一 Wi-Fi 下用电脑浏览器传文件", systemImage: "wifi")
+                Label(intro, systemImage: "wifi")
                     .font(.system(size: 13, weight: .semibold))
 
                 Text("共享目录：\(displayRoot)")

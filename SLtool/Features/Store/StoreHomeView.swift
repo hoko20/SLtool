@@ -95,6 +95,8 @@ struct StoreHomeView: View {
             DelistedView(country: country).environmentObject(model)
         case .testFlight:
             TestFlightHomeView().environmentObject(model)
+        case .installedApps:
+            InstalledAppsView().environmentObject(model)
         case .purchased:
             PurchasedView().environmentObject(model)
         case .chart(let c, let cty, let p):
@@ -197,7 +199,10 @@ struct StoreHomeView: View {
                     actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
                 }
                 Button { path.append(StoreRoute.testFlight) } label: {
-                    actionTile(icon: "airplane", title: "TestFlight", detail: "实验性", tint: Color(red: 0.20, green: 0.62, blue: 0.92))
+                    actionTile(icon: "airplane", title: "TestFlight", detail: "待接入会话", tint: Color(red: 0.20, green: 0.62, blue: 0.92))
+                }
+                Button { path.append(StoreRoute.installedApps) } label: {
+                    actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: Color(red: 0.30, green: 0.70, blue: 0.55))
                 }
                 Button { path.append(StoreRoute.purchased) } label: {
                     actionTile(icon: "bag.fill", title: "已购项目", detail: "含已下架 App", tint: Color(red: 0.85, green: 0.48, blue: 0.20))

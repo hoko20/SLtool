@@ -6,6 +6,7 @@ enum StoreRoute: Hashable {
     case downloads
     case delisted
     case testFlight
+    case installedApps
     case purchased
     case chart(SLStoreChart, String, SLStorePlatform) // 榜单、地区、平台
     case detail(SLStoreApp)

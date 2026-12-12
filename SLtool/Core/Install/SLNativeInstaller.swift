@@ -28,13 +28,14 @@ enum SLNativeInstaller {
         var signer: String?
         var placeholder: Bool?
         var storeItemID: String?
+        var storeVersionID: String?
         var hasPurchaseRecord: Bool?
         var manifestInstall: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case installed, version, build, signer, placeholder, name
             case bundleID = "bundle_id"
-            case storeItemID = "store_item_id"
+            case storeItemID = "store_item_id", storeVersionID = "store_version_id"
             case hasPurchaseRecord = "has_purchase_record"
             case manifestInstall = "manifest_install"
         }
@@ -68,6 +69,15 @@ enum SLNativeInstaller {
     private typealias LookupFunction = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
     private typealias CancelFunction = @convention(c) () -> Void
     private typealias FreeFunction = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+    private typealias PairEventFunction = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
+    private typealias PairFunction = @convention(c) (UnsafePointer<CChar>, PairEventFunction?, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
+
+    /// 配对事件。ready 携带需要广播的端口/标识/TXT；pin 是用户要在「设置」里输入的验证码。
+    enum PairEvent: Sendable {
+        case ready(port: UInt16, identifier: String, txt: [String: String])
+        case connected
+        case pin(String)
+    }
 
     private static func symbol<T>(_ name: String, as type: T.Type) -> T? {
         guard let handle = dlopen(nil, RTLD_NOW), let pointer = dlsym(handle, name) else { return nil }
@@ -79,10 +89,18 @@ enum SLNativeInstaller {
     private static let listFunction = symbol("iPadnNativeList", as: LookupFunction.self)
     private static let cancelFunction = symbol("iPadnNativeCancel", as: CancelFunction.self)
     private static let freeFunction = symbol("iPadnNativeFree", as: FreeFunction.self)
+    private static let pairFunction = symbol("iPadnNativePair", as: PairFunction.self)
+    private static let pairCancelFunction = symbol("iPadnNativePairCancel", as: CancelFunction.self)
 
     /// 当前构建是否包含原生安装引擎。
     static var isAvailable: Bool {
         installFunction != nil && lookupFunction != nil && cancelFunction != nil && freeFunction != nil
+    }
+
+    /// 是否支持设备上自助配对（iOS 27+，原生引擎含配对符号）。
+    static var pairingIsAvailable: Bool {
+        guard #available(iOS 27.0, *) else { return false }
+        return pairFunction != nil && pairCancelFunction != nil
     }
 
     static let minimumSystemVersion = OperatingSystemVersion(majorVersion: 17, minorVersion: 4, patchVersion: 0)
@@ -211,6 +229,14 @@ enum SLNativeInstaller {
         let app: InstalledApp?
         let apps: [InstalledApp]?
         let after: InstalledApp?
+        let pairingBase64: String?
+        let deviceName: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, stage, message, upgraded, app, apps, after
+            case pairingBase64 = "pairing_file"
+            case deviceName = "device_name"
+        }
     }
 
     private static func decode(_ pointer: UnsafeMutablePointer<CChar>?) throws -> Reply {
@@ -266,6 +292,93 @@ enum SLNativeInstaller {
         guard var record = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return nil }
         record["softwareVersionExternalIdentifier"] = 2_000_000_000
         return try? PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+    }
+
+    /// 读取本机已安装应用（只读，不改变任何东西）。需要原生组件 + RPPairing。
+    static func installedApps(pairingFile: URL) async throws -> [InstalledApp] {
+        let port = await resolvePort()
+        let body = try request(bundleID: "*", pairingFile: pairingFile, port: port)
+        return try await runBlocking {
+            guard let listFunction else { throw Failure(stage: "unavailable", detail: "原生组件不可用") }
+            let reply = try decode(body.withCString { listFunction($0) })
+            guard let apps = reply.apps else { throw Failure(stage: "reply", detail: "缺少应用列表") }
+            return apps
+        }
+    }
+
+    // MARK: - 设备上自助配对（iOS 27+）
+
+    /// 配对结果：base64 编码的 RPPairing plist + 设备名。
+    struct PairResult: Sendable {
+        let pairingBase64: String
+        let deviceName: String
+    }
+
+    private final class PairCallbackBox: @unchecked Sendable {
+        let handler: @Sendable (PairEvent) -> Void
+        init(_ handler: @escaping @Sendable (PairEvent) -> Void) { self.handler = handler }
+    }
+
+    private static let pairTrampoline: PairEventFunction = { context, kind, payload in
+        guard let context else { return }
+        let box = Unmanaged<PairCallbackBox>.fromOpaque(context).takeUnretainedValue()
+        let text = payload.map { String(cString: $0) } ?? ""
+        switch kind {
+        case 0: // ready
+            guard let data = text.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            let port = (obj["port"] as? NSNumber)?.uint16Value ?? 0
+            let identifier = obj["identifier"] as? String ?? ""
+            let txt = (obj["txt"] as? [String: Any])?.compactMapValues { $0 as? String } ?? [:]
+            box.handler(.ready(port: port, identifier: identifier, txt: txt))
+        case 1: box.handler(.connected)
+        case 2: box.handler(.pin(text))
+        default: break
+        }
+    }
+
+    /// 让本机作为「电脑」被系统「设置 → 隐私与安全性 → 开发者模式」配对，生成 RPPairing。
+    /// 阻塞直到配对完成/取消/超时（引擎 300 秒）。事件通过 onEvent 回传（可能来自非主线程）。
+    static func pair(name: String, onEvent: @escaping @Sendable (PairEvent) -> Void) async throws -> PairResult {
+        guard pairingIsAvailable else {
+            throw Failure(stage: "unavailable", detail: "设备上自助配对需要 iOS 27 及以上，且包含原生配对组件")
+        }
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: ["name": name]), as: UTF8.self)
+        let box = Unmanaged.passRetained(PairCallbackBox(onEvent))
+        defer { box.release() }
+        return try await runBlocking {
+            guard let pairFunction else { throw Failure(stage: "unavailable", detail: "原生配对组件不可用") }
+            let reply = try decode(body.withCString { pairFunction($0, pairTrampoline, box.toOpaque()) })
+            return PairResult(pairingBase64: reply.pairingBase64 ?? "", deviceName: reply.deviceName ?? "")
+        }
+    }
+
+    /// 中止正在等待的配对。
+    static func cancelPairing() { pairCancelFunction?() }
+
+    /// 把配对生成的 RPPairing plist 数值写入本地并导入到账号体系。
+    /// 返回的 URL 可直接供原生安装 / 侧载复用。
+    static func importPairing(base64: String) throws -> URL {
+        guard let data = Data(base64Encoded: base64), !data.isEmpty else {
+            throw Failure(stage: "pairing_file", detail: "配对结果是空的")
+        }
+        guard let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else {
+            // 引擎给的是 plist 字节（binary/XML），直接落盘也行，但仍校验一下是 plist。
+            throw Failure(stage: "pairing_file", detail: "配对结果不是有效的 plist")
+        }
+        guard (plist["public_key"] as? Data)?.count == 32,
+              (plist["private_key"] as? Data)?.count == 32 else {
+            throw Failure(stage: "pairing_file", detail: "配对结果缺少有效的密钥")
+        }
+        let dir = AppPaths.storeWork.appendingPathComponent("NativeInstall", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("pairing.plist")
+        try data.write(to: url, options: .atomic)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutable = url
+        try? mutable.setResourceValues(values)
+        return url
     }
 
     /// 原生安装：正版 IPA + 购买记录原样交给系统 installd，不重签。

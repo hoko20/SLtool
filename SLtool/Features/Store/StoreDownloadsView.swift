@@ -1,5 +1,15 @@
 import SwiftUI
 import ZIPFoundation
+import UniformTypeIdentifiers
+
+/// 砸壳解密的目标：既可以是商店已下载的 IPA，也可以是用户从文件 App 导入的 IPA。
+/// `isTemporary` 为 true 时解密结束后删除源副本（外部导入放进 storeWork 的临时文件）。
+private struct DecryptTarget: Identifiable {
+    let id = UUID()
+    let fileURL: URL
+    let displayName: String
+    let isTemporary: Bool
+}
 
 /// 商店下载中心：进行中的任务 + 持久化的已下载 IPA 列表。
 /// 任务记录只在本次使用内保留；IPA 本体从目录读取，重启 App 仍能列出、安装、分享。
@@ -13,10 +23,11 @@ struct StoreDownloadsView: View {
     @State private var renameText = ""
     @State private var deleteTarget: StoreDownloadedFile?
     @State private var showClearConfirm = false
-    @State private var decryptTarget: StoreDownloadedFile?
+    @State private var decryptTarget: DecryptTarget?
     @State private var decryptProgress: SLDecryptProgress?
     @State private var decryptLog: [SLDecryptLine] = []
     @State private var decryptRunning = false
+    @State private var showIPAImporter = false
 
     var body: some View {
         List {
@@ -70,24 +81,36 @@ struct StoreDownloadsView: View {
         } message: {
             Text("只改文件名，IPA 内容与安装状态不变。")
         }
-        .sheet(item: $decryptTarget) { file in
-            decryptSheet(file)
+        .sheet(item: $decryptTarget) { target in
+            decryptSheet(target)
+        }
+        .fileImporter(isPresented: $showIPAImporter,
+                      allowedContentTypes: ipaContentTypes,
+                      allowsMultipleSelection: false) { result in
+            Task { await importIPAForDecrypt(result) }
         }
     }
 
-    private func decryptSheet(_ file: StoreDownloadedFile) -> some View {
+    private func decryptSheet(_ target: DecryptTarget) -> some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 Text("砸壳解密").font(.system(size: 17, weight: .semibold))
-                Text(file.displayName).font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(target.displayName).font(.system(size: 12)).foregroundStyle(.secondary)
                 if let progress = decryptProgress {
                     ProgressView(value: progress.fraction)
                         .progressViewStyle(.linear).tint(SLTheme.accent)
                     Text("\(progress.phase) · \(progress.detail)")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                Text("前提：下载该 App 的 Apple ID 已在系统「App Store」登录过一次，否则 fairplayd 无解密授权。产物在商店缓存的「解密记录与结果」目录，可在缓存管理里清理。")
-                    .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("适用边界").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Text("• 只对从 App Store 下载、带 FairPlay 加密的 IPA 有效；已解密或自签的包会原样复制，不会损坏。")
+                    Text("• 需要下载该 App 的 Apple ID 曾在系统「App Store」登录过一次，否则系统 fairplayd 没有解密授权，会失败。")
+                    Text("• 需要 iOS 17.4+、已导入 RPPairing 配对文件，且当前签名带 App Group 权限。")
+                    Text("• 解密只去掉加密，产物仍是原开发者的签名，安装仍需原生安装或重签。")
+                    Text("• 解密过程需联网向系统取授权，请保持 LocalDevVPN 连接。产物在「解密记录与结果」目录，可在缓存管理清理。")
+                }
+                .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(decryptLog.enumerated()), id: \.offset) { _, line in
@@ -104,11 +127,11 @@ struct StoreDownloadsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { decryptTarget = nil }.disabled(decryptRunning)
+                    Button("关闭") { dismissDecrypt() }.disabled(decryptRunning)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if !decryptRunning {
-                        Button("开始") { Task { await runDecrypt(file) } }
+                        Button("开始") { Task { await runDecrypt(target) } }
                     }
                 }
             }
@@ -203,6 +226,46 @@ struct StoreDownloadsView: View {
 
     private var filesSection: some View {
         Section {
+            Button {
+                showIPAImporter = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "lock.open")
+                        .font(.system(size: 16)).foregroundStyle(SLTheme.accent)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("导入 IPA 解密").font(.system(size: 12.5, weight: .medium))
+                        Text("解密本机任意 App Store 加密包，不依赖商店下载")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                SLWiFiShareView(root: AppPaths.storeIPAs,
+                                title: "Wi-Fi 传安装包",
+                                intro: "同一 Wi-Fi 下用电脑浏览器下载已下载的 IPA")
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 16)).foregroundStyle(SLTheme.accent)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Wi-Fi 局域网传输").font(.system(size: 12.5, weight: .medium))
+                        Text("浏览器下载已下载的 IPA，可设访问密码")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             if library.files.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("还没有已下载的 IPA")
@@ -263,7 +326,7 @@ struct StoreDownloadsView: View {
                 }
                 Divider()
                 Button {
-                    decryptTarget = file
+                    decryptTarget = DecryptTarget(fileURL: file.fileURL, displayName: file.displayName, isTemporary: false)
                     decryptLog = []
                     decryptProgress = nil
                 } label: {
@@ -410,13 +473,21 @@ struct StoreDownloadsView: View {
         return identifier
     }
 
-    /// 砸壳解密：把加密 IPA 解密成可重签的明文包。
-    private func runDecrypt(_ file: StoreDownloadedFile) async {
+    /// IPA 文件导入类型：优先用系统 .ipa UTI，取不到时用通用 data 兜底。
+    private var ipaContentTypes: [UTType] {
+        var types: [UTType] = []
+        if let ipa = UTType(filenameExtension: "ipa") { types.append(ipa) }
+        types.append(.data)
+        return types
+    }
+
+    /// 砸壳解密：把加密 IPA 解密成可重签的明文包。目标可以是已下载文件或外部导入的临时副本。
+    private func runDecrypt(_ target: DecryptTarget) async {
         decryptRunning = true
         defer { decryptRunning = false }
         do {
             let outcome = try await Task.detached(priority: .utility) {
-                try SLFairPlayDecryptor.decrypt(ipaURL: file.fileURL,
+                try SLFairPlayDecryptor.decrypt(ipaURL: target.fileURL,
                                                 isCancelled: { Task.isCancelled },
                                                 report: { progress in
                                                     Task { @MainActor in self.decryptProgress = progress }
@@ -428,9 +499,49 @@ struct StoreDownloadsView: View {
             model.banner = outcome.partial
                 ? "解密完成（部分文件失败）：\(outcome.outputURL.lastPathComponent)"
                 : "解密完成：\(outcome.outputURL.lastPathComponent)"
-            decryptTarget = nil
+            dismissDecrypt()
         } catch {
             model.banner = "解密失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 关闭解密页并清理外部导入的临时副本；商店已下载文件不删。
+    private func dismissDecrypt() {
+        if let target = decryptTarget, target.isTemporary {
+            try? FileManager.default.removeItem(at: target.fileURL)
+        }
+        decryptTarget = nil
+    }
+
+    /// 从文件 App 导入 IPA：先复制到 storeWork 临时区（安全作用域只在读取期间有效），
+    /// 再交给统一的解密 sheet。只认 .ipa 扩展，其它文件直接提示。
+    private func importIPAForDecrypt(_ result: Result<[URL], Error>) async {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            guard url.startAccessingSecurityScopedResource() else {
+                model.banner = "无法读取所选文件"
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let name = url.lastPathComponent
+            guard name.lowercased().hasSuffix(".ipa") else {
+                model.banner = "请选择 .ipa 安装包"
+                return
+            }
+            do {
+                let dir = AppPaths.storeWork.appendingPathComponent("ImportedForDecrypt", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent("\(UUID().uuidString).ipa")
+                try FileManager.default.copyItem(at: url, to: dest)
+                decryptLog = []
+                decryptProgress = nil
+                decryptTarget = DecryptTarget(fileURL: dest, displayName: name, isTemporary: true)
+            } catch {
+                model.banner = "导入 IPA 失败：\(error.localizedDescription)"
+            }
+        case .failure(let err):
+            model.banner = "导入 IPA 失败：\(err.localizedDescription)"
         }
     }
 

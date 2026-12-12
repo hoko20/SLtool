@@ -94,6 +94,22 @@ struct PairingView: View {
                 showImporter = true
             }
 
+            NavigationLink {
+                OnDevicePairingView().environmentObject(model)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "iphone.and.computer")
+                    Text("在设备上自助配对（iOS 27+）")
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+                .font(.system(size: 13))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(SLTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
             if model.pairing != nil {
                 Button(role: .destructive) {
                     confirmClear = true

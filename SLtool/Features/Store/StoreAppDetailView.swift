@@ -33,6 +33,7 @@ struct StoreAppDetailView: View {
                 primaryDownloadCard
                 downloadStatusCard
                 versionsSection
+                SLReviewsCard(appID: app.id, country: StoreSettingsStore.shared.settings.country)
             }
             .padding(18)
         }

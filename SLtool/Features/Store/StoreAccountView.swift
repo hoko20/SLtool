@@ -17,6 +17,18 @@ struct StoreAccountView: View {
     @State private var checkingID: String?
     @State private var reverifyAccount: StoreAccount?
 
+    // 备份：导出加密选项、导入密码/冲突策略/预览
+    @State private var exportTargetIDs: [String]?
+    @State private var exportPassword = ""
+    @State private var exportEncrypted = true
+    @State private var showExportPassword = false
+    @State private var pendingImportData: Data?
+    @State private var pendingImportIsEncrypted = false
+    @State private var importPassword = ""
+    @State private var importPolicy: SLImportConflictPolicy = .skipExisting
+    @State private var importPreview: [StoreAccount]?
+    @State private var showImportReview = false
+
     var body: some View {
         NavigationStack {
             List {
@@ -54,7 +66,7 @@ struct StoreAccountView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Button { prepareExport(ids: nil) } label: {
+                    Button { exportTargetIDs = nil; exportPassword = ""; showExportPassword = true } label: {
                         Label("导出全部账号凭证", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.plain).tint(SLTheme.accent)
@@ -62,7 +74,7 @@ struct StoreAccountView: View {
                 } header: {
                     Text("添加与备份")
                 } footer: {
-                    Text("每个账号行左滑可单独「检测有效性 / 只导出此账号」；上面的按钮导出全部账号。文件含 dsid、会话 Cookie 与设备身份，换机/重装后导入即可恢复登录态，通常无需重新输入验证码。等同于账号钥匙，不要发给他人。")
+                    Text("导出时可选择密码加密（AES-256-GCM），文件含 dsid、会话 Cookie 与设备身份，换机/重装后导入即可恢复登录态。导入可选择「仅新增」或「覆盖已有」。等同于账号钥匙，不要发给他人。")
                         .font(.system(size: 11))
                 }
             }
@@ -79,7 +91,15 @@ struct StoreAccountView: View {
             .sheet(isPresented: $showLogin) {
                 StoreSignInView(prefill: reverifyAccount).environmentObject(model)
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            .sheet(isPresented: $showExportPassword) {
+                exportOptionsSheet
+            }
+            .sheet(isPresented: $showImportReview) {
+                importReviewSheet
+            }
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: importContentTypes,
+                          allowsMultipleSelection: false) { result in
                 Task { await importFile(result) }
             }
             .alert("确认删除", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
@@ -102,6 +122,108 @@ struct StoreAccountView: View {
                 }
             }
         }
+    }
+
+    /// 凭证导入支持的类型：明文 JSON + 加密备份自定义扩展。
+    private var importContentTypes: [UTType] {
+        var types: [UTType] = [.json, .data]
+        if let backup = UTType(filenameExtension: "slbackup") { types.append(backup) }
+        return types
+    }
+
+    // MARK: - 导出选项 sheet
+
+    private var exportOptionsSheet: some View {
+        NavigationStack {
+            Form {
+                Section("加密") {
+                    Toggle("用密码加密", isOn: $exportEncrypted)
+                    Text("加密后为 AES-256-GCM，密码用 PBKDF2 派生密钥。明文文件任何人拿到都能恢复登录态。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                if exportEncrypted {
+                    Section("备份密码") {
+                        SecureField("输入密码（导入时需要）", text: $exportPassword)
+                        Text("密码不会被保存。忘记密码将无法恢复这个文件。")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Button(exportEncrypted ? "生成加密凭证文件" : "生成明文凭证文件") {
+                        if exportEncrypted && exportPassword.isEmpty {
+                            model.banner = "请先输入备份密码"
+                            return
+                        }
+                        showExportPassword = false
+                        prepareExport(ids: exportTargetIDs, encrypted: exportEncrypted, password: exportPassword)
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                }
+            }
+            .navigationTitle("导出凭证")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showExportPassword = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    // MARK: - 导入审核 sheet
+
+    private var importReviewSheet: some View {
+        NavigationStack {
+            Form {
+                if pendingImportIsEncrypted {
+                    Section("备份密码") {
+                        SecureField("输入备份密码", text: $importPassword)
+                            .onSubmit { revealPreview() }
+                        Button("解密并预览") { revealPreview() }
+                            .font(.system(size: 12))
+                    }
+                }
+                if let preview = importPreview {
+                    Section("备份包含 \(preview.count) 个账号") {
+                        ForEach(preview) { account in
+                            HStack {
+                                Image(systemName: "person.circle").foregroundStyle(SLTheme.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(account.displayName).font(.system(size: 12.5))
+                                    Text(account.hasValidSession ? "含有效登录凭据" : "仅资料，需重新登录")
+                                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    Section("同名账号处理") {
+                        Picker("冲突策略", selection: $importPolicy) {
+                            ForEach(SLImportConflictPolicy.allCases) { policy in
+                                Text(policy.title).tag(policy)
+                            }
+                        }
+                        Text(importPolicy.detail).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Section {
+                        Button("确认导入") { confirmImport() }
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                } else if !pendingImportIsEncrypted {
+                    Section {
+                        Text("正在读取备份内容…").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("导入凭证")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showImportReview = false; pendingImportData = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private func accountRow(_ account: StoreAccount) -> some View {
@@ -128,7 +250,7 @@ struct StoreAccountView: View {
                     Label("检测是否有效", systemImage: "checkmark.seal")
                 }
                 Button {
-                    prepareExport(ids: [account.id])
+                    exportTargetIDs = [account.id]; exportPassword = ""; showExportPassword = true
                 } label: {
                     Label("只导出此账号凭证", systemImage: "square.and.arrow.up")
                 }
@@ -156,7 +278,7 @@ struct StoreAccountView: View {
             .tint(SLTheme.accent)
 
             Button {
-                prepareExport(ids: [account.id])
+                exportTargetIDs = [account.id]; exportPassword = ""; showExportPassword = true
             } label: {
                 Label("导出", systemImage: "square.and.arrow.up")
             }
@@ -169,12 +291,14 @@ struct StoreAccountView: View {
     }
 
     /// ids=nil 导出全部；传单个账号 ID 则只导出该账号，文件彼此独立、导入不互相覆盖。
-    private func prepareExport(ids: [String]?) {
+    private func prepareExport(ids: [String]?, encrypted: Bool, password: String) {
         do {
-            let data = try store.exportBackupData(ids: ids.map { Set($0) })
+            let plain = try store.exportBackupData(ids: ids.map { Set($0) })
+            let data = encrypted ? try SLBackupCrypto.encrypt(plain, password: password) : plain
+            let suffix = encrypted ? ".slbackup" : ".json"
             let name = ids?.count == 1
-                ? "SLtool-download-account-\(Self.safeFilePart(ids!.first ?? "")).json"
-                : "SLtool-download-accounts.json"
+                ? "SLtool-download-account-\(Self.safeFilePart(ids!.first ?? ""))\(suffix)"
+                : "SLtool-download-accounts\(suffix)"
             // 放持久目录而不是 tmp：冷启动清理不会让待分享的文件消失。
             let dir = AppPaths.store.appendingPathComponent("Exports", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -182,7 +306,7 @@ struct StoreAccountView: View {
             try data.write(to: url, options: .atomic)
             exportURL = url
             exportIsSingle = ids != nil
-            toast = ids == nil ? "已生成全部账号凭证文件" : "已生成该账号的独立凭证文件"
+            toast = encrypted ? "已生成加密凭证文件" : "已生成凭证文件"
         } catch {
             model.banner = "导出失败：\(error.localizedDescription)"
         }
@@ -218,13 +342,51 @@ struct StoreAccountView: View {
             defer { url.stopAccessingSecurityScopedResource() }
             do {
                 let data = try Data(contentsOf: url)
-                let added = try store.importBackupData(data)
-                toast = "已导入凭证（新增 \(added) 个账号），登录态已恢复"
+                pendingImportData = data
+                pendingImportIsEncrypted = SLBackupCrypto.isEncrypted(data)
+                importPassword = ""
+                importPolicy = .skipExisting
+                importPreview = nil
+                if pendingImportIsEncrypted {
+                    // 加密文件必须输密码，先进审核页
+                    showImportReview = true
+                } else {
+                    do {
+                        importPreview = try store.previewBackupData(data)
+                        showImportReview = true
+                    } catch {
+                        model.banner = "无法读取凭证文件：\(error.localizedDescription)"
+                    }
+                }
             } catch {
                 model.banner = "导入失败：\(error.localizedDescription)"
             }
         case .failure(let err):
             model.banner = "导入失败：\(err.localizedDescription)"
+        }
+    }
+
+    /// 审核页里点击「导入」：用当前密码与策略真正写入。
+    private func confirmImport() {
+        guard let data = pendingImportData else { return }
+        do {
+            let added = try store.importBackupData(data, password: importPassword, policy: importPolicy)
+            toast = "已导入凭证（新增 \(added) 个账号），登录态已恢复"
+            showImportReview = false
+            pendingImportData = nil
+        } catch {
+            model.banner = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 审核页里输完密码后预览（加密文件需要先解密才能看账号列表）。
+    private func revealPreview() {
+        guard let data = pendingImportData else { return }
+        do {
+            importPreview = try store.previewBackupData(data, password: importPassword)
+        } catch {
+            importPreview = nil
+            model.banner = "密码错误或文件无效：\(error.localizedDescription)"
         }
     }
 }

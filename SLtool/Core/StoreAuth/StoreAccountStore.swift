@@ -10,6 +10,28 @@ import Combine
 // 两个体系互不干扰：不同的钥匙串 service、不同的激活态键、不同的备份文件，
 // 退出其中一个不会影响另一个。这里只负责「从商店获取 App」这一条链。
 
+/// 导入凭证时遇到本机已有同 Apple ID 的处理策略。
+enum SLImportConflictPolicy: String, CaseIterable, Identifiable {
+    /// 安全默认：只补本机缺失的账号，已有账号的会话与资料完全保留。
+    case skipExisting
+    /// 用导入数据覆盖已有账号（若导入项会话无效而本地有效，仍保留本地会话）。
+    case overwriteExisting
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .skipExisting: return "仅新增缺失账号"
+        case .overwriteExisting: return "覆盖已有账号资料"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .skipExisting: return "本机已有账号保持不变，只添加没有的账号。推荐。"
+        case .overwriteExisting: return "用备份里的资料覆盖同名账号；本地仍有效的会话会保留。"
+        }
+    }
+}
+
 /// 商店下载账号。字段与 ipadn 的 AppleAccount 对齐，便于凭证互通。
 struct StoreAccount: Codable, Identifiable, Equatable {
     var id: String              // Apple ID（邮箱）
@@ -234,33 +256,64 @@ final class StoreAccountStore: ObservableObject {
         return try JSONEncoder.sl.encode(backup)
     }
 
-    /// 导入凭证文件：兼容两种格式。
+    /// 导入凭证文件：兼容三种格式。
+    ///   · 加密信封（AES-256-GCM）：用密码解密后再按下面两种解析；
     ///   · 新版备份对象（含 deviceGUID）：同时恢复账号与设备身份；
     ///   · 旧版纯账号数组：只恢复账号。
-    /// 合并进现有账号，同 Apple ID 覆盖；返回新增账号数。
+    /// 合并进现有账号，冲突策略见 policy；返回新增账号数。
     @discardableResult
-    func importBackupData(_ data: Data) throws -> Int {
+    func importBackupData(_ data: Data, password: String? = nil,
+                          policy: SLImportConflictPolicy = .skipExisting) throws -> Int {
+        let resolved: Data
+        if SLBackupCrypto.isEncrypted(data) {
+            guard let password, !password.isEmpty else { throw SLBackupCrypto.Failure.emptyPassword }
+            resolved = try SLBackupCrypto.decrypt(data, password: password)
+        } else {
+            resolved = data
+        }
         let incoming: [StoreAccount]
-        if let backup = try? JSONDecoder.sl.decode(StoreAccount.Backup.self, from: data) {
+        if let backup = try? JSONDecoder.sl.decode(StoreAccount.Backup.self, from: resolved) {
             incoming = backup.accounts
             if !backup.deviceGUID.isEmpty { StoreAuthEngine.restoreDeviceGUID(backup.deviceGUID) }
         } else {
-            incoming = try JSONDecoder.sl.decode([StoreAccount].self, from: data)
+            incoming = try JSONDecoder.sl.decode([StoreAccount].self, from: resolved)
         }
-        return try importAccounts(incoming)
+        return try importAccounts(incoming, policy: policy)
     }
 
-    /// 导入凭证文件：合并进现有账号，同 Apple ID 覆盖。
+    /// 只解析凭证文件、不写入，供导入前预览账号列表。加密文件需密码。
+    func previewBackupData(_ data: Data, password: String? = nil) throws -> [StoreAccount] {
+        let resolved: Data
+        if SLBackupCrypto.isEncrypted(data) {
+            guard let password, !password.isEmpty else { throw SLBackupCrypto.Failure.emptyPassword }
+            resolved = try SLBackupCrypto.decrypt(data, password: password)
+        } else {
+            resolved = data
+        }
+        if let backup = try? JSONDecoder.sl.decode(StoreAccount.Backup.self, from: resolved) {
+            return backup.accounts
+        }
+        return try JSONDecoder.sl.decode([StoreAccount].self, from: resolved)
+    }
+
+    /// 导入账号：按策略处理同 Apple ID 的冲突。
+    /// - skipExisting：本机已有账号完全不动；
+    /// - overwriteExisting：覆盖资料，但导入项会话无效而本地有效时保留本地会话。
     @discardableResult
-    func importAccounts(_ incoming: [StoreAccount]) throws -> Int {
+    func importAccounts(_ incoming: [StoreAccount],
+                        policy: SLImportConflictPolicy = .skipExisting) throws -> Int {
         var updated = accounts
         var added = 0
         for account in incoming {
             let normalized = StoreAccount.normalized(account.id)
             if let index = updated.firstIndex(where: { StoreAccount.normalized($0.id) == normalized }) {
-                // 若导入项会话无效而本地已有可用会话，保留本地有效的，避免把有效账号覆盖成占位账号。
-                if account.hasValidSession || !updated[index].hasValidSession {
-                    updated[index] = account
+                switch policy {
+                case .skipExisting:
+                    break
+                case .overwriteExisting:
+                    if account.hasValidSession || !updated[index].hasValidSession {
+                        updated[index] = account
+                    }
                 }
             } else {
                 updated.insert(account, at: 0)

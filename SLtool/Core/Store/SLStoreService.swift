@@ -45,6 +45,29 @@ final class SLStoreService {
         return Self.dedup(apps)
     }
 
+    /// 按 App ID 批量查商店资料。用于「已装应用」检查更新：一次请求最多 50 个 ID，
+    /// 分批串行，只保留当前地区结果，避免跨地区串数据。返回以 App ID 为键。
+    func lookup(ids: [String], country: String) async throws -> [String: SLStoreApp] {
+        let unique = Array(Set(ids.compactMap { UInt64($0).map(String.init) })).sorted()
+        guard !unique.isEmpty else { return [:] }
+        var result: [String: SLStoreApp] = [:]
+        for batch in stride(from: 0, to: unique.count, by: 50) {
+            try Task.checkCancellation()
+            let slice = Array(unique[batch..<min(batch + 50, unique.count)])
+            let url = try endpoint("https://itunes.apple.com/lookup", items: [
+                URLQueryItem(name: "id", value: slice.joined(separator: ",")),
+                URLQueryItem(name: "country", value: country)
+            ])
+            let rows = try await jsonRows(url)
+            for row in rows {
+                let app = Self.mapApp(row)
+                guard !app.id.isEmpty, unique.contains(app.id) else { continue }
+                result[app.id] = app
+            }
+        }
+        return result
+    }
+
     private func lookupAppID(_ id: String, context: SLStoreContext) async throws -> [SLStoreApp] {
         let candidates = ([context.country] + Self.fallbackCountries)
             .compactMap { $0.uppercased() }
