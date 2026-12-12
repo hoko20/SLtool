@@ -78,10 +78,10 @@ jobs:
 
       # 原生安装引擎（Rust + idevice，纯 Rust 无 Apple SDK 依赖）。
       # 产出 libipadn_native.a，导出 iPadnNativeInstall/Lookup/List/Cancel/Free/Pair。
-      # 失败不阻断主构建：缺它时 App 仍可编译，只是原生安装不可用。
+      # 现在 Swift 侧经 SLNativeBridge.h 直接静态链接这些符号，缺库会导致 undefined symbol，
+      # 因此原生引擎改为构建必需：要么产出功能完整的包，要么构建失败，不再发布不可用版本。
       - name: Build native install engine
         id: native
-        continue-on-error: true
         run: |
           set -e
           # NativeInstall 用 edition 2024 / #[unsafe(no_mangle)]，需要 Rust ≥1.85。
@@ -111,21 +111,20 @@ jobs:
           echo "NATIVE_LIB=$OUT/libipadn_native.a" >> "$GITHUB_ENV"
           echo "原生安装引擎已编译：$(du -h "$OUT/libipadn_native.a" | cut -f1)"
 
-      # 把原生静态库拼进链接参数：force_load 保证 dlsym 能找到符号。
+      # 把原生静态库拼进链接参数：force_load 加载整个 archive。
+      # Swift 侧已改为经 SLNativeBridge.h 直接静态调用 iPadnNative*（不再用 dlsym），
+      # 链接器在链接期就能看到对这些符号的真实引用，strip 不会移除正被使用的代码。
+      # -u 作为双保险保留（即便某符号暂时没被调用也不被剥）。
       # 没有编译出库时保持 -ObjC，App 照常构建（原生安装入口会提示不可用）。
       - name: Resolve linker flags
         run: |
           set -e
           if [ -n "${NATIVE_LIB:-}" ] && [ -f "$NATIVE_LIB" ]; then
-            # -u 强制链接器保留全部导出符号：Swift 侧用 dlsym 按字符串查找，
-            # 链接器看不到静态引用，DEAD_CODE_STRIPPING 会把未被直接引用的
-            # iPadnNativeCancel/Free 剥掉，导致运行时 isAvailable=false。
-            # -export_dynamic 把符号放进动态导出表供 dlsym 命中；两者缺一不可。
             NATIVE_SYMS="_iPadnNativeInstall _iPadnNativeLookup _iPadnNativeList _iPadnNativeCancel _iPadnNativeFree _iPadnNativePair _iPadnNativePairCancel"
             KEEP=""
             for s in $NATIVE_SYMS; do KEEP="$KEEP -Wl,-u,$s"; done
-            LDFLAGS="-ObjC -force_load $NATIVE_LIB -Wl,-export_dynamic $KEEP -lresolv -liconv"
-            echo "原生安装引擎已加入链接，强制保留符号: $NATIVE_SYMS"
+            LDFLAGS="-ObjC -force_load $NATIVE_LIB $KEEP -lresolv -liconv"
+            echo "原生安装引擎已加入链接（直接静态链接），保留符号: $NATIVE_SYMS"
           else
             LDFLAGS="-ObjC"
             echo "未找到原生安装引擎，仅使用基础链接参数"

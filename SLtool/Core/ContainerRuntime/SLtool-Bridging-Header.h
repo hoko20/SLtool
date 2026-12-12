@@ -14,3 +14,6 @@
 #import "../AudioCodec/SLVoiceDecode.h"
 // 常规音频编码为 SILK v3（NB / WB / .aud），供音频转换工具复用。
 #import "../AudioCodec/SLSilkEncode.h"
+// 原生安装引擎（Rust 静态库）的 C ABI 声明。用直接静态链接替代 dlsym：
+// 符号必须在链接期解析，不会被 strip 掉，彻底修复「当前构建不含原生安装组件」。
+#import "../Install/SLNativeBridge.h"

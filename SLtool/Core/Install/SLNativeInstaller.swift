@@ -13,8 +13,11 @@ import Darwin
 /// - 原生安装：把 App Store 下载的 IPA + 购买记录（iTunesMetadata.plist）
 ///   原样交给系统 installd，保留正版 Bundle ID，不重签，App Store 仍能识别更新。
 ///
-/// 底层是 Rust 静态库导出的 iPadnNative* 符号，通过 dlsym 解析。库不存在时
-/// isAvailable = false，界面给出明确提示而不是崩溃。需要 iOS 17.4+ 与 RPPairing。
+/// 底层是 Rust 静态库导出的 iPadnNative* C 符号，经 SLNativeBridge.h 直接静态链接调用。
+/// 之前用 dlsym 按字符串查找，但 iOS 主可执行文件（MH_EXECUTE）在 Release 经
+/// STRIP_INSTALLED_PRODUCT 后符号表被 strip，导出 trie 里没有这些符号，dlsym 恒返回 nil，
+/// 导致一直误报「当前构建不含原生安装组件」。直接静态链接让链接器在链接期解析符号，
+/// 彻底绕开导出表；需要 iOS 17.4+ 与 RPPairing。
 enum SLNativeInstaller {
 
     // MARK: - 数据结构
@@ -64,13 +67,7 @@ enum SLNativeInstaller {
 
     // MARK: - C 符号
 
-    private typealias ProgressFunction = @convention(c) (UnsafeMutableRawPointer?, Int32, UInt64, UInt64) -> Void
-    private typealias InstallFunction = @convention(c) (UnsafePointer<CChar>, ProgressFunction?, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
-    private typealias LookupFunction = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
-    private typealias CancelFunction = @convention(c) () -> Void
-    private typealias FreeFunction = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
-    private typealias PairEventFunction = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
-    private typealias PairFunction = @convention(c) (UnsafePointer<CChar>, PairEventFunction?, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
+    // 回调类型直接用桥接头 SLNativeBridge.h 导入的 C typedef，确保与函数签名严格一致。
 
     /// 配对事件。ready 携带需要广播的端口/标识/TXT；pin 是用户要在「设置」里输入的验证码。
     enum PairEvent: Sendable {
@@ -79,32 +76,15 @@ enum SLNativeInstaller {
         case pin(String)
     }
 
-    private static func symbol<T>(_ name: String, as type: T.Type) -> T? {
-        guard let handle = dlopen(nil, RTLD_NOW), let pointer = dlsym(handle, name) else { return nil }
-        return unsafeBitCast(pointer, to: type)
-    }
+    /// 原生引擎以静态库直接链接（见 SLNativeBridge.h / build.yml 的 -force_load）。
+    /// 只要构建成功，符号就一定在链接产物里——链接器会解析每个直接调用，
+    /// 不可能出现「dlsym 运行时找不到」的情况。因此不再做运行时符号探测。
+    static let isAvailable = true
 
-    private static let installFunction = symbol("iPadnNativeInstall", as: InstallFunction.self)
-    private static let lookupFunction = symbol("iPadnNativeLookup", as: LookupFunction.self)
-    private static let listFunction = symbol("iPadnNativeList", as: LookupFunction.self)
-    private static let cancelFunction = symbol("iPadnNativeCancel", as: CancelFunction.self)
-    private static let freeFunction = symbol("iPadnNativeFree", as: FreeFunction.self)
-    private static let pairFunction = symbol("iPadnNativePair", as: PairFunction.self)
-    private static let pairCancelFunction = symbol("iPadnNativePairCancel", as: CancelFunction.self)
-
-    /// 当前构建是否包含原生安装引擎。
-    /// 只依赖核心必需符号 install + lookup。cancel/free 是可选辅助符号：
-    /// free 缺失仅影响 reply 内存释放（泄漏一个 C 字符串，不崩溃），
-    /// cancel 缺失仅影响中途取消，均不影响安装本身。
-    /// 若把这两个辅助符号也算作必需，链接器一旦裁掉它们，整个原生安装会被误判为不可用。
-    static var isAvailable: Bool {
-        installFunction != nil && lookupFunction != nil
-    }
-
-    /// 是否支持设备上自助配对（iOS 27+，原生引擎含配对符号）。
+    /// 是否支持设备上自助配对（iOS 27+，原生引擎含配对实现）。
     static var pairingIsAvailable: Bool {
-        guard #available(iOS 27.0, *) else { return false }
-        return pairFunction != nil && pairCancelFunction != nil
+        if #available(iOS 27.0, *) { return true }
+        return false
     }
 
     static let minimumSystemVersion = OperatingSystemVersion(majorVersion: 17, minorVersion: 4, patchVersion: 0)
@@ -245,7 +225,7 @@ enum SLNativeInstaller {
 
     private static func decode(_ pointer: UnsafeMutablePointer<CChar>?) throws -> Reply {
         guard let pointer else { throw Failure(stage: "reply", detail: "引擎没有返回数据") }
-        defer { freeFunction?(pointer) }
+        defer { iPadnNativeFree(pointer) }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: Data(String(cString: pointer).utf8)) else {
             throw Failure(stage: "reply", detail: "无法解析引擎返回数据")
         }
@@ -278,8 +258,7 @@ enum SLNativeInstaller {
         let port = await resolvePort()
         let body = try request(bundleID: bundleID, pairingFile: pairingFile, port: port)
         return try await runBlocking {
-            guard let lookupFunction else { throw Failure(stage: "unavailable", detail: "原生组件不可用") }
-            let reply = try decode(body.withCString { lookupFunction($0) })
+            let reply = try decode(body.withCString { iPadnNativeLookup($0) })
             guard let app = reply.app else { throw Failure(stage: "reply", detail: "缺少应用信息") }
             return app
         }
@@ -303,8 +282,7 @@ enum SLNativeInstaller {
         let port = await resolvePort()
         let body = try request(bundleID: "*", pairingFile: pairingFile, port: port)
         return try await runBlocking {
-            guard let listFunction else { throw Failure(stage: "unavailable", detail: "原生组件不可用") }
-            let reply = try decode(body.withCString { listFunction($0) })
+            let reply = try decode(body.withCString { iPadnNativeList($0) })
             guard let apps = reply.apps else { throw Failure(stage: "reply", detail: "缺少应用列表") }
             return apps
         }
@@ -323,7 +301,7 @@ enum SLNativeInstaller {
         init(_ handler: @escaping @Sendable (PairEvent) -> Void) { self.handler = handler }
     }
 
-    private static let pairTrampoline: PairEventFunction = { context, kind, payload in
+    private static let pairTrampoline: SLNativePairEventCallback = { context, kind, payload in
         guard let context else { return }
         let box = Unmanaged<PairCallbackBox>.fromOpaque(context).takeUnretainedValue()
         let text = payload.map { String(cString: $0) } ?? ""
@@ -351,14 +329,13 @@ enum SLNativeInstaller {
         let box = Unmanaged.passRetained(PairCallbackBox(onEvent))
         defer { box.release() }
         return try await runBlocking {
-            guard let pairFunction else { throw Failure(stage: "unavailable", detail: "原生配对组件不可用") }
-            let reply = try decode(body.withCString { pairFunction($0, pairTrampoline, box.toOpaque()) })
+            let reply = try decode(body.withCString { iPadnNativePair($0, pairTrampoline, box.toOpaque()) })
             return PairResult(pairingBase64: reply.pairingBase64 ?? "", deviceName: reply.deviceName ?? "")
         }
     }
 
     /// 中止正在等待的配对。
-    static func cancelPairing() { pairCancelFunction?() }
+    static func cancelPairing() { iPadnNativePairCancel() }
 
     /// 把配对生成的 RPPairing plist 数值写入本地并导入到账号体系。
     /// 返回的 URL 可直接供原生安装 / 侧载复用。
@@ -404,8 +381,7 @@ enum SLNativeInstaller {
         defer { box.release() }
 
         return try await runBlocking {
-            guard let installFunction else { throw Failure(stage: "unavailable", detail: "原生组件不可用") }
-            let callback: ProgressFunction = { context, phase, done, total in
+            let callback: SLNativeProgressCallback = { context, phase, done, total in
                 guard let context else { return }
                 let fraction = total > 0 ? min(1, Double(done) / Double(total)) : 0
                 let handler = Unmanaged<ProgressBox>.fromOpaque(context).takeUnretainedValue().handler
@@ -415,12 +391,12 @@ enum SLNativeInstaller {
                 default: handler(.connecting)
                 }
             }
-            let reply = try decode(body.withCString { installFunction($0, callback, box.toOpaque()) })
+            let reply = try decode(body.withCString { iPadnNativeInstall($0, callback, box.toOpaque()) })
             return Outcome(upgraded: reply.upgraded ?? false, after: reply.after)
         }
     }
 
-    static func cancel() { cancelFunction?() }
+    static func cancel() { iPadnNativeCancel() }
 
     // MARK: - 错误文案
 

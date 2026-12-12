@@ -2328,7 +2328,6 @@ final class AppModel: ObservableObject {
         case .voiceCache: return AppPaths.sizeOfDirectory(SLVoiceConverter.cacheDirectory)
         case .storeIPAs: return AppPaths.sizeOfDirectory(AppPaths.storeIPAs)
         case .storeMetadata: return AppPaths.sizeOfDirectory(AppPaths.storeMetadata)
-        case .storeIcons: return AppPaths.sizeOfDirectory(AppPaths.storeIcons)
         case .storeOwned: return fileSize(Store.shared.url(for: "store-owned-apps"))
         case .storeDecrypt: return AppPaths.sizeOfDirectory(AppPaths.storeDecrypt)
         }
@@ -2342,9 +2341,6 @@ final class AppModel: ObservableObject {
         switch item {
         case .storeIPAs: try? FileManager.default.removeItem(at: AppPaths.storeIPAs)
         case .storeMetadata: try? FileManager.default.removeItem(at: AppPaths.storeMetadata)
-        case .storeIcons:
-            SLStoreIconCache.clear()
-            try? FileManager.default.removeItem(at: AppPaths.storeIcons)
         case .storeOwned: Store.shared.remove("store-owned-apps")
         case .storeDecrypt: try? FileManager.default.removeItem(at: AppPaths.storeDecrypt)
         default: return false
@@ -2358,7 +2354,7 @@ final class AppModel: ObservableObject {
     enum CacheItem: String, CaseIterable, Identifiable {
         case ipa, container, staging, work, logs, anisette, anisetteServers, certificate, pairing
         case audioConvert, voiceCache
-        case storeIPAs, storeMetadata, storeIcons, storeOwned, storeDecrypt
+        case storeIPAs, storeMetadata, storeOwned, storeDecrypt
 
         var id: String { rawValue }
 
@@ -2377,7 +2373,6 @@ final class AppModel: ObservableObject {
             case .voiceCache: return "语音播放缓存"
             case .storeIPAs: return "商店下载的包"
             case .storeMetadata: return "商店元数据"
-            case .storeIcons: return "商店图标缓存"
             case .storeOwned: return "已购项目列表缓存"
             case .storeDecrypt: return "解密记录与结果"
             }
@@ -2398,7 +2393,6 @@ final class AppModel: ObservableObject {
             case .voiceCache: return "试听 .aud / .amr 时解码生成的 WAV 缓存，文件查看器、音频转换、语音转发共用。清理后再次试听会重新解码，源文件不受影响。"
             case .storeIPAs: return "商店下载的历史版本 / 已购安装包。清理后再次下载会重新联网，下载账号不受影响。"
             case .storeMetadata: return "版本列表、应用详情等，清理后自动重新拉取，不丢登录状态。"
-            case .storeIcons: return "商店图标只在内存里复用（上限 120 张），不落磁盘；清理后再次浏览重新下载。"
             case .storeOwned: return "已购项目列表缓存。清理后进「商店 → 已购项目」重新同步即可，不丢登录状态。"
             case .storeDecrypt: return "FairPlay 解密记录与结果。清理后解密历史会清空，不影响已安装的 App。"
             }
@@ -2419,7 +2413,6 @@ final class AppModel: ObservableObject {
             case .voiceCache: return "waveform.circle"
             case .storeIPAs: return "doc.zipper"
             case .storeMetadata: return "info.circle"
-            case .storeIcons: return "square.grid.2x2"
             case .storeOwned: return "bag.fill"
             case .storeDecrypt: return "lock.open"
             }
@@ -2443,7 +2436,8 @@ final class AppModel: ObservableObject {
 
         /// 商店页「缓存清理」专用：只含商店自己的缓存，与设置页的全局缓存管理相互独立。
         static var storeItems: [CacheItem] {
-            [.storeIPAs, .storeMetadata, .storeIcons, .storeOwned, .storeDecrypt]
+            // 图标已是纯内存 NSCache（不落磁盘），没有可清理的磁盘缓存，故不列入。
+            [.storeIPAs, .storeMetadata, .storeOwned, .storeDecrypt]
         }
 
         /// 是否需要二次确认（危险项）
@@ -2488,7 +2482,7 @@ final class AppModel: ObservableObject {
             AudioConvertView.clearPersistedEntries()
         case .voiceCache:
             SLVoiceConverter.clearCache()
-        case .storeIPAs, .storeMetadata, .storeIcons, .storeOwned, .storeDecrypt:
+        case .storeIPAs, .storeMetadata, .storeOwned, .storeDecrypt:
             // 商店类缓存统一走 nonisolated static，供后台批量清理复用同一份逻辑。
             _ = Self.removeStoreCacheFile(item)
         }
