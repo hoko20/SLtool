@@ -120,7 +120,7 @@ enum SLIncrementalUpdater {
                                  reuse: [(src: Int64, dst: Int64, len: Int64)],
                                  downloads: [(start: Int64, end: Int64)],
                                  newURL: URL, userAgent: String,
-                                 progress: (Int64, Int64) -> Void) async throws {
+                                 progress: @escaping (Int64, Int64) -> Void) async throws {
         let fm = FileManager.default
         try? fm.removeItem(at: target)
         let fd = open(target.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
