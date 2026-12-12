@@ -274,7 +274,7 @@ struct SIProjectView: View {
                     } else {
                         Text("备用路径复用 SLtool 已登录账号的证书。个人账号每台证书有设备数量限制，批量安装建议使用导入的企业证书。")
                             .font(.system(size: 11))
-                            .foregroundStyle(.warning)
+                            .foregroundStyle(SLTheme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
