@@ -18,4 +18,4 @@
 // 符号必须在链接期解析，不会被 strip 掉，彻底修复「当前构建不含原生安装组件」。
 #import "../Install/SLNativeBridge.h"
 // 签名注入工具的 Mach-O 静态注入原语（纯 C，只做 LC_LOAD_DYLIB 追加）。
-#import "../Tools/SignInject/Core/SIInjectDylib.h"
+#import "../../Tools/SignInject/Core/SIInjectDylib.h"
