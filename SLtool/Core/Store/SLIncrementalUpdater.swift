@@ -55,7 +55,7 @@ enum SLIncrementalUpdater {
     ///   - appID: 用于找旧包校验，仅日志用
     static func update(baseURL: URL, newURL: URL, newSize: Int64,
                        appID: String, userAgent: String,
-                       progress: (Int64, Int64) -> Void) async -> Result {
+                       progress: @escaping (Int64, Int64) -> Void) async -> Result {
         guard newSize > 1024,
               FileManager.default.fileExists(atPath: baseURL.path) else { return .unavailable }
 
