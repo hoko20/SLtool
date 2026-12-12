@@ -42,9 +42,71 @@ struct ToolsView: View {
                 AudioConvertToolCard()
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                SIHomeView()
+            } label: {
+                SignInjectToolCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
+}
+
+/// 签名注入工具入口卡片：独立的 IPA 签名 + dylib 静态注入工作区。
+private struct SignInjectToolCard: View {
+    private let tint = SLTheme.accent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    Image(systemName: "signature")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("签名注入")
+                            .font(.system(size: 17, weight: .semibold))
+                        SLBadge(text: "已启用", color: SLTheme.success)
+                    }
+                    Text("IPA 重签 · dylib 静态注入 · 企业证书")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 6) {
+                chip("重签", "signature")
+                chip("注入", "circlebadge.2.fill")
+                chip("企业证书", "key.fill")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func chip(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+            Text(title).font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.10), in: Capsule())
+    }
 }
 
 /// APP 应用（原 WQFiles）工具入口卡片。
