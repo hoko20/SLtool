@@ -16,7 +16,6 @@ struct StoreDownloadsView: View {
     @State private var showClearConfirm = false
     @State private var decryptTarget: StoreDecryptTarget?
     @State private var otaTarget: StoreDownloadedFile?
-    @State private var resignTarget: URL?
 
     var body: some View {
         List {
@@ -58,19 +57,6 @@ struct StoreDownloadsView: View {
                     showClearConfirm = false
                 } onCancel: {
                     showClearConfirm = false
-                }
-            } else if let resignURL = resignTarget {
-                SLConfirmDialog(
-                    title: "重签安装？",
-                    message: "重签会使用当前签名证书改写 IPA，Bundle ID 可能被加上团队后缀，与正版签名不同。若这是从商店下载的正版包，通常应优先用「原生」安装以保留正版身份。确认继续重签吗？",
-                    confirmTitle: "继续重签",
-                    confirmRole: .destructive
-                ) {
-                    let url = resignURL
-                    resignTarget = nil
-                    Task { await install(url) }
-                } onCancel: {
-                    resignTarget = nil
                 }
             }
         }
@@ -150,14 +136,11 @@ struct StoreDownloadsView: View {
                     .textSelection(.enabled)
                     .lineLimit(2)
                 HStack(spacing: 10) {
-                    Menu("安装") {
-                        Button("重签安装") { resignTarget = result.fileURL }
-                        Button("原生安装（正版）") {
-                            Task {
-                                await nativeInstall(fileURL: result.fileURL,
-                                                    bundleID: result.bundleID,
-                                                    name: result.displayName)
-                            }
+                    Button("安装") {
+                        Task {
+                            await nativeInstall(fileURL: result.fileURL,
+                                                bundleID: result.bundleID,
+                                                name: result.displayName)
                         }
                     }.font(.system(size: 11))
                     Button("分享") { SLSharePresenter.present(SLShareItem([result.fileURL])) }
@@ -220,12 +203,9 @@ struct StoreDownloadsView: View {
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
                 .lineLimit(1)
 
-            // 功能一排图标
+            // 功能一排图标（商店下载的是未砸壳正版包，固定走原生直装，不提供重签）
             HStack(spacing: 0) {
-                fileAction(icon: "signature", label: "重签", tint: SLTheme.accent) {
-                    resignTarget = file.fileURL
-                }
-                fileAction(icon: "app.badge.checkmark", label: "原生", tint: SLTheme.success) {
+                fileAction(icon: "app.badge.checkmark", label: "安装", tint: SLTheme.success) {
                     Task { await nativeInstall(file) }
                 }
                 fileAction(icon: "key.fill", label: "解密", tint: SLTheme.accent) {
@@ -331,26 +311,23 @@ struct StoreDownloadsView: View {
         return "\(job.stage) · \(received)\(total)\(speed)"
     }
 
-    private func install(_ url: URL) async {
-        do {
-            try await model.install(ipa: url)
-        } catch {
-            model.banner = "安装失败：\(error.localizedDescription)"
-        }
-    }
-
     /// 原生安装：不走重签，正版 IPA + 购买记录原样交给系统安装器。
     private func nativeInstall(_ file: StoreDownloadedFile) async {
         await nativeInstall(fileURL: file.fileURL, bundleID: file.bundleID, name: file.displayName)
     }
 
     private func nativeInstall(fileURL: URL, bundleID: String, name: String) async {
+        // 安装前先确认本机回环隧道通，避免走到一半才失败。
+        guard await SLNativeInstaller.probeTunnel() else {
+            model.banner = SLNativeInstaller.tunnelHint
+            return
+        }
         guard let pairing = model.pairing else {
             model.banner = "请先导入 RPPairing 远程配对文件"
             return
         }
         guard SLNativeInstaller.isAvailable else {
-            model.banner = "当前构建不含原生安装组件，请用「重签安装」或重新构建"
+            model.banner = "当前构建不含原生安装组件，请在设置里改用重签安装或重新构建"
             return
         }
         guard SLNativeInstaller.isSystemVersionSupported() else {

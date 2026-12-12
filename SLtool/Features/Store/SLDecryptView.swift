@@ -14,6 +14,7 @@ struct SLDecryptView: View {
     @State private var renameText = ""
     @State private var decryptTarget: StoreDecryptTarget?
     @State private var showIPAImporter = false
+    @State private var resignTarget: SLDecryptArtifact?
 
     var body: some View {
         List {
@@ -85,6 +86,17 @@ struct SLDecryptView: View {
                     reload()
                     model.banner = "已删除解密产物"
                 } onCancel: { deleteTarget = nil }
+            } else if let target = resignTarget {
+                SLConfirmDialog(
+                    title: "导入到我的应用并重签安装？",
+                    message: "这与「我的应用 → + 导入 IPA」是同一套流程：用当前签名证书改写这个已解密的 IPA，Bundle ID 会加上团队后缀，与正版签名不同。需要已登录签名账号并导入配对文件。确认继续吗？",
+                    confirmTitle: "重签安装",
+                    confirmRole: .destructive
+                ) {
+                    let url = SLDecryptIndex.outputURL(for: target)
+                    resignTarget = nil
+                    Task { await resignAndInstall(url) }
+                } onCancel: { resignTarget = nil }
             }
         }
     }
@@ -111,8 +123,12 @@ struct SLDecryptView: View {
                 fileAction(icon: "square.and.arrow.up", label: "分享", tint: .secondary) {
                     SLSharePresenter.present(SLShareItem([url]))
                 }
-                fileAction(icon: "app.badge.checkmark", label: "原生", tint: SLTheme.success) {
-                    Task { await nativeInstall(url) }
+                fileAction(icon: "app.badge.checkmark", label: "安装", tint: SLTheme.success) {
+                    Task { await install(item) }
+                }
+                // 已砸壳产物可用当前证书重签，走「我的应用 → +」同一套 InstallPipeline。
+                fileAction(icon: "signature", label: "重签", tint: SLTheme.accent) {
+                    resignTarget = item
                 }
                 fileAction(icon: "pencil", label: "重命名", tint: SLTheme.accent) {
                     renameTarget = item
@@ -212,10 +228,34 @@ struct SLDecryptView: View {
         }
     }
 
-    // MARK: - 原生安装
+    // MARK: - 安装
+
+    /// 「安装」按钮按设置里的安装方式分派：原生直装 / 重签侧载。
+    private func install(_ artifact: SLDecryptArtifact) async {
+        let url = SLDecryptIndex.outputURL(for: artifact)
+        switch model.settings.storeInstallMethod {
+        case .native:
+            await nativeInstall(url)
+        case .resign:
+            resignTarget = artifact
+        }
+    }
+
+    /// 重签安装：与「我的应用 → + 导入 IPA」同一套 InstallPipeline。
+    private func resignAndInstall(_ url: URL) async {
+        do {
+            try await model.install(ipa: url)
+        } catch {
+            model.banner = "重签安装失败：\(error.localizedDescription)"
+        }
+    }
 
     private func nativeInstall(_ url: URL) async {
         // 解密产物是原开发者签名，走原生安装（正版直装通道）
+        guard await SLNativeInstaller.probeTunnel() else {
+            model.banner = SLNativeInstaller.tunnelHint
+            return
+        }
         guard let pairing = model.pairing else {
             model.banner = "请先导入 RPPairing 远程配对文件"
             return

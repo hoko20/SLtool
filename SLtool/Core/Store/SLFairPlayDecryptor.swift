@@ -46,6 +46,9 @@ enum SLFairPlayDecryptor {
         case noPayload
         case alreadyPlain
         case notDecryptable(String)
+        /// 设备没有下载该 App 的 Apple 账号的 FairPlay 授权。
+        /// 这种失败解任何切片都不会成功，必须停在第一个文件，不能空跑整个包。
+        case notAuthorized
         case packFailed(String)
         case notEnoughSpace
         case busy
@@ -57,6 +60,13 @@ enum SLFairPlayDecryptor {
             case .noPayload: return "安装包里没有 Payload/*.app"
             case .alreadyPlain: return "包内所有 Mach-O 都未加密（cryptid=0），无需解密"
             case .notDecryptable(let detail): return "FairPlay 拒绝了解密：\(detail)"
+            case .notAuthorized: return """
+                这台设备没有该 Apple 账号的解密授权，无法砸壳。
+
+                请用「下载这个 App 时所用的 Apple 账号」登录一次系统「App Store」
+                （App Store → 头像 → 登录，或 设置 → 你的名字 → 媒体与购买项目），
+                然后回来重试。同一账号登录过一次即可。
+                """
             case .packFailed(let detail): return "重新打包失败：\(detail)"
             case .notEnoughSpace: return "空间不足，无法展开安装包（至少需要包体的 3 倍空间）"
             case .busy: return "已有解密任务在进行"
@@ -245,6 +255,17 @@ enum SLFairPlayDecryptor {
             }
             if isCancelled() { try? fm.removeItem(at: scratch); throw Failure.notDecryptable("已取消") }
             let lastLine = lines.last
+            // 授权预检：内核对 EPERM 的解密请求一律拒绝，解任何切片都不会成功。
+            // 第一个文件就命中时立即中止，避免像以前那样空跑几十个文件才报同一个错。
+            let deniedByKernel = lines.contains { line in
+                let lower = line.lowercased()
+                return lower.contains("operation not permitted") || lower.contains("permission denied")
+            }
+            if deniedByKernel {
+                try? fm.removeItem(at: scratch)
+                log(SLDecryptLine(kind: .fail, text: "设备没有该 Apple 账号的 FairPlay 解密授权，已提前中止"))
+                throw Failure.notAuthorized
+            }
             switch status {
             case 0:
                 var replaced = false

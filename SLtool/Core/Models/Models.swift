@@ -158,6 +158,29 @@ enum AnisetteSource: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 商店 IPA 的安装方式。正版包首选原生直装（保留正版身份、可继续从 App Store 更新）；
+/// 重签只用于已砸壳包或需要改用当前签名证书的场景。
+enum StoreInstallMethod: String, Codable, CaseIterable, Identifiable {
+    case native
+    case resign
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .native: return "原生安装"
+        case .resign: return "重签安装"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .native: return "正版 IPA 原样交给系统，保留正版 Bundle ID"
+        case .resign: return "用当前证书改写签名（会加团队后缀）"
+        }
+    }
+}
+
 /// 用户设置
 struct Settings: Codable {
     /// Anisette 来源。默认远程，老配置缺字段时自动落到 remote，零回归。
@@ -193,6 +216,8 @@ struct Settings: Codable {
     /// 快捷指令「续签全部应用」的提前天数：剩余天数 ≤ 该值才续签。
     /// -1 = 不限制（每次执行都续签）。默认 3 天。
     var shortcutRenewDays: Int = 3
+    /// 商店 IPA 的默认安装方式。默认原生直装（正版包保留正版身份）。
+    var storeInstallMethod: StoreInstallMethod = .native
     /// 多窗口：用 LiveProcess.appex 为同一个应用另起一个独立进程。
     /// 默认关闭 —— 每个窗口是一份完整的 guest 运行时（dyld + 框架 + 应用堆），
     /// 常驻内存且切后台只是挂起、不会退出，不用时白占内存。
@@ -267,6 +292,7 @@ struct Settings: Codable {
         selfBundleIDTeam = try c.decodeIfPresent(String.self, forKey: .selfBundleIDTeam) ?? ""
         stripExtensions = try c.decodeIfPresent(Bool.self, forKey: .stripExtensions) ?? true
         shortcutRenewDays = try c.decodeIfPresent(Int.self, forKey: .shortcutRenewDays) ?? 3
+        storeInstallMethod = try c.decodeIfPresent(StoreInstallMethod.self, forKey: .storeInstallMethod) ?? .native
         multiTaskEnabled = try c.decodeIfPresent(Bool.self, forKey: .multiTaskEnabled) ?? false
         multiTaskLimit = try c.decodeIfPresent(Int.self, forKey: .multiTaskLimit) ?? 2
         launchMode = try c.decodeIfPresent(ContainerLaunchMode.self, forKey: .launchMode) ?? .classic

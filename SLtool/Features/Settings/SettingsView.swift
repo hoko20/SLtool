@@ -145,6 +145,22 @@ struct SettingsView: View {
                       subtitle: "创建、导出与身份对齐")
             }
 
+            // 商店 IPA 的默认安装方式：正版包原生直装，已砸壳包可切重签。
+            VStack(alignment: .leading, spacing: 8) {
+                Text("商店安装方式").font(.system(size: 14, weight: .medium))
+                Picker("商店安装方式", selection: binding(\.storeInstallMethod)) {
+                    ForEach(StoreInstallMethod.allCases) { method in
+                        Text(method.title).tag(method)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("原生：正版 IPA 原样交给系统，保留正版身份与更新能力（需 LocalDevVPN + 配对文件）。重签：用当前证书改写签名，仅用于已砸壳的 IPA。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+
             // 快捷指令「续签全部应用」只换描述文件，按剩余天数决定给谁续。
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {

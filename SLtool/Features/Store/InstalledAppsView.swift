@@ -63,7 +63,7 @@ struct InstalledAppsView: View {
 
     var body: some View {
         List {
-            if let issue, !loaded {
+            if let issue {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(issue).font(.system(size: 12)).foregroundStyle(.secondary)
@@ -177,6 +177,12 @@ struct InstalledAppsView: View {
         }
         guard let pairing = model.pairing else {
             issue = "请先导入 RPPairing 配对文件（设置 → 配对文件）。"
+            loaded = true
+            return
+        }
+        // 先探测本机回环隧道，没开就直接说明，避免读列表时长时间卡在「正在读取」。
+        guard await SLNativeInstaller.probeTunnel() else {
+            issue = SLNativeInstaller.tunnelHint
             loaded = true
             return
         }

@@ -137,6 +137,45 @@ enum SLNativeInstaller {
         return url
     }
 
+    // MARK: - 隧道探测
+
+    /// 原生安装前的前置检查：本机回环隧道（LocalDevVPN）是否真的通。
+    /// 用短超时 TCP 连设备地址的可达性来判定，隧道没开时立即给出明确提示，
+    /// 而不是让用户等一次完整的安装流程走到 connect 阶段才失败。
+    /// 注意：这里只判断「隧道通不通」，不判断配对是否有效；配对错误由引擎阶段返回。
+    static func probeTunnel(timeout: TimeInterval = 2.0) async -> Bool {
+        let port = await resolvePort(timeout: min(timeout, 2.5))
+        return await withCheckedContinuation { continuation in
+            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(deviceAddress),
+                                               port: NWEndpoint.Port(rawValue: port)!)
+            let connection = NWConnection(to: endpoint, using: .tcp)
+            var finished = false
+            let finish: (Bool) -> Void = { reachable in
+                guard !finished else { return }
+                finished = true
+                connection.cancel()
+                continuation.resume(returning: reachable)
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish(true)
+                case .failed:
+                    finish(false)
+                default:
+                    break
+                }
+            }
+            connection.start(queue: .global())
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(false) }
+        }
+    }
+
+    /// 隧道未就绪时的统一提示文案。
+    static var tunnelHint: String {
+        "没有检测到本机回环隧道（LocalDevVPN）。请先打开 LocalDevVPN，等隧道连上后再重试安装。"
+    }
+
     // MARK: - 端口发现
 
     /// 系统远程配对服务在启动时由 Bonjour 通告，端口不固定。
@@ -236,18 +275,45 @@ enum SLNativeInstaller {
         return reply
     }
 
+    /// 一次性 continuation 包装：阻塞线程与超时定时器可能同时完成，
+    /// 用锁确保只 resume 一次，避免重复 resume 直接崩溃。
+    private final class OnceBox<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        init(_ continuation: CheckedContinuation<T, Error>) { self.continuation = continuation }
+        func resolve(_ result: Result<T, Error>) {
+            lock.lock()
+            guard let c = continuation else { lock.unlock(); return }
+            continuation = nil
+            lock.unlock()
+            switch result {
+            case .success(let value): c.resume(returning: value)
+            case .failure(let error): c.resume(throwing: error)
+            }
+        }
+    }
+
     /// 阻塞的 Rust FFI 放到独立线程：Swift 协作线程池栈较小，
     /// userspace TCP tunnel 建立时会溢出；同时也避免卡住主线程。
-    private static func runBlocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    /// `timeout` 用于只读查询（如列出已装应用）：Rust 侧某些情况下会一直阻塞，
+    /// 加超时后界面能给出明确提示而不是永远转圈。安装本身不加超时（大包上传本来就慢）。
+    private static func runBlocking<T: Sendable>(timeout: TimeInterval? = nil,
+                                                  _ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
+            let box = OnceBox<T>(continuation)
             let thread = Thread {
-                do { continuation.resume(returning: try work()) }
-                catch { continuation.resume(throwing: error) }
+                do { box.resolve(.success(try work())) }
+                catch { box.resolve(.failure(error)) }
             }
             thread.name = "SLtool.NativeInstaller"
             thread.qualityOfService = .userInitiated
             thread.stackSize = 4 * 1024 * 1024
             thread.start()
+            if let timeout {
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                    box.resolve(.failure(Failure(stage: "timeout", detail: "查询超时")))
+                }
+            }
         }
     }
 
@@ -281,7 +347,7 @@ enum SLNativeInstaller {
     static func installedApps(pairingFile: URL) async throws -> [InstalledApp] {
         let port = await resolvePort()
         let body = try request(bundleID: "*", pairingFile: pairingFile, port: port)
-        return try await runBlocking {
+        return try await runBlocking(timeout: 15) {
             let reply = try decode(body.withCString { iPadnNativeList($0) })
             guard let apps = reply.apps else { throw Failure(stage: "reply", detail: "缺少应用列表") }
             return apps
@@ -412,6 +478,8 @@ enum SLNativeInstaller {
                 return "配对没有完成，请确认配对文件有效后重试。"
             }
             return "无法连接本机安装通道：请连接 LocalDevVPN、保持 Wi-Fi 开启，然后重试。若在其他代理/VPN 下，需先切换到 LocalDevVPN。"
+        case "timeout":
+            return "读取本机应用超时。请确认 LocalDevVPN 隧道已连上、配对文件有效，然后点右上角重试。"
         case "package":
             return "无法读取安装包，请重新下载。"
         case "upload":
