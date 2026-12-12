@@ -4,6 +4,7 @@
 #include <mach-o/fat.h>
 #include <mach/machine.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
