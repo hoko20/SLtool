@@ -8,9 +8,10 @@ struct StoreCacheView: View {
 
     private let items = AppModel.CacheItem.storeItems
 
-    /// 默认全选：商店缓存均可安全清理，重新浏览/下载时会自动拉取。
+    /// 默认全选：商店缓存均不涉及账号凭据，全部可安全清理，重新浏览/下载时会自动拉取。
     @State private var selected: Set<AppModel.CacheItem> = Set(AppModel.CacheItem.storeItems)
     @State private var toast: String?
+    @State private var cleaning = false
 
     private var totalBytes: Int64 {
         items.reduce(0) { $0 + model.cacheSize(of: $1) }
@@ -49,6 +50,7 @@ struct StoreCacheView: View {
                     }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(SLTheme.accent)
+                    .disabled(cleaning)
                 }
                 .padding(.vertical, 4)
 
@@ -57,20 +59,25 @@ struct StoreCacheView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        Label(selected.isEmpty
-                              ? "选择要清理的缓存"
-                              : "清理所选 \(selected.count) 项 · \(ByteCountFormatter.string(fromByteCount: selectedBytes, countStyle: .file))",
-                              systemImage: "trash.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                        if cleaning {
+                            ProgressView().controlSize(.small)
+                            Text("清理中…").font(.system(size: 13, weight: .semibold))
+                        } else {
+                            Label(selected.isEmpty
+                                  ? "选择要清理的缓存"
+                                  : "清理所选 \(selected.count) 项 · \(ByteCountFormatter.string(fromByteCount: selectedBytes, countStyle: .file))",
+                                  systemImage: "trash.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
                         Spacer()
                     }
                     .padding(.vertical, 8)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(selected.isEmpty ? Color.secondary.opacity(0.3) : SLTheme.accent)
-                .disabled(selected.isEmpty)
+                .disabled(selected.isEmpty || cleaning)
             } footer: {
-                Text("只清理商店相关缓存，不影响「设置 → 缓存管理」里的其它缓存，也不会退出下载账号。已下载的 IPA 删除后，下次需要重新下载。")
+                Text("进入页面默认勾选全部商店缓存（均不涉及账号凭据，可安全清理），可一键全选或取消。只清理商店相关缓存，不影响「设置 → 缓存管理」里的其它缓存，也不会退出下载账号。已下载的 IPA 删除后，下次需要重新下载。")
                     .font(.system(size: 11))
             }
 
@@ -143,14 +150,23 @@ struct StoreCacheView: View {
         clean(selected)
     }
 
+    /// 批量清理：逐项删除但只在最后统一刷新一次大小。
+    /// cleanCache(refresh: false) 避免每删一项就起一次全盘扫描（5 项 = 5 次并发扫描会卡）。
     private func clean(_ items: Set<AppModel.CacheItem>) {
-        guard !items.isEmpty else { return }
-        for item in items {
-            model.cleanCache(item)
-            selected.remove(item)
-        }
-        withAnimation {
-            toast = items.count == 1 ? "\(items.first!.title)已清理" : "已清理 \(items.count) 项商店缓存"
+        guard !items.isEmpty, !cleaning else { return }
+        cleaning = true
+        let toClean = Array(items)
+        // 让出一帧，使「清理中」状态先渲染出来，再做同步删除。
+        Task { @MainActor in
+            for item in toClean { model.cleanCache(item, refresh: false) }
+            model.refreshCacheSize()
+            for item in toClean { selected.remove(item) }
+            cleaning = false
+            withAnimation {
+                toast = toClean.count == 1
+                    ? "\(toClean.first!.title)已清理"
+                    : "已清理 \(toClean.count) 项商店缓存"
+            }
         }
     }
 }

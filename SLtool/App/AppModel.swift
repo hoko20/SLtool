@@ -2441,9 +2441,11 @@ final class AppModel: ObservableObject {
         cacheItemSizes[item] ?? 0
     }
 
-    /// 清理单个缓存项，返回展示文案
+    /// 清理单个缓存项，返回展示文案。
+    /// `refresh` 为 false 时不重算大小，供批量清理复用（清完统一刷新一次，
+    /// 避免批量删 5 项时后台并发跑 5 次全盘目录扫描）。
     @discardableResult
-    func cleanCache(_ item: CacheItem) -> String {
+    func cleanCache(_ item: CacheItem, refresh: Bool = true) -> String {
         switch item {
         case .ipa: try? FileManager.default.removeItem(at: AppPaths.ipaCache)
         case .container:
@@ -2479,7 +2481,7 @@ final class AppModel: ObservableObject {
         case .storeDecrypt: try? FileManager.default.removeItem(at: AppPaths.storeDecrypt)
         }
         _ = AppPaths.prepare()
-        refreshCacheSize()
+        if refresh { refreshCacheSize() }
         let message = "\(item.title) 已清理"
         // 不要在全局 banner 再弹一次：设置页/商店页的缓存视图各自有本地 toast 提示，
         // 这里再设 banner 会导致同一次清理出现两个「已清理」弹窗。
