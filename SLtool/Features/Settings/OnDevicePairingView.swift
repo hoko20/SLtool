@@ -150,9 +150,8 @@ struct OnDevicePairingView: View {
         let name = Self.hostName
         pairTask = Task { @MainActor in
             do {
-                let result = try await SLNativeInstaller.pair(name: name) { [weak self] event in
+                let result = try await SLNativeInstaller.pair(name: name) { event in
                     Task { @MainActor in
-                        guard let self else { return }
                         switch event {
                         case .ready(let port, let identifier, let txt):
                             self.advertise(port: port, identifier: identifier, txt: txt)
