@@ -69,7 +69,8 @@ enum SLDecryptIndex {
         }
         var rows: [String] = []
         for entry in archive where !entry.path.hasSuffix("/") {
-            rows.append("\(entry.path)|\(entry.crc32)|\(entry.compressedSize)")
+            // ZIPFoundation.Entry.checksum 即 CRC32；compressedSize 为压缩后字节数。
+            rows.append("\(entry.path)|\(entry.checksum)|\(entry.compressedSize)")
         }
         guard !rows.isEmpty else { return nil }
         rows.sort()

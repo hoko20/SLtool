@@ -113,9 +113,10 @@ final class SLSegmentedDownloader: NSObject, @unchecked Sendable {
         }
 
         // 3) 预分配文件
-        guard let fd = open(destination.path, O_WRONLY | O_CREAT, 0o644) else { return .failure(ioError()) }
+        let fd = open(destination.path, O_WRONLY | O_CREAT, 0o644)
+        guard fd >= 0 else { return .failure(segmentIOError()) }
         defer { close(fd) }
-        if ftruncate(fd, off_t(total)) != 0 { return .failure(ioError()) }
+        if ftruncate(fd, off_t(total)) != 0 { return .failure(segmentIOError()) }
 
         // 4) 计算缺口并切成段
         let gaps = filled.gaps(in: total)
@@ -160,7 +161,7 @@ final class SLSegmentedDownloader: NSObject, @unchecked Sendable {
               let finalSize = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? Int64),
               finalSize == total else {
             state.persist()
-            return .failure(SLError.message("分段下载未覆盖完整文件，请重试"))
+            return .failure(segmentError("分段下载未覆盖完整文件，请重试"))
         }
         try? fm.removeItem(at: sidecar)
         progress(total, total)
@@ -215,9 +216,9 @@ final class SLSegmentedDownloader: NSObject, @unchecked Sendable {
                     let n = pwrite(fd, base.advanced(by: written), data.count - written, off_t(offset + Int64(written)))
                     if n < 0 {
                         if errno == EINTR { continue }
-                        throw ioError()
+                        throw segmentIOError()
                     }
-                    if n == 0 { throw ioError() }
+                    if n == 0 { throw segmentIOError() }
                     written += n
                 }
             }
@@ -251,13 +252,13 @@ final class SLSegmentedDownloader: NSObject, @unchecked Sendable {
                 if code == 206 {
                     let expected = segment.end - segment.start + 1
                     guard Int64(data.count) == expected else {
-                        throw SLError.message("分段数据长度不符（\(data.count)/\(expected)）")
+                        throw segmentError("分段数据长度不符（\(data.count)/\(expected)）")
                     }
                 } else if code == 200 {
                     // 服务端忽略了 Range：无法安全拼接，交给调用方回退单连接
                     throw SLRangeUnsupported()
                 } else {
-                    throw SLError.message("分段下载失败（HTTP \(code)）")
+                    throw segmentError("分段下载失败（HTTP \(code)）")
                 }
                 try state.write(data, at: segment.start)
                 progress(state.covered, state.total)
@@ -271,7 +272,7 @@ final class SLSegmentedDownloader: NSObject, @unchecked Sendable {
                 }
             }
         }
-        throw lastError ?? SLError.message("分段下载失败")
+        throw lastError ?? segmentError("分段下载失败")
     }
 
     // MARK: - 探测 / 工具
@@ -329,11 +330,18 @@ final class SLSegmentedDownloader: NSObject, @unchecked Sendable {
         return String(format: "%016llx", hash)
     }
 
-    private static func ioError() -> Error {
-        NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
-    }
 }
 
 /// 服务端忽略 Range：回退单连接的信号。
 private struct SLRangeUnsupported: Error {}
+
+/// 分段下载的文件级错误工具（嵌套类与外部方法都能访问）。
+private func segmentError(_ text: String) -> Error {
+    NSError(domain: "SLSegmentedDownloader", code: -1,
+            userInfo: [NSLocalizedDescriptionKey: text])
+}
+
+private func segmentIOError() -> Error {
+    NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+            userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
+}

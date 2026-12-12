@@ -59,11 +59,12 @@ enum SLIncrementalUpdater {
         guard newSize > 1024,
               FileManager.default.fileExists(atPath: baseURL.path) else { return .unavailable }
 
-        guard let base = try? readLocalDirectory(baseURL), !base.entries.isEmpty else { return .unavailable }
+        guard let base = try? readLocalDirectory(url: baseURL), !base.entries.isEmpty else { return .unavailable }
         guard let remote = await readRemoteDirectory(url: newURL, fileSize: newSize, userAgent: userAgent),
               !remote.entries.isEmpty else { return .unavailable }
 
-        let baseMap = Dictionary(base.entries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let baseMap: [String: Entry] = Dictionary(base.entries.map { ($0.name, $0) } as [(String, Entry)],
+                                                  uniquingKeysWith: { first, _ in first })
         var reuse: [(src: Int64, dst: Int64, len: Int64)] = []
         var downloads: [(start: Int64, end: Int64)] = []
         for entry in remote.entries {
@@ -87,18 +88,18 @@ enum SLIncrementalUpdater {
         try? FileManager.default.createDirectory(at: AppPaths.storeWork, withIntermediateDirectories: true)
         let target = AppPaths.storeWork.appendingPathComponent("inc-\(UUID().uuidString).ipa")
         do {
-            try assemble(target: target, base: baseURL, remote: remote,
-                         reuse: reuse, downloads: mergeRanges(downloads),
-                         newURL: newURL, userAgent: userAgent, progress: progress)
+            try await assemble(target: target, base: baseURL, remote: remote,
+                               reuse: reuse, downloads: mergeRanges(downloads),
+                               newURL: newURL, userAgent: userAgent, progress: progress)
         } catch {
             try? FileManager.default.removeItem(at: target)
             return .failed(error.localizedDescription)
         }
 
         // 严格校验：重组结果必须与远端目录逐条目一致
-        guard let verified = try? readLocalDirectory(target),
+        guard let verified = try? readLocalDirectory(url: target),
               verified.entries.count == remote.entries.count,
-              zip(verified.entries, remote.entries).allSatisfy({ pair in
+              zip(verified.entries, remote.entries).allSatisfy({ (pair: (Entry, Entry)) in
                   let actual = pair.0, wanted = pair.1
                   return actual.name == wanted.name &&
                          actual.crc32 == wanted.crc32 &&
@@ -119,13 +120,15 @@ enum SLIncrementalUpdater {
                                  reuse: [(src: Int64, dst: Int64, len: Int64)],
                                  downloads: [(start: Int64, end: Int64)],
                                  newURL: URL, userAgent: String,
-                                 progress: (Int64, Int64) -> Void) throws {
+                                 progress: (Int64, Int64) -> Void) async throws {
         let fm = FileManager.default
         try? fm.removeItem(at: target)
-        guard let fd = open(target.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644) else { throw ioError() }
+        let fd = open(target.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else { throw ioError() }
         defer { close(fd) }
         guard ftruncate(fd, off_t(remote.fileSize)) == 0 else { throw ioError() }
-        guard let baseFD = open(base.path, O_RDONLY) else { throw ioError() }
+        let baseFD = open(base.path, O_RDONLY)
+        guard baseFD >= 0 else { throw ioError() }
         defer { close(baseFD) }
 
         // 1) 从旧包复制可复用段

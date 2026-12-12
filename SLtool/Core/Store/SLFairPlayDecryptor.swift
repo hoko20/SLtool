@@ -296,7 +296,7 @@ enum SLFairPlayDecryptor {
         let suffix = partial ? "-PARTIAL" : "-decrypted"
         // 文件名带源包指纹前 8 位：同名但内容不同的 IPA 解密产物各占一份，
         // 索引与文件一一对应，避免复用判定串包。
-        let fingerprintTag = fingerprint.map { String($0.prefix(8)) } ?? UUID().uuidString.prefix(8)
+        let fingerprintTag = fingerprint.map { String($0.prefix(8)) } ?? String(UUID().uuidString.prefix(8))
         let output = outDir.appendingPathComponent("\(stem)-\(fingerprintTag)\(suffix).ipa")
         let temp = output.appendingPathExtension("tmp")
         try? fm.removeItem(at: temp)
