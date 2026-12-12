@@ -2334,6 +2334,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 只删除商店类缓存的纯文件，不碰任何 @MainActor 状态，可在后台线程调用。
+    /// storeIPAs / storeDecrypt 可能是几 GB 目录，放后台删避免卡住主线程。
+    /// 返回该项是否属于商店缓存（非商店项不处理）。
+    @discardableResult
+    nonisolated static func removeStoreCacheFile(_ item: CacheItem) -> Bool {
+        switch item {
+        case .storeIPAs: try? FileManager.default.removeItem(at: AppPaths.storeIPAs)
+        case .storeMetadata: try? FileManager.default.removeItem(at: AppPaths.storeMetadata)
+        case .storeIcons:
+            SLStoreIconCache.clear()
+            try? FileManager.default.removeItem(at: AppPaths.storeIcons)
+        case .storeOwned: Store.shared.remove("store-owned-apps")
+        case .storeDecrypt: try? FileManager.default.removeItem(at: AppPaths.storeDecrypt)
+        default: return false
+        }
+        return true
+    }
+
     // MARK: - 缓存明细（供「缓存管理」页逐项清理）
 
     /// 可清理项。凭据类清理后需要重新登录/配对，页面会标注影响。
@@ -2441,11 +2459,9 @@ final class AppModel: ObservableObject {
         cacheItemSizes[item] ?? 0
     }
 
-    /// 清理单个缓存项，返回展示文案。
-    /// `refresh` 为 false 时不重算大小，供批量清理复用（清完统一刷新一次，
-    /// 避免批量删 5 项时后台并发跑 5 次全盘目录扫描）。
+    /// 清理单个缓存项，返回展示文案
     @discardableResult
-    func cleanCache(_ item: CacheItem, refresh: Bool = true) -> String {
+    func cleanCache(_ item: CacheItem) -> String {
         switch item {
         case .ipa: try? FileManager.default.removeItem(at: AppPaths.ipaCache)
         case .container:
@@ -2472,16 +2488,12 @@ final class AppModel: ObservableObject {
             AudioConvertView.clearPersistedEntries()
         case .voiceCache:
             SLVoiceConverter.clearCache()
-        case .storeIPAs: try? FileManager.default.removeItem(at: AppPaths.storeIPAs)
-        case .storeMetadata: try? FileManager.default.removeItem(at: AppPaths.storeMetadata)
-        case .storeIcons:
-            SLStoreIconCache.clear()
-            try? FileManager.default.removeItem(at: AppPaths.storeIcons)
-        case .storeOwned: Store.shared.remove("store-owned-apps")
-        case .storeDecrypt: try? FileManager.default.removeItem(at: AppPaths.storeDecrypt)
+        case .storeIPAs, .storeMetadata, .storeIcons, .storeOwned, .storeDecrypt:
+            // 商店类缓存统一走 nonisolated static，供后台批量清理复用同一份逻辑。
+            _ = Self.removeStoreCacheFile(item)
         }
         _ = AppPaths.prepare()
-        if refresh { refreshCacheSize() }
+        refreshCacheSize()
         let message = "\(item.title) 已清理"
         // 不要在全局 banner 再弹一次：设置页/商店页的缓存视图各自有本地 toast 提示，
         // 这里再设 banner 会导致同一次清理出现两个「已清理」弹窗。

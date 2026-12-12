@@ -150,22 +150,25 @@ struct StoreCacheView: View {
         clean(selected)
     }
 
-    /// 批量清理：逐项删除但只在最后统一刷新一次大小。
-    /// cleanCache(refresh: false) 避免每删一项就起一次全盘扫描（5 项 = 5 次并发扫描会卡）。
+    /// 批量清理放后台线程：storeIPAs / storeDecrypt 可能是几 GB 目录（上万个文件），
+    /// 主线程同步删会明显卡顿。删完回主线程统一刷新一次大小并复位状态。
     private func clean(_ items: Set<AppModel.CacheItem>) {
         guard !items.isEmpty, !cleaning else { return }
         cleaning = true
         let toClean = Array(items)
-        // 让出一帧，使「清理中」状态先渲染出来，再做同步删除。
-        Task { @MainActor in
-            for item in toClean { model.cleanCache(item, refresh: false) }
-            model.refreshCacheSize()
-            for item in toClean { selected.remove(item) }
-            cleaning = false
-            withAnimation {
-                toast = toClean.count == 1
-                    ? "\(toClean.first!.title)已清理"
-                    : "已清理 \(toClean.count) 项商店缓存"
+        // 纯删除放后台跑，避免几 GB 目录的上万个文件在主线程同步删除造成卡顿。
+        // 删除完成后回主线程统一刷新一次大小并复位 UI（项目为 Swift 5 minimal 并发检查）。
+        Task.detached(priority: .utility) {
+            for item in toClean { AppModel.removeStoreCacheFile(item) }
+            await MainActor.run {
+                self.model.refreshCacheSize()   // 统一刷新一次，避免 N 次并发全盘扫描
+                for item in toClean { self.selected.remove(item) }
+                self.cleaning = false
+                withAnimation {
+                    self.toast = toClean.count == 1
+                        ? "\(toClean.first!.title)已清理"
+                        : "已清理 \(toClean.count) 项商店缓存"
+                }
             }
         }
     }
