@@ -69,7 +69,7 @@ struct InstalledAppsView: View {
                         Text(issue).font(.system(size: 12)).foregroundStyle(.secondary)
                         Text("此功能需要：iOS 17.4+、已导入 RPPairing 远程配对文件、LocalDevVPN 保持连接。原生安装组件不可用时，仍可用「我的应用」查看侧载应用。")
                             .font(.system(size: 10.5)).foregroundStyle(.tertiary)
-                        Button("重试") { Task { await load() } }.font(.system(size: 12))
+                        Button("重试") { Task { await load(force: true) } }.font(.system(size: 12))
                     }
                 }
             } else if loading {
@@ -99,7 +99,7 @@ struct InstalledAppsView: View {
         .searchable(text: $term, prompt: "搜索名称或 Bundle ID")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { Task { await load() } } label: {
+                Button { Task { await load(force: true) } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .disabled(loading)
@@ -139,9 +139,8 @@ struct InstalledAppsView: View {
                         .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 4)
-                if g == .update {
-                    Image(systemName: "chevron.forward").font(.system(size: 11)).foregroundStyle(.tertiary)
-                }
+                // 不手动加 chevron：NavigationLink 在 List 中已自带 disclosure 箭头，
+                // 再画一个会出现两个 ">"。有更新用图标颜色 + 副标题版本号区分即可。
             }
             .padding(.vertical, 2)
         }
@@ -163,8 +162,11 @@ struct InstalledAppsView: View {
         }
     }
 
-    private func load() async {
+    /// - parameter force: 手动刷新时传 true。自动进入（含从详情返回触发的 .task）在
+    ///   已有结果时直接跳过，避免每次返回都闪一下「正在读取本机应用」。
+    private func load(force: Bool = false) async {
         guard !loading else { return }
+        if loaded && !force { return }
         loading = true
         defer { loading = false }
         issue = nil

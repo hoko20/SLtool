@@ -258,6 +258,29 @@ jobs:
             echo "未找到 LiveProcess 产物，跳过 appex 组装"
           fi
 
+          # ---- 体积优化（必须在 codesign 之前，strip 会改二进制 hash）----
+          # 1) OpenSSL.framework 是 AnisetteKit 引入的完整静态 OpenSSL 1.1.1，
+          #    构建产物没 strip（约 1.9 万符号 / 756KB 符号表）。strip -x 只删
+          #    本地符号、保留全局导出符号，对 dylib 是 Xcode Release 的标准做法，
+          #    主二进制按 @rpath 链接它不受影响。压缩后约省 170KB。
+          SSL_BIN="Payload/SLtool.app/Frameworks/OpenSSL.framework/OpenSSL"
+          if [ -f "$SSL_BIN" ]; then
+            BEFORE=$(du -k "$SSL_BIN" | cut -f1)
+            strip -x "$SSL_BIN" 2>/dev/null || true
+            AFTER=$(du -k "$SSL_BIN" | cut -f1)
+            echo "OpenSSL strip -x: ${BEFORE}K -> ${AFTER}K"
+          fi
+          # 注意：绝不对 LiveProcess.appex 做 strip / DEAD_CODE_STRIPPING。
+          # 它的假 UIApplicationMain 不在 export trie，靠静态符号表被 libxpc
+          # 运行时按名字找到；剥掉会在 _xpc_objc_uimain 处 EXC_BREAKPOINT 白屏。
+          # 2) 清掉 SwiftPM 随包带进来的文档/元数据，运行时完全用不到。
+          find Payload -type f \( \
+              -iname "README*" -o -iname "CONTRIBUTING*" -o \
+              -iname "CODE_OF_CONDUCT*" -o -iname "LICENSE*" -o \
+              -iname "COPYING*" -o -iname "*.podspec" -o \
+              -iname "CHANGELOG*" -o -iname "NOTICE*" \) -delete 2>/dev/null || true
+          echo "已清理包内文档/元数据文件"
+
           # 必须先把 PlugIns 里的 appex 单独签一遍。
           # codesign --deep 在我们的包上并没有递归签进 LiveProcess.appex
           # （对比 LiveContainer 官方 IPA，它的 appex 内有 _CodeSignature，
