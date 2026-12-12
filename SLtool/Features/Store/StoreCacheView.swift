@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 商店页专用的缓存清理：只管商店自己的缓存（下载包、元数据、图标、已购、
-/// TestFlight、解密结果），与「设置 → 缓存管理」的全局清理相互独立，互不干扰。
+/// 解密结果），与「设置 → 缓存管理」的全局清理相互独立，互不干扰。
 /// 这里不出现凭据/证书/Anisette 等账号相关项，清理不影响下载账号登录态。
 struct StoreCacheView: View {
     @EnvironmentObject private var model: AppModel

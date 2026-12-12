@@ -93,8 +93,12 @@ enum SLNativeInstaller {
     private static let pairCancelFunction = symbol("iPadnNativePairCancel", as: CancelFunction.self)
 
     /// 当前构建是否包含原生安装引擎。
+    /// 只依赖核心必需符号 install + lookup。cancel/free 是可选辅助符号：
+    /// free 缺失仅影响 reply 内存释放（泄漏一个 C 字符串，不崩溃），
+    /// cancel 缺失仅影响中途取消，均不影响安装本身。
+    /// 若把这两个辅助符号也算作必需，链接器一旦裁掉它们，整个原生安装会被误判为不可用。
     static var isAvailable: Bool {
-        installFunction != nil && lookupFunction != nil && cancelFunction != nil && freeFunction != nil
+        installFunction != nil && lookupFunction != nil
     }
 
     /// 是否支持设备上自助配对（iOS 27+，原生引擎含配对符号）。

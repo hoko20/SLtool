@@ -48,13 +48,6 @@ struct StoreHomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 14) {
-                        Button {
-                            showIPAImporter = true
-                        } label: {
-                            Image(systemName: "lock.open")
-                        }
-                        .accessibilityLabel("导入 IPA 解密")
-
                         NavigationLink {
                             SLWiFiShareView(root: AppPaths.storeIPAs,
                                             title: "Wi-Fi 传安装包",
@@ -122,8 +115,8 @@ struct StoreHomeView: View {
             SearchView(initialQuery: query, country: country, platform: platform).environmentObject(model)
         case .delisted:
             DelistedView(country: country).environmentObject(model)
-        case .testFlight:
-            TestFlightHomeView().environmentObject(model)
+        case .decryptArtifacts:
+            SLDecryptArtifactsView().environmentObject(model)
         case .installedApps:
             InstalledAppsView().environmentObject(model)
         case .purchased:
@@ -227,8 +220,11 @@ struct StoreHomeView: View {
                 Button { path.append(StoreRoute.delisted) } label: {
                     actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
                 }
-                Button { path.append(StoreRoute.testFlight) } label: {
-                    actionTile(icon: "airplane", title: "TestFlight", detail: "待接入会话", tint: Color(red: 0.20, green: 0.62, blue: 0.92))
+                Button { showIPAImporter = true } label: {
+                    actionTile(icon: "key.fill", title: "IPA 砸壳解密", detail: "导入加密包解密", tint: SLTheme.accent)
+                }
+                Button { path.append(StoreRoute.decryptArtifacts) } label: {
+                    actionTile(icon: "archivebox.fill", title: "解密产物", detail: "已解密 IPA 复用/分享", tint: Color(red: 0.45, green: 0.35, blue: 0.75))
                 }
                 Button { path.append(StoreRoute.installedApps) } label: {
                     actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: Color(red: 0.30, green: 0.70, blue: 0.55))

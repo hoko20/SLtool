@@ -16,6 +16,7 @@ struct StoreDownloadsView: View {
     @State private var showClearConfirm = false
     @State private var decryptTarget: StoreDecryptTarget?
     @State private var otaTarget: StoreDownloadedFile?
+    @State private var resignTarget: URL?
 
     var body: some View {
         List {
@@ -57,6 +58,19 @@ struct StoreDownloadsView: View {
                     showClearConfirm = false
                 } onCancel: {
                     showClearConfirm = false
+                }
+            } else if let resignURL = resignTarget {
+                SLConfirmDialog(
+                    title: "重签安装？",
+                    message: "重签会使用当前签名证书改写 IPA，Bundle ID 可能被加上团队后缀，与正版签名不同。若这是从商店下载的正版包，通常应优先用「原生」安装以保留正版身份。确认继续重签吗？",
+                    confirmTitle: "继续重签",
+                    confirmRole: .destructive
+                ) {
+                    let url = resignURL
+                    resignTarget = nil
+                    Task { await install(url) }
+                } onCancel: {
+                    resignTarget = nil
                 }
             }
         }
@@ -137,7 +151,7 @@ struct StoreDownloadsView: View {
                     .lineLimit(2)
                 HStack(spacing: 10) {
                     Menu("安装") {
-                        Button("重签安装") { Task { await install(result.fileURL) } }
+                        Button("重签安装") { resignTarget = result.fileURL }
                         Button("原生安装（正版）") {
                             Task {
                                 await nativeInstall(fileURL: result.fileURL,
@@ -167,22 +181,6 @@ struct StoreDownloadsView: View {
 
     private var filesSection: some View {
         Section {
-            NavigationLink {
-                SLDecryptArtifactsView().environmentObject(model)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "lock.open")
-                        .font(.system(size: 15)).foregroundStyle(SLTheme.accent)
-                        .frame(width: 24)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("解密产物").font(.system(size: 12.5, weight: .medium))
-                        Text("已解密的 IPA，可直接复用/分享/安装")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-
             if library.files.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("还没有已下载的 IPA")
@@ -208,8 +206,8 @@ struct StoreDownloadsView: View {
         VStack(alignment: .leading, spacing: 8) {
             // 文件名一行
             HStack(spacing: 8) {
-                Image(systemName: "doc.zipper")
-                    .font(.system(size: 14))
+                Image(systemName: "shippingbox.fill")
+                    .font(.system(size: 15))
                     .foregroundStyle(SLTheme.accent)
                 Text(file.displayName)
                     .font(.system(size: 13, weight: .semibold))
@@ -225,12 +223,12 @@ struct StoreDownloadsView: View {
             // 功能一排图标
             HStack(spacing: 0) {
                 fileAction(icon: "signature", label: "重签", tint: SLTheme.accent) {
-                    Task { await install(file.fileURL) }
+                    resignTarget = file.fileURL
                 }
                 fileAction(icon: "app.badge.checkmark", label: "原生", tint: SLTheme.success) {
                     Task { await nativeInstall(file) }
                 }
-                fileAction(icon: "lock.open", label: "解密", tint: SLTheme.accent) {
+                fileAction(icon: "key.fill", label: "解密", tint: SLTheme.accent) {
                     decryptTarget = StoreDecryptTarget(fileURL: file.fileURL,
                                                        displayName: file.displayName,
                                                        isTemporary: false)
@@ -243,9 +241,6 @@ struct StoreDownloadsView: View {
                 }
                 fileAction(icon: "square.and.arrow.up", label: "分享", tint: .secondary) {
                     SLSharePresenter.present(SLShareItem([file.fileURL]))
-                }
-                fileAction(icon: "folder.badge.plus", label: "导出", tint: .secondary) {
-                    export(file)
                 }
                 fileAction(icon: "pencil", label: "重命名", tint: .secondary) {
                     renameTarget = file
@@ -391,18 +386,5 @@ struct StoreDownloadsView: View {
             model.banner = "重命名失败：\(error.localizedDescription)"
         }
         renameTarget = nil
-    }
-
-    private func export(_ file: StoreDownloadedFile) {
-        Task {
-            do {
-                let url = try await Task.detached(priority: .utility) {
-                    try StoreDownloadLibrary.shared.export(file)
-                }.value
-                model.banner = "已导出到「文件」App：\(url.lastPathComponent)"
-            } catch {
-                model.banner = "导出失败：\(error.localizedDescription)"
-            }
-        }
     }
 }

@@ -26,7 +26,7 @@ enum AppPaths {
     /// 商店数据的持久根目录（Application Support/SLtool/Store）
     static var store: URL { support.appendingPathComponent("Store", isDirectory: true) }
 
-    /// 商店下载下来的 IPA（历史版本 / 已购 / TestFlight）
+    /// 商店下载下来的 IPA（历史版本 / 已购）
     static var storeIPAs: URL { store.appendingPathComponent("IPAs", isDirectory: true) }
 
     /// 商店元数据：版本列表、应用详情、价格等，删了会重新拉取
@@ -37,9 +37,6 @@ enum AppPaths {
 
     /// 已购项目清单快照
     static var storeOwned: URL { store.appendingPathComponent("Owned", isDirectory: true) }
-
-    /// TestFlight 缓存
-    static var storeTestFlight: URL { store.appendingPathComponent("TestFlight", isDirectory: true) }
 
     /// FairPlay 解密记录与结果
     static var storeDecrypt: URL { store.appendingPathComponent("Decrypt", isDirectory: true) }
@@ -100,7 +97,7 @@ enum AppPaths {
         migrateContainerIfNeeded()
         var ok = true
         for url in [support, ipaCache, container, staging, work, anisetteLocalLibs, anisetteImport,
-                    store, storeIPAs, storeMetadata, storeIcons, storeOwned, storeTestFlight,
+                    store, storeIPAs, storeMetadata, storeIcons, storeOwned,
                     storeDecrypt, storeWork] {
             do {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
