@@ -166,8 +166,12 @@ struct OnDevicePairingView: View {
                 guard !Task.isCancelled else { return }
                 let url = try SLNativeInstaller.importPairing(base64: result.pairingBase64)
                 _ = try PairingService.shared.importFile(at: url)
+                // 续签 / 原生安装 / 侧载读的是 AppModel.pairing（PairingService 的快照）。
+                // 配对成功必须立刻同步，否则本次会话里这些入口仍认为没有配对文件，
+                // 要等重启 App 才生效——正好挡住 iOS 27 自助配对的「配完即用」。
+                model.reloadPairing()
                 phase = .done
-                message = "设备名：\(result.deviceName)。现在可以直接使用原生安装 / 侧载 / 刷新。"
+                message = "设备名：\(result.deviceName)。配对文件已保存，续签 / 原生安装 / 侧载会自动复用。"
             } catch is CancellationError {
                 phase = .idle
             } catch {
