@@ -148,4 +148,60 @@ enum SLDecryptIndex {
         saveUnlocked(items)
         lock.unlock()
     }
+
+    enum RenameError: LocalizedError {
+        case invalidName
+        case nameExists
+        case moveFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidName: return "文件名无效"
+            case .nameExists: return "同名产物已存在，请换一个名字"
+            case .moveFailed(let detail): return "操作失败：\(detail)"
+            }
+        }
+    }
+
+    /// 重命名已解密产物：同时移动产物文件并更新索引里的 outputName。
+    /// 指纹不变，后续对同一源包的复用判定仍然命中。
+    @discardableResult
+    static func rename(artifact: SLDecryptArtifact, to rawName: String) throws -> SLDecryptArtifact {
+        var base = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.lowercased().hasSuffix(".ipa") { base = String(base.dropLast(4)) }
+        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>\n\r\t")
+        base = base.components(separatedBy: invalid).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { throw RenameError.invalidName }
+        let newName = base + ".ipa"
+        let dir = SLFairPlayDecryptor.decryptedDirectory()
+        let src = dir.appendingPathComponent(artifact.outputName, isDirectory: false)
+        let dst = dir.appendingPathComponent(newName, isDirectory: false)
+        guard dst.path != src.path else { return artifact }
+        guard !FileManager.default.fileExists(atPath: dst.path) else { throw RenameError.nameExists }
+        do {
+            try FileManager.default.moveItem(at: src, to: dst)
+        } catch {
+            throw RenameError.moveFailed(error.localizedDescription)
+        }
+        let updated = SLDecryptArtifact(fingerprint: artifact.fingerprint,
+                                        sourceName: artifact.sourceName,
+                                        outputName: newName,
+                                        bundleID: artifact.bundleID,
+                                        appName: artifact.appName,
+                                        version: artifact.version,
+                                        createdAt: artifact.createdAt,
+                                        outputBytes: artifact.outputBytes,
+                                        decryptedCount: artifact.decryptedCount,
+                                        failedCount: artifact.failedCount,
+                                        partial: artifact.partial)
+        lock.lock()
+        var items = loadUnlocked()
+        if let idx = items.firstIndex(where: { $0.fingerprint == artifact.fingerprint }) {
+            items[idx] = updated
+        }
+        saveUnlocked(items)
+        lock.unlock()
+        return updated
+    }
 }

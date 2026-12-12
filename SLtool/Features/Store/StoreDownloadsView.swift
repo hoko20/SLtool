@@ -252,6 +252,29 @@ struct StoreDownloadsView: View {
             }
         }
         .padding(.vertical, 8)
+        // 左滑样式对齐下载账号列表：trailing / 不允许全滑 / Label + tint。
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                SLSharePresenter.present(SLShareItem([file.fileURL]))
+            } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+            .tint(SLTheme.accent)
+
+            Button {
+                renameTarget = file
+                renameText = file.fileURL.deletingPathExtension().lastPathComponent
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(SLTheme.tertiary)
+
+            Button(role: .destructive) {
+                deleteTarget = file
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
     }
 
     /// 文件行下方的单个图标操作按钮。

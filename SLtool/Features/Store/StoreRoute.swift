@@ -5,7 +5,7 @@ enum StoreRoute: Hashable {
     case search(String)
     case downloads
     case delisted
-    case decryptArtifacts
+    case decrypt
     case installedApps
     case purchased
     case chart(SLStoreChart, String, SLStorePlatform) // 榜单、地区、平台

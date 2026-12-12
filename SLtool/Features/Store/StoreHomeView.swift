@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// 商店页：应用获取链的入口。搜索/榜单/详情走公开接口，未登录即可浏览；
 /// 下载 IPA 才需要商店账号（与签名账号隔离，见 StoreAccountStore）。
@@ -18,15 +17,12 @@ struct StoreHomeView: View {
     @State private var showSettings = false
     @State private var showCache = false
     @State private var path = NavigationPath()
-    @State private var decryptTarget: StoreDecryptTarget?
-    @State private var showIPAImporter = false
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     accountCard
-                    downloadsEntry
                     quickActions
                     searchBar
                     contextPicker
@@ -83,14 +79,6 @@ struct StoreHomeView: View {
                     StoreCacheView().environmentObject(model)
                 }
             }
-            .sheet(item: $decryptTarget) { target in
-                StoreDecryptSheet(target: target).environmentObject(model)
-            }
-            .fileImporter(isPresented: $showIPAImporter,
-                          allowedContentTypes: ipaContentTypes,
-                          allowsMultipleSelection: false) { result in
-                Task { await importIPAForDecrypt(result) }
-            }
             .onAppear {
                 consumePendingDownloadsRequest()
             }
@@ -115,8 +103,8 @@ struct StoreHomeView: View {
             SearchView(initialQuery: query, country: country, platform: platform).environmentObject(model)
         case .delisted:
             DelistedView(country: country).environmentObject(model)
-        case .decryptArtifacts:
-            SLDecryptArtifactsView().environmentObject(model)
+        case .decrypt:
+            SLDecryptView().environmentObject(model)
         case .installedApps:
             InstalledAppsView().environmentObject(model)
         case .purchased:
@@ -126,35 +114,6 @@ struct StoreHomeView: View {
         case .detail(let app):
             StoreAppDetailView(app: app).environmentObject(model)
         }
-    }
-
-    // MARK: - 下载任务入口
-
-    private var downloadsEntry: some View {
-        Button { path.append(StoreRoute.downloads) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SLTheme.accent)
-                    .frame(width: 30)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("下载任务 / 已下载")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(downloads.runningCount > 0
-                         ? "\(downloads.runningCount) 个任务在后台下载，点此查看进度"
-                         : "查看任务、已下载 IPA，支持安装 / 重命名 / 导出 / 分享")
-                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                if downloads.runningCount > 0 {
-                    SLBadge(text: "\(downloads.runningCount)", color: SLTheme.accent)
-                }
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }
-            .padding(13)
-            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 下载账号卡片
@@ -214,17 +173,21 @@ struct StoreHomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             SLSectionTitle(text: "功能")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                Button { path.append(StoreRoute.downloads) } label: {
+                    actionTile(icon: "arrow.down.circle.fill",
+                               title: "下载任务",
+                               detail: downloads.runningCount > 0 ? "\(downloads.runningCount) 个任务下载中" : "进度 / 已下载 IPA",
+                               tint: SLTheme.accent,
+                               badge: downloads.runningCount > 0 ? "\(downloads.runningCount)" : nil)
+                }
                 Button { path.append(StoreRoute.search("")) } label: {
                     actionTile(icon: "magnifyingglass", title: "搜索应用", detail: "名称 / App ID / 链接", tint: SLTheme.accent)
                 }
+                Button { path.append(StoreRoute.decrypt) } label: {
+                    actionTile(icon: "key.fill", title: "砸壳解密", detail: "导入 IPA / 产物复用", tint: Color(red: 0.45, green: 0.35, blue: 0.75))
+                }
                 Button { path.append(StoreRoute.delisted) } label: {
                     actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
-                }
-                Button { showIPAImporter = true } label: {
-                    actionTile(icon: "key.fill", title: "IPA 砸壳解密", detail: "导入加密包解密", tint: SLTheme.accent)
-                }
-                Button { path.append(StoreRoute.decryptArtifacts) } label: {
-                    actionTile(icon: "archivebox.fill", title: "解密产物", detail: "已解密 IPA 复用/分享", tint: Color(red: 0.45, green: 0.35, blue: 0.75))
                 }
                 Button { path.append(StoreRoute.installedApps) } label: {
                     actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: Color(red: 0.30, green: 0.70, blue: 0.55))
@@ -237,16 +200,26 @@ struct StoreHomeView: View {
         }
     }
 
-    private func actionTile(icon: String, title: String, detail: String, tint: Color) -> some View {
+    private func actionTile(icon: String, title: String, detail: String, tint: Color, badge: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 38, height: 38)
                 .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(SLTheme.danger, in: Capsule())
+                            .offset(x: 5, y: -5)
+                    }
+                }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .semibold))
-                Text(detail).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text(detail).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .padding(14)
@@ -299,46 +272,6 @@ struct StoreHomeView: View {
                 }
                 .pickerStyle(.segmented)
             }
-        }
-    }
-
-    // MARK: - 导入 IPA 解密
-
-    /// IPA 文件导入类型：优先用系统 .ipa UTI，取不到时用通用 data 兜底。
-    private var ipaContentTypes: [UTType] {
-        var types: [UTType] = []
-        if let ipa = UTType(filenameExtension: "ipa") { types.append(ipa) }
-        types.append(.data)
-        return types
-    }
-
-    /// 从文件 App 导入 IPA：先复制到 storeWork 临时区（安全作用域只在读取期间有效），
-    /// 再交给共享的解密 sheet。只认 .ipa 扩展，其它文件直接提示。
-    private func importIPAForDecrypt(_ result: Result<[URL], Error>) async {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            guard url.startAccessingSecurityScopedResource() else {
-                model.banner = "无法读取所选文件"
-                return
-            }
-            defer { url.stopAccessingSecurityScopedResource() }
-            let name = url.lastPathComponent
-            guard name.lowercased().hasSuffix(".ipa") else {
-                model.banner = "请选择 .ipa 安装包"
-                return
-            }
-            do {
-                let dir = AppPaths.storeWork.appendingPathComponent("ImportedForDecrypt", isDirectory: true)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let dest = dir.appendingPathComponent("\(UUID().uuidString).ipa")
-                try FileManager.default.copyItem(at: url, to: dest)
-                decryptTarget = StoreDecryptTarget(fileURL: dest, displayName: name, isTemporary: true)
-            } catch {
-                model.banner = "导入 IPA 失败：\(error.localizedDescription)"
-            }
-        case .failure(let err):
-            model.banner = "导入 IPA 失败：\(err.localizedDescription)"
         }
     }
 

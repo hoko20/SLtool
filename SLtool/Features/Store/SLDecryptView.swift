@@ -1,15 +1,19 @@
 import SwiftUI
 import ZIPFoundation
+import UniformTypeIdentifiers
 
-/// 解密产物索引：列出已砸壳成功、可复用的 IPA 产物。
-/// 数据来自 SLDecryptIndex（源包内容指纹 → 产物），不读取 IPA 本体，列出很快。
-struct SLDecryptArtifactsView: View {
+/// 砸壳解密统一入口：解密产物列表 + 导入 IPA 解密。
+/// 右上角「导入 IPA」直接选包解密；列表支持左滑分享 / 重命名 / 删除，
+/// 左滑样式与下载账号列表一致（trailing / allowsFullSwipe=false / Label+tint）。
+struct SLDecryptView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var artifacts: [SLDecryptArtifact] = []
     @State private var deleteTarget: SLDecryptArtifact?
-
-    private var outDir: URL { AppPaths.storeDecrypt }
+    @State private var renameTarget: SLDecryptArtifact?
+    @State private var renameText = ""
+    @State private var decryptTarget: StoreDecryptTarget?
+    @State private var showIPAImporter = false
 
     var body: some View {
         List {
@@ -17,7 +21,7 @@ struct SLDecryptArtifactsView: View {
                 if artifacts.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("还没有解密产物").font(.system(size: 12, weight: .medium))
-                        Text("对带 FairPlay 加密的 IPA 砸壳成功后，产物会登记在这里；再次解密同一个包会直接复用，不重复耗时。")
+                        Text("点右上角「导入 IPA」选择带 FairPlay 加密的安装包；成功后的产物登记在这里，再次解密同一个包会直接复用。")
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4)
@@ -26,20 +30,46 @@ struct SLDecryptArtifactsView: View {
                     artifactRow(item)
                 }
             } header: {
-                Text("已解密产物（\(artifacts.count)）")
+                Text("解密产物（\(artifacts.count)）")
             } footer: {
-                Text("产物按源包内容指纹区分，同名不同内容的包各留一份。再次解密未变化的源包会命中复用。删除只删产物文件与索引，不影响已安装应用。")
+                Text("产物按源包内容指纹区分，同名不同内容的包各留一份。左滑可分享 / 重命名 / 删除；删除只删产物文件与索引，不影响已安装应用。")
                     .font(.system(size: 10.5))
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(SLTheme.background)
-        .navigationTitle("解密产物")
+        .navigationTitle("砸壳解密")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showIPAImporter = true } label: {
+                    Label("导入 IPA", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+            }
+        }
         .task { reload() }
         .refreshable { reload() }
         .onReceive(NotificationCenter.default.publisher(for: .slCacheDidClean)) { _ in reload() }
+        .sheet(item: $decryptTarget) { target in
+            StoreDecryptSheet(target: target).environmentObject(model)
+        }
+        .fileImporter(isPresented: $showIPAImporter,
+                      allowedContentTypes: ipaContentTypes,
+                      allowsMultipleSelection: false) { result in
+            Task { await importIPAForDecrypt(result) }
+        }
+        .alert("重命名产物", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("文件名（无需 .ipa）", text: $renameText)
+            Button("保存") { performRename() }
+            Button("取消", role: .cancel) { renameTarget = nil }
+        } message: {
+            Text("只改产物文件名，内容与安装状态不变。")
+        }
         .overlay {
             if let target = deleteTarget {
                 SLConfirmDialog(
@@ -81,11 +111,12 @@ struct SLDecryptArtifactsView: View {
                 fileAction(icon: "square.and.arrow.up", label: "分享", tint: .secondary) {
                     SLSharePresenter.present(SLShareItem([url]))
                 }
-                fileAction(icon: "folder.badge.plus", label: "导出", tint: .secondary) {
-                    export(url)
-                }
                 fileAction(icon: "app.badge.checkmark", label: "原生", tint: SLTheme.success) {
                     Task { await nativeInstall(url) }
+                }
+                fileAction(icon: "pencil", label: "重命名", tint: SLTheme.accent) {
+                    renameTarget = item
+                    renameText = item.outputName
                 }
                 fileAction(icon: "trash", label: "删除", tint: SLTheme.danger) {
                     deleteTarget = item
@@ -93,6 +124,29 @@ struct SLDecryptArtifactsView: View {
             }
         }
         .padding(.vertical, 8)
+        // 左滑样式对齐下载账号列表：trailing / 不允许全滑 / Label + tint。
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                SLSharePresenter.present(SLShareItem([url]))
+            } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+            .tint(SLTheme.accent)
+
+            Button {
+                renameTarget = item
+                renameText = item.outputName
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(SLTheme.tertiary)
+
+            Button(role: .destructive) {
+                deleteTarget = item
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
     }
 
     private func fileAction(icon: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -106,24 +160,59 @@ struct SLDecryptArtifactsView: View {
         .buttonStyle(.plain).accessibilityLabel(label)
     }
 
-    private func export(_ url: URL) {
-        Task {
-            do {
-                let saved = try await Task.detached(priority: .utility) {
-                    let fm = FileManager.default
-                    let dir = AppPaths.documents.appendingPathComponent("SLtool-导出", isDirectory: true)
-                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let dest = dir.appendingPathComponent(url.lastPathComponent)
-                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-                    try fm.copyItem(at: url, to: dest)
-                    return dest
-                }.value
-                model.banner = "已导出到「文件」App：\(saved.lastPathComponent)"
-            } catch {
-                model.banner = "导出失败：\(error.localizedDescription)"
+    private func performRename() {
+        guard let target = renameTarget else { return }
+        do {
+            _ = try SLDecryptIndex.rename(artifact: target, to: renameText)
+            model.banner = "已重命名产物"
+        } catch {
+            model.banner = "重命名失败：\(error.localizedDescription)"
+        }
+        renameTarget = nil
+        reload()
+    }
+
+    // MARK: - 导入 IPA 解密
+
+    /// IPA 文件导入类型：优先用系统 .ipa UTI，取不到时用通用 data 兜底。
+    private var ipaContentTypes: [UTType] {
+        var types: [UTType] = []
+        if let ipa = UTType(filenameExtension: "ipa") { types.append(ipa) }
+        types.append(.data)
+        return types
+    }
+
+    /// 从文件 App 导入 IPA：先复制到 storeWork 临时区（安全作用域只在读取期间有效），
+    /// 再交给共享的解密 sheet。只认 .ipa 扩展，其它文件直接提示。
+    private func importIPAForDecrypt(_ result: Result<[URL], Error>) async {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            guard url.startAccessingSecurityScopedResource() else {
+                model.banner = "无法读取所选文件"
+                return
             }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let name = url.lastPathComponent
+            guard name.lowercased().hasSuffix(".ipa") else {
+                model.banner = "请选择 .ipa 安装包"
+                return
+            }
+            do {
+                let dir = AppPaths.storeWork.appendingPathComponent("ImportedForDecrypt", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent("\(UUID().uuidString).ipa")
+                try FileManager.default.copyItem(at: url, to: dest)
+                decryptTarget = StoreDecryptTarget(fileURL: dest, displayName: name, isTemporary: true)
+            } catch {
+                model.banner = "导入 IPA 失败：\(error.localizedDescription)"
+            }
+        case .failure(let err):
+            model.banner = "导入 IPA 失败：\(err.localizedDescription)"
         }
     }
+
+    // MARK: - 原生安装
 
     private func nativeInstall(_ url: URL) async {
         // 解密产物是原开发者签名，走原生安装（正版直装通道）
