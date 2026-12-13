@@ -329,6 +329,14 @@ struct MyAppsView: View {
             return
         }
 
+        // 自身包必须保留 LiveProcess.appex（多任务组件），不弹「移除扩展」选择框，
+        // 直接按保留扩展安装。否则用户选了「移除」，装出来的 SLtool 再次缺 appex，
+        // 一点「在新窗口打开」就报"当前安装包里没有多任务组件"。
+        if InstallPipeline.isSelfIPA(inIPA: url) {
+            Task { try? await model.install(ipa: url, stripExtensionsOverride: false) }
+            return
+        }
+
         let count = InstallPipeline.extensionCount(inIPA: url)
         if count > 0 {
             pendingIPA = url

@@ -324,14 +324,17 @@ jobs:
               "$APPEX_DIR" || true
             echo "已单独签名 appex:"
             codesign -dv "$APPEX_DIR" 2>&1 | head -5 || true
-
-            # 续签自愈备份：把 appex 压缩放到 app 根目录（不是 PlugIns），
-            # 这样系统不会把它当第二个扩展扫描，stripExtensions 也删不到。
-            # 老版本曾因 stripExtensions 剥掉自身 appex，且续签从当前 bundle
-            # 复制导致再也补不回来；新包自带备份后，续签时可解压恢复。
-            (cd "Payload/SLtool.app/PlugIns" && zip -q -r -y "../LiveProcessBackup.zip" "LiveProcess.appex")
-            echo "已生成 LiveProcess.appex 备份: $(du -h Payload/SLtool.app/LiveProcessBackup.zip | cut -f1)"
           fi
+
+          # 构建期护栏：自身续签是复制当前 Bundle.main 再签，appex 一旦缺失就
+          # 再也补不回来（旧版本靠随包备份 zip 兜底，代价是 IPA +2.8MB）。
+          # 现在自身签名已不剥扩展（!isSelfSign），这里直接断言产物带齐 appex，
+          # 缺了就让构建失败，而不是把残缺包放出去让用户续签时才发现。
+          if [ ! -f "Payload/SLtool.app/PlugIns/LiveProcess.appex/LiveProcess" ]; then
+            echo "::error::打包产物缺少 LiveProcess.appex/LiveProcess，拒绝产出 IPA"
+            exit 1
+          fi
+          echo "OK: 多任务扩展 LiveProcess.appex 已就位（无随包备份）"
 
           codesign --force --deep --sign - --timestamp=none \
             --entitlements SLtool/Resources/SLtool.entitlements \

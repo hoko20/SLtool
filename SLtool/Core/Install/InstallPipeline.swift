@@ -409,29 +409,25 @@ final class InstallPipeline: ObservableObject {
             }
             let appURL = try findApp(in: unpacked)
 
-            // 续签自愈：老版本自身重签会剥掉 PlugIns/LiveProcess.appex，而
-            // packCurrentBundle 打包的是「当前已缺 appex」的 bundle，越续越缺。
-            // CI 新包已在 app 根目录内置 LiveProcessBackup.zip（不在 PlugIns，
-            // 因此既不会被系统当扩展扫描、也不会被 stripExtensions 删除）。
-            // 这里检测到缺失就解压恢复，让它重新进入后面的标识对齐(4.4)与签名，
-            // 从而补回多任务组件。备份缺失（老包）时静默跳过，不阻断续签主流程。
-            if isSelfSign {
-                await Self.restoreAppExtensionFromBackup(in: appURL)
+            guard var bundle = AppBundle(fileURL: appURL) else {
+                throw SLToolError.message("无法解析 IPA 中的应用")
             }
 
-            // 自身签名绝不能剥离扩展：PlugIns/LiveProcess.appex 是多任务组件，
-            // 剥掉之后「在新窗口打开」永远报"当前安装包里没有多任务组件"，
-            // 而且每次续签自身都会再剥一次 —— 一旦剥掉就再也补不回来
-            // （packCurrentBundle 打包的就是当前已经缺 appex 的 bundle）。
-            if settings.stripExtensions && !isSelfSign {
+            // 自身包绝不能剥离扩展：PlugIns/LiveProcess.appex 是多任务组件，
+            // 剥掉之后「在新窗口打开」永远报"当前安装包里没有多任务组件"。
+            // 关键：从「我的应用」加号导入自身 IPA 重装时 isSelfSign=false，
+            // 之前那条路径会按 stripExtensions 默认值把 appex 剥掉——这正是
+            // 用户重装最新版后仍弹窗的根因。这里按 bundle ID 识别自身包，
+            // 无论走自身续签还是导入重装，都无条件保留扩展。
+            // 自身包基础标识 com.hoko20.SLtool，续签后可能带 .团队ID 后缀。
+            let importedID = bundle.bundleIdentifier
+            let isSelfBundle = importedID == Settings.selfBaseBundleID ||
+                               importedID.hasPrefix(Settings.selfBaseBundleID + ".")
+            if settings.stripExtensions && !isSelfSign && !isSelfBundle {
                 let removed = Self.stripExtensions(at: appURL)
                 if removed > 0 {
                     LogStore.shared.info("已移除 \(removed) 个应用扩展以节省 App ID")
                 }
-            }
-
-            guard var bundle = AppBundle(fileURL: appURL) else {
-                throw SLToolError.message("无法解析 IPA 中的应用")
             }
 
             // 标识改写规则（SideStore 的做法）：
@@ -784,6 +780,18 @@ final class InstallPipeline: ObservableObject {
         return set.count
     }
 
+    /// 判断 IPA 是否为 SLtool 自身包（复用 IPAPreflight 的只读 ZIP 目录解析）。
+    /// 自身包必须保留 LiveProcess.appex（多任务组件），所以导入时不弹「移除扩展」选择框，
+    /// 直接保留扩展安装；perform 里也有 isSelfBundle 兜底，两条路径一致。
+    /// 标识判断与 validateSelfIPA 一致：基础 ID、基础 ID.后缀、团队前缀.基础 ID 三种写法都认。
+    nonisolated static func isSelfIPA(inIPA url: URL) -> Bool {
+        guard let bid = try? IPAPreflight.readBundleID(url) else { return false }
+        let baseID = Settings.selfBaseBundleID
+        return bid == baseID
+            || bid.hasPrefix(baseID + ".")
+            || bid.hasSuffix("." + baseID)
+    }
+
     /// 包结构校验：可执行文件、Bundle ID、最低系统版本
     private static func verify(appURL: URL, bundle: AppBundle) throws {
         guard !bundle.bundleIdentifier.isEmpty else {
@@ -841,36 +849,6 @@ final class InstallPipeline: ObservableObject {
                 try? out.write(to: plistURL, options: .atomic)
                 LogStore.shared.info("扩展标识对齐：\(suffix) → \(expected)")
             }
-        }
-    }
-
-    /// 自身续签时从随包备份恢复多任务扩展。
-    ///
-    /// 背景：早期版本 `stripExtensions` 对自身签名也生效，把 LiveProcess.appex 剥掉；
-    /// 而 `packCurrentBundle` 打包的是当前已缺 appex 的 bundle，导致续签链无法补回。
-    /// CI 现在把 appex 压缩成 app 根目录下的 LiveProcessBackup.zip（不在 PlugIns，
-    /// 因此系统不会当它扩展扫描、stripExtensions 也删不到）。这里检测到 PlugIns 下
-    /// 缺 appex 就解压恢复，让后续 4.4 标识对齐与 5. 签名把它一并处理。
-    /// 失败一律静默——多任务不可用不该阻断自身续签的主流程。
-    private static func restoreAppExtensionFromBackup(in appURL: URL) async {
-        let plugins = appURL.appendingPathComponent("PlugIns", isDirectory: true)
-        let appex = plugins.appendingPathComponent("LiveProcess.appex", isDirectory: true)
-        if FileManager.default.fileExists(atPath: appex.path) { return }
-
-        let backup = appURL.appendingPathComponent("LiveProcessBackup.zip")
-        guard FileManager.default.fileExists(atPath: backup.path) else {
-            LogStore.shared.warn("未找到 LiveProcess.appex 备份，多任务组件不可用（请用官方完整包重装一次）")
-            return
-        }
-        do {
-            try await PipelineIO.unzip(backup, to: plugins)
-            if FileManager.default.fileExists(atPath: appex.path) {
-                LogStore.shared.info("已从备份恢复 LiveProcess.appex（续签自愈）")
-            } else {
-                LogStore.shared.warn("备份已解压但 LiveProcess.appex 仍缺失")
-            }
-        } catch {
-            LogStore.shared.warn("恢复 LiveProcess.appex 失败：\(error.localizedDescription)")
         }
     }
 
