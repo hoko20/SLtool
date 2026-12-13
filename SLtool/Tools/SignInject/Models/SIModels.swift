@@ -68,6 +68,48 @@ enum SILoadMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - LCSign 对齐：导出格式 / 游戏模式
+
+/// 打包导出格式。IPA 走完整签名；TIPA 是免签包（保留原始签名/未签名状态直接打包，
+/// 供越狱或 TrollStore 等环境使用），不消耗证书与描述文件。
+enum SIExportFormat: String, Codable, CaseIterable, Identifiable {
+    case ipa
+    case tipa
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ipa: return "IPA"
+        case .tipa: return "TIPA"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .ipa: return "签名后打包，可直接安装"
+        case .tipa: return "免签打包，供越狱 / TrollStore 使用"
+        }
+    }
+}
+
+/// 游戏模式声明（对齐 LCSign 的「保持原始设置 / 开启 / 关闭」）。
+enum SIGameMode: String, Codable, CaseIterable, Identifiable {
+    case keep
+    case on
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .keep: return "保持原始设置"
+        case .on: return "开启"
+        case .off: return "关闭"
+        }
+    }
+}
+
 // MARK: - 项目内 dylib 配置
 
 /// 一个待注入的 dylib。文件实体放在 Dylibs/ 下，各项目只存引用。
@@ -154,6 +196,26 @@ struct SIProject: Codable, Identifiable, Hashable {
     var profileID: UUID?
     /// 是否移除 PlugIns 下的扩展（省 App ID 名额）
     var removeExtensions: Bool = false
+
+    // MARK: - LCSign 对齐：信息改写类配置（全部真实落地，非占位开关）
+
+    /// 开启文件访问：Info.plist UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace
+    var enableFileAccess: Bool = false
+    /// 移除应用跳转：删除 Info.plist 的 CFBundleURLTypes
+    var removeURLSchemes: Bool = false
+    /// 修复深色图标：Info.plist UIDesignRequiresCompatibility = true（禁 iOS18 图标自动深色）
+    var fixDarkIcon: Bool = false
+    /// 移除 Watch：删除 Watch/ 与 WatchPlaceholder 目录
+    var removeWatch: Bool = false
+    /// 新导入的插件排在最前（仅影响导入时的 order 赋值）
+    var newDylibFirst: Bool = false
+    /// 游戏模式声明：keep=保持原始 / on=GCSupportsGameMode=true / off=false
+    var gameMode: SIGameMode = .keep
+    /// 最低系统版本：空=保持原始，否则写入 MinimumOSVersion
+    var minOSVersion: String = ""
+    /// 导出格式：签名 IPA / 免签 TIPA
+    var exportFormat: SIExportFormat = .ipa
+
     var createdAt: Date = Date()
     var modifiedAt: Date = Date()
     /// Projects/<id>/signed.ipa
@@ -261,6 +323,13 @@ enum SIPaths {
     }
     static func signedIPA(_ id: UUID) -> URL {
         projectDir(id).appendingPathComponent("signed.ipa")
+    }
+    static func signedTIPA(_ id: UUID) -> URL {
+        projectDir(id).appendingPathComponent("signed.tipa")
+    }
+    /// 按导出格式返回产物路径
+    static func output(for id: UUID, format: SIExportFormat) -> URL {
+        format == .tipa ? signedTIPA(id) : signedIPA(id)
     }
     static func icon(_ id: UUID) -> URL {
         projectDir(id).appendingPathComponent("icon.png")

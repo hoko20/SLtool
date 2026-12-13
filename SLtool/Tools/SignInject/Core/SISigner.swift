@@ -101,24 +101,31 @@ final class SISigner: ObservableObject {
             try await Self.inject(activeDylibs, appURL: appURL)
         }
 
-        // 4. 签名
-        advance(.sign, "正在签名…")
-        switch project.signingSource {
-        case .imported:
-            try await signWithImported(project: project, workspace: workspace, appURL: appURL)
-        case .sltool:
-            try await SISltoolFallback.sign(appURL: appURL, project: project)
-        }
+        // 4. 签名。TIPA 免签打包：跳过签名，并剥掉已失效的旧签名，
+        //    供越狱 / TrollStore 等环境自行签名或直接使用。
+        if project.exportFormat == .ipa {
+            advance(.sign, "正在签名…")
+            switch project.signingSource {
+            case .imported:
+                try await signWithImported(project: project, workspace: workspace, appURL: appURL)
+            case .sltool:
+                try await SISltoolFallback.sign(appURL: appURL, project: project)
+            }
 
-        // 4.5 备用：签名完成后再用 SLtool 自身证书重签一次
-        if workspace.index.useSLtoolResign, project.signingSource != .sltool {
-            advance(.sign, "备用：用 SLtool 自身证书重签…")
-            try await SISltoolFallback.sign(appURL: appURL, project: project)
+            // 4.5 备用：签名完成后再用 SLtool 自身证书重签一次
+            if workspace.index.useSLtoolResign, project.signingSource != .sltool {
+                advance(.sign, "备用：用 SLtool 自身证书重签…")
+                try await SISltoolFallback.sign(appURL: appURL, project: project)
+            }
+        } else {
+            advance(.sign, "TIPA 免签：移除旧签名…")
+            Self.stripSignature(in: appURL)
         }
 
         // 5. 打包
-        advance(.package, "打包 IPA…")
-        let output = SIPaths.signedIPA(project.id)
+        let format = project.exportFormat
+        advance(.package, format == .tipa ? "打包 TIPA…" : "打包 IPA…")
+        let output = SIPaths.output(for: project.id, format: format)
         if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
         try await Task.detached(priority: .userInitiated) {
             try fm.zipItem(at: unpacked, to: output, shouldKeepParent: false)
@@ -128,12 +135,29 @@ final class SISigner: ObservableObject {
         }
 
         workspace.updateProject({ p in
-            p.lastOutputIPA = "signed.ipa"
+            p.lastOutputIPA = output.lastPathComponent
             p.lastSignedAt = Date()
             p.lastError = nil
         }, id: project.id)
-        LogStore.shared.info("[SignInject] 签名完成 \(project.effectiveName)")
+        LogStore.shared.info("[SignInject] \(format.title) 打包完成 \(project.effectiveName)")
         return output
+    }
+
+    /// TIPA 免签：删除 app bundle 上的签名产物。注入/改写 Mach-O 后旧签名必然失效，
+    /// 留着反而可能让越狱环境误判；删掉后由目标环境自行签名或用 TrollStore 安装。
+    private static func stripSignature(in appURL: URL) {
+        let fm = FileManager.default
+        let plugins = appURL.appendingPathComponent("PlugIns", isDirectory: true)
+        var candidates: [URL] = [appURL]
+        if let entries = try? fm.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil) {
+            candidates.append(contentsOf: entries.filter { $0.pathExtension.lowercased() == "appex" })
+        }
+        for bundle in candidates {
+            let codeSig = bundle.appendingPathComponent("_CodeSignature", isDirectory: true)
+            if fm.fileExists(atPath: codeSig.path) { try? fm.removeItem(at: codeSig) }
+            let embedded = bundle.appendingPathComponent("embedded.mobileprovision")
+            if fm.fileExists(atPath: embedded.path) { try? fm.removeItem(at: embedded) }
+        }
     }
 
     // MARK: - 独立证书签名
@@ -209,12 +233,66 @@ final class SISigner: ObservableObject {
         if !project.build.isEmpty {
             info["CFBundleVersion"] = project.build
         }
+
+        // ---- LCSign 对齐：信息改写类开关，全部落到 Info.plist ----
+
+        // 开启文件访问：在「文件」App 直接访问应用文档
+        if project.enableFileAccess {
+            info["UIFileSharingEnabled"] = true
+            info["LSSupportsOpeningDocumentsInPlace"] = true
+        } else {
+            info.removeValue(forKey: "UIFileSharingEnabled")
+            info.removeValue(forKey: "LSSupportsOpeningDocumentsInPlace")
+        }
+
+        // 移除应用跳转：删掉 CFBundleURLTypes，避免自签 App 抢占已装应用的 URL Scheme
+        if project.removeURLSchemes {
+            info.removeValue(forKey: "CFBundleURLTypes")
+        }
+
+        // 修复深色图标：禁掉 iOS 18 的图标自动深色/浅色变体切换
+        if project.fixDarkIcon {
+            info["UIDesignRequiresCompatibility"] = true
+        }
+
+        // 游戏模式声明
+        switch project.gameMode {
+        case .keep: break
+        case .on: info["GCSupportsGameMode"] = true
+        case .off: info["GCSupportsGameMode"] = false
+        }
+
+        // 最低系统版本：仅当用户指定时覆盖
+        if !project.minOSVersion.isEmpty {
+            info["MinimumOSVersion"] = project.minOSVersion
+        }
+
         let out = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try out.write(to: plistURL, options: .atomic)
 
         // 主程序改名后，扩展标识要保持「主 id + 后缀」前缀关系，否则 installd 拒绝。
         if !project.effectiveBundleID.isEmpty {
             alignExtensions(in: appURL, hostID: project.effectiveBundleID)
+        }
+
+        // 移除 Watch：删除 Watch App 与 WatchPlaceholder 目录
+        if project.removeWatch {
+            Self.removeWatch(in: appURL)
+        }
+    }
+
+    /// 删除 Watch 相关目录。iOS 主 App 里的 Watch 内容通常是：
+    /// - Watch/          （Watch App 的二进制与资源）
+    /// - WatchPlaceholder/ （仅占位，无实体 Watch App 时用）
+    /// 删掉不影响主 App 启动，反而能省体积、避免 Watch 配对校验。
+    private static func removeWatch(in appURL: URL) {
+        let fm = FileManager.default
+        for name in ["Watch", "WatchPlaceholder"] {
+            let dir = appURL.appendingPathComponent(name, isDirectory: true)
+            if fm.fileExists(atPath: dir.path) {
+                try? fm.removeItem(at: dir)
+                LogStore.shared.info("[SignInject] 已移除 \(name) 目录")
+            }
         }
     }
 

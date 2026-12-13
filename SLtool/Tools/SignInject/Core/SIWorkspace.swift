@@ -119,8 +119,52 @@ final class SIWorkspace: ObservableObject {
 
     func outputURL(_ project: SIProject) -> URL? {
         guard project.isSigned else { return nil }
-        let url = SIPaths.signedIPA(project.id)
+        let url = SIPaths.output(for: project.id, format: project.exportFormat)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 读取源 IPA 主二进制依赖的 dylib 列表（对齐 LCSign「主二进制依赖」卡片）。
+    /// 解包源 IPA 到临时目录，从主可执行文件读 LC_LOAD_DYLIB，读完即删临时目录。
+    func readDependencies(project: SIProject) async -> [String] {
+        let fm = FileManager.default
+        let src = SIPaths.sourceIPA(project.id)
+        guard fm.fileExists(atPath: src.path) else { return [] }
+        let tmp = SIPaths.work.appendingPathComponent("deps-\(project.id.uuidString)", isDirectory: true)
+        try? fm.removeItem(at: tmp)
+        defer { try? fm.removeItem(at: tmp) }
+        do {
+            try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+            try await Task.detached(priority: .userInitiated) {
+                try fm.unzipItem(at: src, to: tmp)
+            }.value
+            guard let app = await Self.findApp(in: tmp),
+                  let exec = Self.mainExecutable(in: app) else { return [] }
+            var outBuf = [CChar](repeating: 0, count: 64 * 1024)
+            let rc = exec.path.withCString { si_list_dylibs($0, &outBuf, Int32(outBuf.count)) }
+            guard rc == 0 else { return [] }
+            return String(cString: outBuf)
+                .split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        } catch {
+            return []
+        }
+    }
+
+    private static func mainExecutable(in appURL: URL) -> URL? {
+        guard let data = try? Data(contentsOf: appURL.appendingPathComponent("Info.plist")),
+              let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              let name = info["CFBundleExecutable"] as? String else { return nil }
+        let exec = appURL.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: exec.path) ? exec : nil
+    }
+
+    private static func findApp(in directory: URL) async -> URL? {
+        let fm = FileManager.default
+        guard let subs = try? fm.subpathsOfDirectory(atPath: directory.path) else { return nil }
+        for sub in subs where sub.hasSuffix(".app") && !sub.contains(".app/") {
+            let url = directory.appendingPathComponent(sub)
+            if fm.fileExists(atPath: url.appendingPathComponent("Info.plist").path) { return url }
+        }
+        return nil
     }
 
     // MARK: - dylib
