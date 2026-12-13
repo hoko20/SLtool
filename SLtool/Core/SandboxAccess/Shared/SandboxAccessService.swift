@@ -39,9 +39,9 @@ enum SandboxAccessService {
     /// 探测 Siri Shortcuts 服务（阻塞数秒，调用方放后台线程）。
     static func probeHotdogService() -> (state: Int, seconds: TimeInterval, detail: String?) {
         var seconds: TimeInterval = 0
-        var detail: String?
+        var detail: NSString?
         let state = SLCrossAppAccess.probeHotdogService(&seconds, detail: &detail)
-        return (state, seconds, detail)
+        return (state, seconds, detail as String?)
     }
 
     static func setHotdogCarrier(url: URL) -> Bool {
