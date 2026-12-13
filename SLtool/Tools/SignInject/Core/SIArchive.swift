@@ -78,37 +78,32 @@ enum SIArchive {
         }
     }
 
-    // MARK: - gzip (Compression framework, zlib 解码自动识别 gzip 头)
+    // MARK: - gzip (Compression framework 的 COMPRESSION_GZIP 算法)
 
     private static func gunzip(_ data: Data) -> Data? {
-        let block = 64 * 1024
-        var output = Data()
-        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: block)
-        defer { dst.deallocate() }
-
-        return data.withUnsafeBytes { raw -> Data? in
-            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            var stream = compression_stream(
-                dst_ptr: dst, dst_size: block,
-                src_ptr: UnsafeMutablePointer(mutating: base), src_size: data.count,
-                state: nil, status: COMPRESSION_STATUS_OK, flags: 0
-            )
-            guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ALGORITHM_ZLIB) != COMPRESSION_STATUS_ERROR else {
-                return nil
+        // data.tar.gz 是 gzip 容器，必须用 COMPRESSION_GZIP（zlib 算法不认 gzip 头）。
+        // 用一次性 decode_buffer，避免手写 stream 在输出超 64KB 时 src 指针越界。
+        // 输出上限先给压缩体积的 8 倍，不够再翻倍重试，最多 4 次。
+        var capacity = max(data.count * 8, 64 * 1024)
+        for _ in 0..<4 {
+            var output = [UInt8](repeating: 0, count: capacity)
+            let written = output.withUnsafeMutableBytes { dst -> Int in
+                data.withUnsafeBytes { src -> Int in
+                    guard let dp = dst.baseAddress, let sp = src.baseAddress else { return 0 }
+                    return compression_decode_buffer(dp, capacity, sp, data.count,
+                                                     nil, COMPRESSION_GZIP)
+                }
             }
-            defer { compression_stream_destroy(&stream) }
-
-            while true {
-                let status = compression_stream_process(&stream, 0)
-                let produced = block - stream.dst_size
-                if produced > 0 { output.append(dst, count: produced) }
-                if status == COMPRESSION_STATUS_END { return output }
-                if status == COMPRESSION_STATUS_ERROR { return nil }
-                if stream.src_size == 0 && produced == 0 { return nil }
-                stream.dst_ptr = dst
-                stream.dst_size = block
+            if written > 0 && written < capacity {
+                return Data(output[0..<written])
             }
+            if written >= capacity {
+                capacity *= 4
+                continue
+            }
+            return nil
         }
+        return nil
     }
 
     // MARK: - helper
