@@ -15,9 +15,19 @@ final class SISigner: ObservableObject {
     @Published private(set) var detail: String = ""
     @Published private(set) var running = false
     @Published var errorText: String?
+    /// 本次签名过程的结构化日志，供过程页实时展示（对齐 LCSign）。
+    @Published private(set) var logs: [SILogEntry] = []
 
     private var entryBusy = false
+    private var logStart = Date()
     private init() {}
+
+    /// 记录一条带耗时的日志。elapsed 为距本次任务开始的秒数。
+    private func log(_ category: SILogCategory, _ message: String) {
+        let elapsed = Date().timeIntervalSince(logStart)
+        let line = String(format: "%.1fs", elapsed)
+        logs.append(SILogEntry(time: Date(), category: category, message: "\(message)  (\(line))"))
+    }
 
     // MARK: - 对外入口
 
@@ -38,6 +48,14 @@ final class SISigner: ObservableObject {
     /// 签名后安装到设备。复用 SLtool 的配对文件与本地隧道（只读）。
     func signAndInstall(project: SIProject, workspace: SIWorkspace) async throws {
         let ipa = try await sign(project: project, workspace: workspace)
+        try await installIPA(ipa, bundleID: project.effectiveBundleID)
+    }
+
+    /// 把一个已签好的 IPA 安装到设备。供签名过程页完成后单独点「安装」复用。
+    func installIPA(_ ipa: URL, bundleID: String) async throws {
+        guard !running else { throw SIError.message("签名进行中，请等它结束") }
+        running = true
+        defer { running = false }
         advance(.install, "准备设备通道…")
 
         guard let pairing = PairingService.shared.current else {
@@ -56,8 +74,9 @@ final class SISigner: ObservableObject {
             try Data(contentsOf: ipa)
         }.value
         advance(.install, "安装中…")
-        try await DeviceService.shared.install(ipaData: data, bundleID: project.effectiveBundleID)
-        LogStore.shared.info("[SignInject] 安装完成 \(project.effectiveBundleID)")
+        try await DeviceService.shared.install(ipaData: data, bundleID: bundleID)
+        log(.system, "安装完成 \(bundleID)")
+        LogStore.shared.info("[SignInject] 安装完成 \(bundleID)")
     }
 
     // MARK: - 主流程
@@ -67,6 +86,10 @@ final class SISigner: ObservableObject {
         guard workspace.sourceExists(project) else {
             throw SIError.message("源 IPA 已丢失（可能清理过缓存），请重新导入")
         }
+        log(.system, "任务 打包签名")
+        log(.system, "项目 \(project.effectiveName)")
+        log(.system, "包名 \(project.effectiveBundleID)")
+        log(.system, "版本 \(project.version.isEmpty ? "沿用原值" : project.version)")
 
         let work = SIPaths.work.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
@@ -81,6 +104,7 @@ final class SISigner: ObservableObject {
         guard let appURL = await Self.findApp(in: unpacked) else {
             throw SIError.message("IPA 结构不正确（缺少 Payload/*.app）")
         }
+        log(.ipa, "解包完成，找到 \(appURL.lastPathComponent)")
 
         // 2. 改配置
         advance(.configure, "改写应用配置…")
@@ -99,6 +123,9 @@ final class SISigner: ObservableObject {
         } else if !activeDylibs.isEmpty {
             advance(.inject, "注入 \(activeDylibs.count) 个 dylib…")
             try await Self.inject(activeDylibs, appURL: appURL)
+        }
+        if project.dylibs.isEmpty || activeDylibs.isEmpty {
+            log(.injector, "没有启用的插件，跳过注入")
         }
 
         // 4. 签名。三种出口（统一以 effectiveExportFormat 判断，避免 UI/产物不一致）：
@@ -136,9 +163,12 @@ final class SISigner: ObservableObject {
         try await Task.detached(priority: .userInitiated) {
             try fm.zipItem(at: unpacked, to: output, shouldKeepParent: false)
         }.value
-        guard (try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 > 0 else {
+        let outSize = (try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard outSize > 0 else {
             throw SIError.message("打包结果为空，请重试")
         }
+        log(.ipa, "打包完成 \(output.lastPathComponent)（\(outSize / 1024) KB）")
+        log(.system, "全部完成")
 
         workspace.updateProject({ p in
             p.lastOutputIPA = output.lastPathComponent
@@ -182,6 +212,7 @@ final class SISigner: ObservableObject {
         guard !cert.isExpired else {
             throw SIError.message("证书 \(cert.subject) 已于 \(SICertificate.dateText(cert.expiry)) 过期，请导入当前有效的证书")
         }
+        log(.signer, "证书 \(cert.teamName.isEmpty ? cert.subject : cert.teamName)")
 
         let p12 = try await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: SIPaths.p12(cert.p12File))
@@ -203,6 +234,7 @@ final class SISigner: ObservableObject {
             }
             profileRecord = first
         }
+        log(.signer, "描述文件 \(profileRecord.name)")
 
         let profileData = try await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: SIPaths.profile(profileRecord.file))
@@ -468,6 +500,9 @@ final class SISigner: ObservableObject {
         entryBusy = true
         running = true
         errorText = nil
+        logStart = Date()
+        logs = []
+        log(.system, "新任务开始")
     }
 
     private func end() {
@@ -480,6 +515,14 @@ final class SISigner: ObservableObject {
     private func advance(_ next: SIStage, _ text: String) {
         stage = next
         detail = text
+        let category: SILogCategory
+        switch next {
+        case .unpack, .package: category = .ipa
+        case .configure, .inject: category = .injector
+        case .sign: category = .signer
+        case .install: category = .system
+        }
+        log(category, text.replacingOccurrences(of: "…", with: ""))
         LogStore.shared.info("[SignInject][\(next.title)] \(text)")
     }
 

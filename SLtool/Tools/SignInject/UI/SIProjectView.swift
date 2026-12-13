@@ -13,10 +13,12 @@ struct SIProjectView: View {
     @State private var showDylibPicker = false
     @State private var showDylibFileManager = false
     @State private var showEdit = false
-    @State private var showInfo = false
+    @State private var infoExpanded = false
     @State private var showCrashInfo = false
     @State private var confirmSign = false
     @State private var confirmInstall = false
+    @State private var showProcess = false
+    @State private var processKind: SISignProcessKind = .sign
     @State private var toast: String?
     @State private var showMinOSAlert = false
     @State private var editMinOS = ""
@@ -128,8 +130,13 @@ struct SIProjectView: View {
             .ignoresSafeArea()
         }
         .sheet(isPresented: $showCrashInfo) { crashInfoSheet }
-        .sheet(isPresented: $showInfo) { infoSheet }
         .sheet(isPresented: $showEdit) { editSheet }
+        .fullScreenCover(isPresented: $showProcess) {
+            if let project {
+                SISignProcessView(signer: signer, workspace: workspace, project: project,
+                                  kind: processKind) { showProcess = false }
+            }
+        }
         .alert("最低系统版本", isPresented: $showMinOSAlert) {
             TextField("例如 15.0", text: $editMinOS)
                 .keyboardType(.decimalPad)
@@ -360,10 +367,10 @@ struct SIProjectView: View {
 
                 if project.dylibs.isEmpty {
                     VStack(spacing: 7) {
-                        Image(systemName: "circlebadge.2")
+                        Image(systemName: "puzzlepiece.extension")
                             .font(.system(size: 26, weight: .light))
                             .foregroundStyle(SIPalette.tertiary)
-                        Text("还没有插件。点「添加」导入 .dylib 或 zip/deb 包。")
+                        Text("还没有插件。点右上角 + 导入 .dylib 或 zip/deb 包。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(SIPalette.secondary)
                             .multilineTextAlignment(.center)
@@ -383,9 +390,10 @@ struct SIProjectView: View {
         let exists = workspace.dylibExists(ref)
         return HStack(spacing: 9) {
             ZStack {
-                Circle().fill(exists ? SIPalette.celadonSoft : SIPalette.fill)
-                Image(systemName: exists ? "circlebadge.2.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(exists ? SIPalette.celadonSoft : SIPalette.fill)
+                Image(systemName: exists ? "puzzlepiece.extension.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(exists ? SIPalette.celadon : SIPalette.danger)
             }
             .frame(width: 30, height: 30)
@@ -573,76 +581,129 @@ struct SIProjectView: View {
                     }
                 }
 
-                if workspace.index.certificates.isEmpty && workspace.index.profiles.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "key.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(SIPalette.secondary)
-                        Text("还没有证书。到「选择 → 签名证书」导入 P12 与描述文件。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(SIPalette.secondary)
+                // 两个 tab：导入的证书 / SLtool 自身证书
+                Picker("签名来源", selection: Binding(
+                    get: { project.signingSource },
+                    set: { v in update { p in p.signingSource = v; if v == .sltool { p.configOnlyNoSign = false } } }
+                )) {
+                    ForEach(SISigningSource.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+
+                if project.signingSource == .imported {
+                    // 导入的证书：列表选择，首项「仅修改配置不签名」，其后自动匹配 + 证书列表
+                    certList(project)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.badge.key.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(SIPalette.celadon)
+                            Text("使用 SLtool 账号证书签名")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(SIPalette.ink)
+                        }
+                        Text(project.signingSource.detail)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(SIPalette.tertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } else {
-                    Picker("签名来源", selection: Binding(
-                        get: { project.signingSource },
-                        set: { v in update { $0.signingSource = v } }
+                    .padding(11)
+                    .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+            }
+        }
+    }
+
+    /// 证书选择列表：首项「仅修改配置不签名」，然后「自动匹配」与各证书，选中打勾。
+    private func certList(_ project: SIProject) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            signOptionRow(icon: "slider.horizontal.3",
+                          title: "仅修改配置（不签名）",
+                          subtitle: "只改写配置与装配插件，导出未签名 IPA",
+                          selected: project.configOnlyNoSign) {
+                update { $0.configOnlyNoSign = true }
+            }
+
+            signOptionRow(icon: "sparkles",
+                          title: "自动匹配证书",
+                          subtitle: "由签名引擎按 Bundle ID 选证书与描述文件",
+                          selected: !project.configOnlyNoSign && project.certificateID == nil) {
+                update { p in p.configOnlyNoSign = false; p.certificateID = nil }
+            }
+
+            ForEach(workspace.index.certificates) { cert in
+                signOptionRow(icon: "key.fill",
+                              title: cert.teamName.isEmpty ? cert.subject : cert.teamName,
+                              subtitle: "\(cert.subject) · \(SICertificate.dateText(cert.expiry))",
+                              selected: !project.configOnlyNoSign && project.certificateID == cert.id) {
+                    update { p in p.configOnlyNoSign = false; p.certificateID = cert.id }
+                }
+            }
+
+            // 描述文件：独立一行，避免与证书行都显示「自动匹配」造成重复
+            if !project.configOnlyNoSign && !workspace.index.profiles.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.badge.gearshape.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(SIPalette.secondary)
+                        .frame(width: 18)
+                    Text("描述文件")
+                        .font(.system(size: 12))
+                        .foregroundStyle(SIPalette.secondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { project.profileID?.uuidString ?? "" },
+                        set: { v in update { $0.profileID = UUID(uuidString: v) } }
                     )) {
-                        ForEach(SISigningSource.allCases) { Text($0.title).tag($0) }
+                        Text("自动匹配").tag("")
+                        ForEach(workspace.index.profiles) { profile in
+                            Text(profile.name).tag(profile.id.uuidString)
+                        }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
+                    .font(.system(size: 11.5))
+                    .tint(SIPalette.celadon)
+                }
+                .padding(.vertical, 8)
+                .overlay(alignment: .top) { Rectangle().fill(SIPalette.hairline).frame(height: 0.6) }
+            }
+        }
+        .padding(11)
+        .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
 
-                    if project.signingSource == .imported {
-                        certPicker(project)
-                        profilePicker(project)
-                    }
-                    Text(project.signingSource.detail)
-                        .font(.system(size: 10.5))
+    private func signOptionRow(icon: String, title: String, subtitle: String,
+                               selected: Bool, onTap: @escaping () -> Void) -> some View {
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 19))
+                    .foregroundStyle(selected ? SIPalette.celadon : SIPalette.tertiary)
+                ZStack {
+                    Circle().fill(SIPalette.card)
+                    Image(systemName: icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(selected ? SIPalette.celadon : SIPalette.secondary)
+                }
+                .frame(width: 28, height: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(SIPalette.ink)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10))
                         .foregroundStyle(SIPalette.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
+                Spacer(minLength: 0)
             }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
-    }
-
-    private func certPicker(_ project: SIProject) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "key.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(SIPalette.secondary)
-                .frame(width: 18)
-            Picker("签名证书", selection: Binding(
-                get: { project.certificateID?.uuidString ?? "" },
-                set: { v in update { $0.certificateID = UUID(uuidString: v) } }
-            )) {
-                Text("自动匹配").tag("")
-                ForEach(workspace.index.certificates) { cert in
-                    Text("\(cert.subject) · \(SICertificate.dateText(cert.expiry))").tag(cert.id.uuidString)
-                }
-            }
-            .pickerStyle(.menu)
-            .font(.system(size: 12))
-        }
-    }
-
-    private func profilePicker(_ project: SIProject) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "doc.badge.gearshape.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(SIPalette.secondary)
-                .frame(width: 18)
-            Picker("描述文件", selection: Binding(
-                get: { project.profileID?.uuidString ?? "" },
-                set: { v in update { $0.profileID = UUID(uuidString: v) } }
-            )) {
-                Text("自动匹配").tag("")
-                ForEach(workspace.index.profiles) { profile in
-                    Text("\(profile.name) · \(profile.bundleIdentifier)").tag(profile.id.uuidString)
-                }
-            }
-            .pickerStyle(.menu)
-            .font(.system(size: 12))
-        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) { Rectangle().fill(SIPalette.hairline).frame(height: 0.6) }
     }
 
     // MARK: - 主二进制信息卡
@@ -655,79 +716,112 @@ struct SIProjectView: View {
                 HStack {
                     SISection(title: "主二进制信息")
                     Spacer()
-                    Button { showInfo = true } label: {
-                        Text("详情")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadon)
+                    Button { withAnimation { infoExpanded.toggle() } } label: {
+                        HStack(spacing: 3) {
+                            Text(infoExpanded ? "收起" : "展开")
+                            Image(systemName: infoExpanded ? "chevron.up" : "chevron.down")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SIPalette.celadon)
                     }
                     .buttonStyle(.plain)
                 }
-                infoRow("Bundle ID", project.effectiveBundleID, mono: true)
-                infoRow("显示名称", project.effectiveName)
-                infoRow("版本", project.version.isEmpty ? "沿用原值" : project.version)
-                infoRow("构建号", project.build.isEmpty ? "沿用原值" : project.build, divider: false)
+
+                if infoExpanded {
+                    infoRow("原始包名", project.originalBundleID.isEmpty ? "—" : project.originalBundleID, mono: true)
+                    infoRow("当前包名", project.effectiveBundleID, mono: true)
+                    infoRow("显示名称", project.effectiveName)
+                    infoRow("版本", project.version.isEmpty ? "沿用原值" : project.version)
+                    infoRow("构建号", project.build.isEmpty ? "沿用原值" : project.build)
+                    infoRow("插件", "\(project.dylibs.count) 个（启用 \(project.dylibs.filter { $0.enabled }.count)）")
+                    infoRow("加载方式", project.useLoadControl ? "LoadControl" : "经典注入")
+                    infoRow("崩溃自愈", project.crashSelfHeal ? "开启" : "关闭")
+                    infoRow("签名来源", project.signingSource.title)
+                    infoRow("备用重签", workspace.index.useSLtoolResign ? "开启" : "关闭")
+                    infoRow("创建时间", Self.dateText(project.createdAt), divider: false)
+
+                    Button {
+                        showIPAImport = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.arrow.down")
+                            Text("重新导入 IPA（替换源文件）")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .foregroundStyle(SIPalette.celadon)
+                        .background(SIPalette.celadonSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 6)
+                }
             }
         }
     }
 
-    /// 主二进制依赖列表（对齐 LCSign）：默认展开前若干条，可收起 / 展开全部 / 刷新。
-    private static let depsCollapsedLimit = 8
-
+    /// 主二进制依赖列表（对齐 LCSign）：默认完全折叠，点「展开」才读取并显示。
     private func dependenciesCard(_ project: SIProject) -> some View {
-        let visible = depsExpanded ? dependencies : Array(dependencies.prefix(Self.depsCollapsedLimit))
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 SISection(title: "主二进制依赖", subtitle: depsLoaded ? "\(dependencies.count)" : nil)
                 Spacer()
-                if depsLoaded {
-                    Button { withAnimation { depsExpanded.toggle() } } label: {
-                        Text(depsExpanded ? "收起" : "展开")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(SIPalette.celadon)
+                Button {
+                    withAnimation {
+                        depsExpanded.toggle()
+                        if depsExpanded && !depsLoaded { loadDependencies(project) }
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(depsExpanded ? "收起" : "展开")
+                        Image(systemName: depsExpanded ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SIPalette.celadon)
                 }
+                .buttonStyle(.plain)
             }
 
-            if depsLoaded {
-                if dependencies.isEmpty {
-                    Text("未读取到动态库依赖（可能无 LC_LOAD_DYLIB 或源文件已丢失）")
-                        .font(.system(size: 11))
-                        .foregroundStyle(SIPalette.secondary)
-                } else {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(visible, id: \.self) { dep in
-                            HStack(spacing: 6) {
-                                Image(systemName: "link")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(SIPalette.tertiary)
-                                Text(dep)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(SIPalette.ink)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .textSelection(.enabled)
+            if depsExpanded {
+                if depsLoaded {
+                    if dependencies.isEmpty {
+                        Text("未读取到动态库依赖（可能无 LC_LOAD_DYLIB 或源文件已丢失）")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SIPalette.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(dependencies, id: \.self) { dep in
+                                HStack(spacing: 6) {
+                                    Image(systemName: "link")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(SIPalette.tertiary)
+                                    Text(dep)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(SIPalette.ink)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .textSelection(.enabled)
+                                }
                             }
                         }
-                        if !depsExpanded && dependencies.count > Self.depsCollapsedLimit {
-                            Button { withAnimation { depsExpanded = true } } label: {
-                                Text("展开全部 \(dependencies.count) 条")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(SIPalette.celadon)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 2)
-                        }
+                        .padding(10)
+                        .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .padding(10)
-                    .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取依赖…").font(.system(size: 11)).foregroundStyle(SIPalette.secondary)
+                    }
+                    .padding(.vertical, 4)
                 }
             }
         }
         .padding(.bottom, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(SIPalette.hairline).frame(height: 0.6) }
-        .task {
-            guard !depsLoaded else { return }
+    }
+
+    private func loadDependencies(_ project: SIProject) {
+        Task {
             let list = await workspace.readDependencies(project: project)
             await MainActor.run { dependencies = list; depsLoaded = true }
         }
@@ -761,23 +855,10 @@ struct SIProjectView: View {
         let title = isTipa ? "打包 TIPA" : (configOnly ? "仅修改配置（不签名）" : "签名并安装")
         let symbol = isTipa ? "shippingbox" : (configOnly ? "slider.horizontal.3" : "signature")
         let installFlow = !isTipa && !configOnly
+        // 主按钮即「签名并安装」，已含安装；去掉旁边重复的「只签名不安装」下载图标。
         return SIBottomBar {
-            HStack(spacing: 10) {
-                SIPrimaryButton(title: title, systemImage: symbol, loading: signer.running) {
-                    if installFlow { confirmInstall = true } else { confirmSign = true }
-                }
-                // 仅正常签名时给「只签名不安装」快捷入口，描边图标、无白色圆底
-                if installFlow {
-                    Button { confirmSign = true } label: {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadon)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(signer.running)
-                }
+            SIPrimaryButton(title: title, systemImage: symbol, loading: signer.running) {
+                if installFlow { confirmInstall = true } else { confirmSign = true }
             }
         }
     }
@@ -856,48 +937,6 @@ struct SIProjectView: View {
         withAnimation { toast = "已保存，重新打包后生效" }
     }
 
-    private var infoSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("应用信息")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(SIPalette.ink)
-            if let project {
-                infoRow("原始包名", project.originalBundleID.isEmpty ? "—" : project.originalBundleID, mono: true)
-                infoRow("当前包名", project.effectiveBundleID, mono: true)
-                infoRow("版本", project.version.isEmpty ? "沿用原值" : project.version)
-                infoRow("构建号", project.build.isEmpty ? "沿用原值" : project.build)
-                infoRow("插件", "\(project.dylibs.count) 个（启用 \(project.dylibs.filter { $0.enabled }.count)）")
-                infoRow("加载方式", project.useLoadControl ? "LoadControl" : "经典注入")
-                if project.useLoadControl {
-                    infoRow("崩溃自愈", project.crashSelfHeal ? "开启" : "关闭")
-                }
-                infoRow("签名来源", project.signingSource.title)
-                infoRow("备用重签", workspace.index.useSLtoolResign ? "开启" : "关闭")
-                infoRow("创建时间", Self.dateText(project.createdAt))
-                Button {
-                    showInfo = false
-                    showIPAImport = true
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "square.and.arrow.down")
-                        Text("重新导入 IPA（替换源文件）")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .foregroundStyle(SIPalette.celadon)
-                    .background(SIPalette.celadonSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(20)
-        .background(SIPalette.card)
-        .presentationDetents([.medium])
-    }
-
     private var crashInfoSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -948,14 +987,16 @@ struct SIProjectView: View {
                                    : "会按当前配置改写 Info.plist、装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件，然后签名成 IPA。"),
                             confirmTitle: "开始") {
                 confirmSign = false
-                run(kind: .sign)
+                processKind = .sign
+                showProcess = true
             } onCancel: { confirmSign = false }
         } else if confirmInstall {
             SLConfirmDialog(title: "签名并安装？",
                             message: "按当前配置改写并签名 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，直接传输到设备。需要 LocalDevVPN 隧道已连接、配对文件已导入。",
                             confirmTitle: "安装") {
                 confirmInstall = false
-                run(kind: .install)
+                processKind = .install
+                showProcess = true
             } onCancel: { confirmInstall = false }
         }
     }
@@ -982,29 +1023,6 @@ struct SIProjectView: View {
     }
 
     // MARK: - 动作
-
-    private enum RunKind { case sign, install }
-
-    private func run(kind: RunKind) {
-        guard let project else { return }
-        Task {
-            do {
-                switch kind {
-                case .sign:
-                    _ = try await signer.sign(project: project, workspace: workspace)
-                    withAnimation {
-                        toast = project.configOnlyNoSign ? "配置已应用，未签名"
-                            : (project.effectiveExportFormat == .tipa ? "TIPA 打包完成" : "签名完成")
-                    }
-                case .install:
-                    try await signer.signAndInstall(project: project, workspace: workspace)
-                    withAnimation { toast = "已签名并安装" }
-                }
-            } catch {
-                withAnimation { signer.errorText = error.localizedDescription }
-            }
-        }
-    }
 
     private func pickIcon(_ url: URL) async {
         do {

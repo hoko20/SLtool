@@ -433,3 +433,30 @@ struct SIProgress: Equatable {
     var detail: String = ""
     var running = false
 }
+
+/// 签名过程日志分类，对齐 LCSign 的 System / IPA / Injector / Signer 标签。
+enum SILogCategory: String, CaseIterable {
+    case system = "System"
+    case ipa = "IPA"
+    case injector = "Injector"
+    case signer = "Signer"
+
+    var color: String {
+        switch self {
+        case .system: return "#6B7B72"
+        case .ipa: return "#3E7C9B"
+        case .injector: return "#8A6BB0"
+        case .signer: return "#2E6B54"
+        }
+    }
+}
+
+/// 签名过程的一条结构化日志：毫秒级时间戳 + 分类 + 内容。
+struct SILogEntry: Identifiable, Equatable {
+    let id = UUID()
+    let time: Date
+    let category: SILogCategory
+    let message: String
+
+    static func == (a: SILogEntry, b: SILogEntry) -> Bool { a.id == b.id }
+}
