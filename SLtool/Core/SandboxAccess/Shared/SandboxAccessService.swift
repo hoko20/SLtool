@@ -113,6 +113,13 @@ enum SandboxAccessService {
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
+    /// 快速枚举同一父目录：不定位名称库，秒级返回（name 为空，显示名退回 identifier）。
+    /// 列表页首屏先用它渲染，再在后台调用 `containers(under:)` 补中文名。
+    static func containersQuick(under parent: String) -> [SandboxContainerEntry] {
+        SLCrossAppAccess.containersUnderRootQuick(normalizePath(parent))
+            .map { entry(from: $0) }
+    }
+
     /// 数据容器路径：先用枚举结果，缺失时向 containermanager 再查一次。
     static func dataPath(for app: SandboxApp) -> String? {
         if let path = app.dataPath, !path.isEmpty { return path }

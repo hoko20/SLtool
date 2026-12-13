@@ -57,6 +57,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Bundle 容器表；不会为单个父目录触发分钟级全盘扫描。结果按父目录缓存。
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRoot:(NSString *)root;
 
+/// 快速枚举同一父目录：只列路径 + 标识符，不定位名称库、不解析中文名（name 为空）。
+/// 用于列表页首屏秒开；已有完整缓存时直接返回（带名字）。调用方拿到后再用
+/// containersUnderRoot 在后台补名。结果不写入缓存，避免用无名字结果污染缓存。
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRootQuick:(NSString *)root;
+
 /// 清空系统容器列表缓存（重置访问缓存后调用）。
 + (void)clearContainerRootCache;
 

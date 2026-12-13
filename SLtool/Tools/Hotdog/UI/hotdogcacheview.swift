@@ -8,6 +8,8 @@ struct HotdogCacheView: View {
     @State private var scanning = true
     @State private var cleaning = false
     @State private var cleaningCount = 0
+    /// 正在清理的单个 App（nil = 全部清理或未清理）；用于在对应按钮上显示 loading。
+    @State private var cleaningID: String?
     @State private var scanned = false
     @State private var pending: [HotdogCacheItem] = []
     @State private var confirmClean = false
@@ -47,29 +49,6 @@ struct HotdogCacheView: View {
         .background(HDPalette.background)
         .navigationTitle("缓存清理")
         .navigationBarTitleDisplayMode(.large)
-        .overlay {
-            if cleaning {
-                ZStack {
-                    Color.black.opacity(0.28).ignoresSafeArea()
-                    VStack(spacing: 14) {
-                        ProgressView()
-                            .controlSize(.large)
-                            .tint(.white)
-                        Text("正在清理缓存…")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text("文件较多时可能需要几秒，请勿关闭页面")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.8))
-                    }
-                    .padding(24)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .padding(.horizontal, 48)
-                }
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: cleaning)
         .task {
             guard !scanned else { return }
             await scan()
@@ -129,7 +108,8 @@ struct HotdogCacheView: View {
                 }
                 .disabled(scanning || cleaning)
 
-                SmallAction(system: "trash", title: "全部清理", tint: HDPalette.danger) {
+                SmallAction(system: "trash", title: "全部清理", tint: HDPalette.danger,
+                            loading: cleaning && cleaningID == nil) {
                     askClean(items)
                 }
                 .disabled(scanning || cleaning || items.isEmpty)
@@ -146,20 +126,27 @@ struct HotdogCacheView: View {
         let system: String
         let title: String
         let tint: Color
+        var loading: Bool = false
         let action: () -> Void
 
-        init(system: String, title: String, tint: Color = HDPalette.ink, action: @escaping () -> Void) {
+        init(system: String, title: String, tint: Color = HDPalette.ink,
+             loading: Bool = false, action: @escaping () -> Void) {
             self.system = system
             self.title = title
             self.tint = tint
+            self.loading = loading
             self.action = action
         }
 
         var body: some View {
             Button(action: action) {
                 HStack(spacing: 5) {
-                    Image(systemName: system).font(.system(size: 12, weight: .semibold))
-                    Text(title).font(.system(size: 12, weight: .medium))
+                    if loading {
+                        ProgressView().controlSize(.mini).tint(tint)
+                    } else {
+                        Image(systemName: system).font(.system(size: 12, weight: .semibold))
+                    }
+                    Text(loading ? "清理中…" : title).font(.system(size: 12, weight: .medium))
                 }
                 .foregroundStyle(tint)
                 .padding(.horizontal, 12)
@@ -167,6 +154,7 @@ struct HotdogCacheView: View {
                 .background(tint.opacity(0.10), in: Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(loading)
         }
     }
 
@@ -245,11 +233,17 @@ struct HotdogCacheView: View {
             Button {
                 askClean([item])
             } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(HDPalette.danger)
-                    .frame(width: 36, height: 36)
-                    .background(HDPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Group {
+                    if cleaningID == item.id {
+                        ProgressView().controlSize(.small).tint(HDPalette.danger)
+                    } else {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(HDPalette.danger)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .background(HDPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(cleaning)
@@ -361,7 +355,10 @@ struct HotdogCacheView: View {
         let targets = pending
         guard !targets.isEmpty else { return }
         pending = []
+        // 单条清理时记住 id，只在这一个按钮上转圈；全部清理时 cleaningID=nil，汇总按钮转圈。
+        let singleID = targets.count == 1 ? targets[0].id : nil
         cleaningCount = targets.count
+        cleaningID = singleID
         cleaning = true
 
         Task {
@@ -377,9 +374,27 @@ struct HotdogCacheView: View {
                 errorText = firstFailure
             }
 
+            if let singleID {
+                // 单条清理：只重新统计这一个容器，不整页重扫 500 多个 App。
+                let refreshed = await Task.detached(priority: .userInitiated) {
+                    HotdogCacheService.remeasure(targets[0])
+                }.value
+                if let refreshed {
+                    if let idx = items.firstIndex(where: { $0.id == refreshed.id }) {
+                        items[idx] = refreshed
+                    }
+                } else {
+                    // 缓存已掉到 64KB 以下或容器失效：移除这一行。
+                    items.removeAll { $0.id == singleID }
+                }
+            } else {
+                // 全部清理：条目都变了，仍需整页重扫。
+                await scan(force: true)
+            }
+
             cleaning = false
             cleaningCount = 0
-            await scan(force: true)
+            cleaningID = nil
             resultText = text
         }
     }

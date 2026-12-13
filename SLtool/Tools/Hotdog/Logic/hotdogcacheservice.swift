@@ -72,6 +72,29 @@ enum HotdogCacheService {
         group.wait()
     }
 
+    /// 单条清理后重新统计这一个容器的大小，避免整页重新扫描 500 多个容器。
+    /// 容器身份变化或缓存掉到阈值以下时返回 nil，调用方据此移除该行。
+    static func remeasure(_ item: HotdogCacheItem) -> HotdogCacheItem? {
+        guard FileManager.default.fileExists(atPath: item.containerPath) else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: item.containerPath)
+        let device = (attrs?[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        guard device == item.containerDevice, inode == item.containerInode else { return nil }
+        guard SandboxAccessService.grant(item.containerPath) else { return nil }
+
+        let cacheBytes = directorySize(item.containerPath + "/Library/Caches", budget: 4000)
+        let tempBytes = directorySize(item.containerPath + "/tmp", budget: 4000)
+        guard cacheBytes + tempBytes >= minimumBytes else { return nil }
+
+        return HotdogCacheItem(bundleID: item.bundleID,
+                               name: item.name,
+                               containerPath: item.containerPath,
+                               cacheBytes: cacheBytes,
+                               tempBytes: tempBytes,
+                               containerDevice: device,
+                               containerInode: inode)
+    }
+
     /// 清理选中的条目；只删除 Caches 与 tmp 里的内容。
     static func clean(_ items: [HotdogCacheItem]) -> PurgeResult {
         var freed: Int64 = 0

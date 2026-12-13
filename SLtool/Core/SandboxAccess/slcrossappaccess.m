@@ -740,6 +740,40 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     }]];
 }
 
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRootQuick:(NSString *)root {
+    NSString *base = SLNormalizePath(root);
+    if (!base.length) return @[];
+
+    // 已有完整结果（带名字）直接用，不必再枚举。
+    [SLStateLock() lock];
+    NSArray *cached = gRootContainers[base];
+    [SLStateLock() unlock];
+    if (cached) return cached;
+
+    // 只走廉价来源枚举路径，不碰名称库（这正是慢点：有界 inode 搜索最多 20 秒）。
+    NSArray<NSString *> *paths = SLPathsUnderRoot(base) ?: @[];
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *raw in paths) {
+        @autoreleasepool {
+            NSString *path = SLNormalizePath(raw);
+            if (!path.length || [seen containsObject:path]) continue;
+            if (![path.stringByDeletingLastPathComponent isEqualToString:base]) continue;
+            [seen addObject:path];
+            NSString *identifier = SLContainerIdentifier(path) ?: @"";
+            // name 留空：Swift 层 displayName 会退回 identifier / 路径末段先显示。
+            [rows addObject:@{ @"path": path, @"identifier": identifier, @"name": @"" }];
+        }
+    }
+    [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSString *an = ((NSString *)a[@"identifier"]).length ? (NSString *)a[@"identifier"] : ((NSString *)a[@"path"]).lastPathComponent;
+        NSString *bn = ((NSString *)b[@"identifier"]).length ? (NSString *)b[@"identifier"] : ((NSString *)b[@"path"]).lastPathComponent;
+        return [an localizedStandardCompare:bn];
+    }];
+    // 故意不写 gRootContainers：无名字结果不能污染带名字的缓存。
+    return [rows copy];
+}
+
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRoot:(NSString *)root {
     NSString *base = SLNormalizePath(root);
     if (!base.length) return @[];
