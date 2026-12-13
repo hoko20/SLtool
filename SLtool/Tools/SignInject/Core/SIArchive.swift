@@ -81,7 +81,8 @@ enum SIArchive {
     // MARK: - gzip (Compression framework 的 COMPRESSION_GZIP 算法)
 
     private static func gunzip(_ data: Data) -> Data? {
-        // data.tar.gz 是 gzip 容器，必须用 COMPRESSION_GZIP（zlib 算法不认 gzip 头）。
+        // data.tar.gz 是 gzip 容器；COMPRESSION_ZLIB 底层 zlib 的 inflate 会自动
+        // 识别 gzip 头（iOS SDK 没有 COMPRESSION_GZIP 常量）。
         // 用一次性 decode_buffer，避免手写 stream 在输出超 64KB 时 src 指针越界。
         // 输出上限先给压缩体积的 8 倍，不够再翻倍重试，最多 4 次。
         var capacity = max(data.count * 8, 64 * 1024)
@@ -91,7 +92,7 @@ enum SIArchive {
                 data.withUnsafeBytes { src -> Int in
                     guard let dp = dst.baseAddress, let sp = src.baseAddress else { return 0 }
                     return compression_decode_buffer(dp, capacity, sp, data.count,
-                                                     nil, COMPRESSION_GZIP)
+                                                     nil, COMPRESSION_ZLIB)
                 }
             }
             if written > 0 && written < capacity {
