@@ -41,11 +41,17 @@ final class SandboxHealthStore: ObservableObject {
         progressPulse = min(0.55, progressPulse + 0.012)
     }
 
-    /// 首次进入时检查一次；已经检查过就直接复用缓存结果。
+    /// 首次进入只做秒级的后端探测，不阻塞等全盘容器枚举。
+    /// 全量扫描（含抽样授权）只在用户点「快速检查」或重置后触发；
+    /// 容器数量则在真正进容器列表页时按需统计。冷启动首屏不再转圈。
     func loadIfNeeded() async {
         guard !didInitialLoad else { return }
         didInitialLoad = true
-        await refresh()
+        let result = await Task.detached(priority: .userInitiated) {
+            SandboxAccessService.quickHealth()
+        }.value
+        health = result
+        checking = false
     }
 
     func refresh(forceScan: Bool = false) async {

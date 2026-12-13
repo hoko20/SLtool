@@ -4,7 +4,7 @@ import Darwin
 
 /// 共享沙盒能力的检查卡片。
 ///
-/// 检查的是进程级单例 `SandboxAccessService`（App Group / 容器扫描 / 授权），
+/// 检查的是进程级单例 `SandboxAccessService`（沙盒授权 / 容器扫描），
 /// 不属于任何一个工具，因此放在 Core/SandboxAccess/Shared：
 /// 设置页的「沙盒容器访问」中心与任意需要展示状态的工具都直接复用这一份 UI。
 struct SandboxHealthCard: View {

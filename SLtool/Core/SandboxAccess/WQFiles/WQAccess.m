@@ -2,8 +2,11 @@
 //  WQAccess.m
 //  WQ Files
 //
-//  Sandbox extension technique: worse_query by Taj C (forcequit),
-//  https://github.com/forcequitOS/worse_query, GPL-3.0-or-later.
+//  Container enumeration / file I/O core. Token source in this build is
+//  hotd0g (see WQHotdog.m); the original worse_query technique by Taj C
+//  (forcequit), https://github.com/forcequitOS/worse_query, GPL-3.0-or-later,
+//  is no longer used to issue tokens. Only its Caches-swap recovery helpers
+//  remain, to clean up any leftover from earlier builds that used it.
 //
 //  Notes from testing on 27.0.1:
 //  - An extension covers the folder it was issued for. A container root
@@ -120,65 +123,18 @@ NSString *wq_app_group(void)
     return group;
 }
 
-#pragma mark - worse_query
+#pragma mark - Container query ABI (shared by enumeration and hotd0g-less lookups)
 
+// containermanager's query API. Used by the LaunchServices-container label
+// lookups below; unrelated to the old worse_query token path.
 typedef void *(*cq_create_fn)(void);
 typedef void (*cq_set_u64_fn)(void *, uint64_t);
-typedef void (*cq_set_ids_fn)(void *, xpc_object_t);
-typedef void *(*cq_result_fn)(void *);
 typedef void (*cq_free_fn)(void *);
-typedef char *(*cq_token_fn)(void *);
-typedef int64_t (*ext_consume_fn)(const char *);
-// The callback returns true to continue; a void block leaves that value undefined.
 typedef void (*cq_iterate_fn)(void *, bool (^)(void *));
 typedef const char *(*co_get_path_fn)(void *);
 typedef const char *(*co_get_id_fn)(void *);
 
-static void wq_release_handle(int64_t handle);
-
-static int64_t wq_query_token(NSString *group, BOOL altFlags)
-{
-    static void *mgr;
-    static cq_create_fn create;
-    static cq_set_u64_fn setClass, setFlags, setPart;
-    static cq_set_ids_fn setGroups;
-    static cq_result_fn single;
-    static cq_free_fn freeQuery;
-    static cq_token_fn copyToken;
-    static ext_consume_fn consume;
-    if (!mgr) {
-        mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-        if (!mgr) return -2;
-        create = (cq_create_fn)dlsym(mgr, "container_query_create");
-        setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
-        setGroups = (cq_set_ids_fn)dlsym(mgr, "container_query_set_group_identifiers");
-        setFlags = (cq_set_u64_fn)dlsym(mgr, "container_query_operation_set_flags");
-        setPart = (cq_set_u64_fn)dlsym(mgr, "container_query_operation_set_part");
-        single = (cq_result_fn)dlsym(mgr, "container_query_get_single_result");
-        freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
-        copyToken = (cq_token_fn)dlsym(mgr, "container_copy_sandbox_token");
-        consume = (ext_consume_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
-    }
-    if (!create || !setClass || !setGroups || !setFlags || !setPart || !single || !freeQuery || !copyToken || !consume) return -2;
-
-    void *query = create();
-    if (!query) return -3;
-    char *token = NULL;
-    @try {
-        setClass(query, 7);  // app group container
-        xpc_object_t ident = xpc_string_create(group.UTF8String);
-        setGroups(query, ident);
-        setPart(query, 3);   // Library/Caches
-        setFlags(query, altFlags ? 0x0000000800000000ULL : 0x0000008000000000ULL);
-        void *result = single(query);
-        token = result ? copyToken(result) : NULL;
-        int64_t handle = token ? consume(token) : (result ? -6 : -5);
-        return token && handle < 0 ? -7 : handle;
-    } @finally {
-        if (token) free(token);
-        freeQuery(query);
-    }
-}
+#pragma mark - Token grants (hotd0g)
 
 BOOL wq_system_areas_reachable(void)
 {
@@ -188,49 +144,19 @@ BOOL wq_system_areas_reachable(void)
     return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
 }
 
-static int64_t wq_query(NSString *target, BOOL altFlags)
-{
-    NSString *group = wq_app_group();
-    if (!group) return -1;
-    NSFileManager *files = NSFileManager.defaultManager;
-    NSURL *root = [files containerURLForSecurityApplicationGroupIdentifier:group];
-    if (!root) return -1;
-    NSString *libraryPath = [root.path stringByAppendingPathComponent:@"Library"];
-    if (![files createDirectoryAtPath:libraryPath withIntermediateDirectories:YES attributes:nil error:nil]) return -4;
-    int library = WQOpenDirectoryNoLinks(libraryPath);
-    if (library < 0) return -4;
-    int lock = WQOpenRegularAt(library, ".wq-caches-lock", O_RDWR | O_CREAT, 0600);
-    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0) {
-        if (lock >= 0) close(lock);
-        close(library);
-        return -4;
-    }
-    int64_t handle = -4;
-    @try {
-        // Keep the exact Caches swap point required by worse_query, but preserve
-        // its original inode and nested contents. Next acquisition recovers an
-        // interrupted swap from the durable marker, before doing another query.
-        if (WQCacheSwapBegin(library, target)) handle = wq_query_token(group, altFlags);
-    } @catch (NSException *exception) {
-        wq_log(@"token query exception: %@", exception.reason);
-        handle = -9;
-    } @finally {
-        if (!WQCacheSwapRecover(library)) {
-            wq_log(@"token cache recovery failed: %@; preserved contents retained", libraryPath);
-            if (handle >= 0) wq_release_handle(handle);
-            handle = -8;
-        }
-        close(lock);
-        close(library);
-    }
-    return handle;
-}
-
 BOOL wq_reset_access_cache(NSString **errorText)
 {
+    // SLtool: token source is hotd0g, which never performs worse_query's
+    // App Group Caches swap. Without an App Group there is nothing to repair,
+    // so report success — otherwise the UI's "reset cache" silently fails on
+    // exactly the no-Group signatures hotd0g is meant for. Keep the repair
+    // below for setups that once used worse_query and still have a stale swap.
     NSString *group = wq_app_group();
     NSURL *root = group ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group] : nil;
-    if (!root) { if (errorText) *errorText = WQLocalized(@"The App Group is missing."); return NO; }
+    if (!root) {
+        wq_log(@"access cache reset: no App Group (hotd0g), nothing to repair");
+        return YES;
+    }
     NSString *libraryPath = [root.path stringByAppendingPathComponent:@"Library"];
     [NSFileManager.defaultManager createDirectoryAtPath:libraryPath withIntermediateDirectories:YES attributes:nil error:nil];
     int library = WQOpenDirectoryNoLinks(libraryPath);

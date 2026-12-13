@@ -3,7 +3,7 @@ import SwiftUI
 /// 设置页的「沙盒容器访问」中心。
 ///
 /// 检查、重置缓存、日志原本挂在 WQFiles 首页，但检查的是进程级共享能力
-/// （`SandboxAccessService` / App Group / 容器扫描 / 授权），WQFiles、替换文件、
+/// （`SandboxAccessService` / 沙盒授权 / 容器扫描），沙盒APP应用、替换文件、
 /// 缓存清理都在用。统一放到这里展示一次，工具页不再各自维护检查 UI。
 ///
 /// 卡片、说明、状态全部复用共享组件与 `SandboxHealthStore.shared`；

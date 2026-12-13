@@ -48,7 +48,7 @@ struct WQFilesHomeView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(SLTheme.background)
-        .navigationTitle("APP 应用")
+        .navigationTitle("沙盒APP应用")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

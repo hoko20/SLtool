@@ -277,37 +277,6 @@ static inline int WQCacheLockOpenForRepair(int library, NSMutableArray<NSString 
     return lock;
 }
 
-static inline BOOL WQCacheSwapBegin(int library, NSString *target)
-{
-    if (!WQCacheSwapRecover(library)) return NO;
-    struct stat st;
-    if (fstatat(library, "Caches", &st, AT_SYMLINK_NOFOLLOW) != 0) {
-        if (errno != ENOENT || mkdirat(library, "Caches", 0755) != 0 ||
-            fstatat(library, "Caches", &st, AT_SYMLINK_NOFOLLOW) != 0) return NO;
-    }
-    if (!S_ISDIR(st.st_mode)) { errno = EINVAL; return NO; }
-    NSDictionary *record = @{ @"Format": @1, @"Device": @(st.st_dev), @"Inode": @(st.st_ino), @"Target": target };
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:record format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    if (!data) { errno = EINVAL; return NO; }
-    // A failed marker write must never leave a partial marker behind: write a
-    // temporary sibling, flush it, then atomically rename it into place.
-    unlinkat(library, WQCacheMarkerTemp, 0);
-    int marker = WQOpenRegularAt(library, WQCacheMarkerTemp, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (marker < 0) return NO;
-    BOOL durable = WQWriteBytes(marker, data);   // flushes the marker's contents
-    if (close(marker) != 0) durable = NO;
-    if (!durable) {
-        unlinkat(library, WQCacheMarkerTemp, 0);
-        return NO;
-    }
-    if (renameatx_np(library, WQCacheMarkerTemp, library, WQCacheMarker, RENAME_EXCL) != 0) {
-        unlinkat(library, WQCacheMarkerTemp, 0);
-        return NO;
-    }
-    if (renameatx_np(library, "Caches", library, WQCacheSaved, RENAME_EXCL) != 0) return NO;
-    return symlinkat(target.fileSystemRepresentation, library, "Caches") == 0;
-}
-
 static inline BOOL WQAbsolutePathGrammar(NSString *path)
 {
     if (![path hasPrefix:@"/"] || path.length < 2 || [path rangeOfString:@"\0"].location != NSNotFound) return NO;

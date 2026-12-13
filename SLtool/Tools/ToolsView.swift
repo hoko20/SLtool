@@ -109,27 +109,27 @@ private struct SignInjectToolCard: View {
     }
 }
 
-/// APP 应用（原 WQFiles）工具入口卡片。
+/// 沙盒APP应用（原 WQFiles）工具入口卡片。
 private struct AppToolCard: View {
-    private let tint = Color(red: 0.30, green: 0.52, blue: 0.98)
+    private let tint = Color(red: 0.18, green: 0.72, blue: 0.62)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 13) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(colors: [tint, Color(red: 0.48, green: 0.36, blue: 0.95)],
+                        .fill(LinearGradient(colors: [tint, Color(red: 0.16, green: 0.52, blue: 0.86)],
                                              startPoint: .topLeading,
                                              endPoint: .bottomTrailing))
-                    Image(systemName: "square.stack.3d.up.fill")
-                        .font(.system(size: 26, weight: .semibold))
+                    Image(systemName: "app.badge.checkmark")
+                        .font(.system(size: 27, weight: .semibold))
                         .foregroundStyle(.white)
                 }
                 .frame(width: 56, height: 56)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
-                        Text("APP 应用")
+                        Text("沙盒APP应用")
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }

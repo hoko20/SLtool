@@ -17,13 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// 冷启动时调用：恢复上一次被中断的 Caches 交换。没有残留时几乎零开销。
 + (void)prepare;
 
-/// 当前签名是否拿到了 App Group。
-+ (BOOL)hasAppGroup;
-
-/// 拿到的 App Group 标识；没有时为 nil。
-+ (nullable NSString *)appGroupIdentifier;
-
-/// 不可用的原因（缺少 App Group、系统版本过低等）；可用时为 nil。
+/// 不可用的原因（hotd0g 服务不可用、carrier 缺失等）；可用时为 nil。
 + (nullable NSString *)unavailableReason;
 
 /// 最近一次失败的详细原因，供界面展示。

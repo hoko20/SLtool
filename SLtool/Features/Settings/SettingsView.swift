@@ -358,7 +358,7 @@ struct SettingsView: View {
             capabilityRow(icon: "shippingbox.fill",
                           tint: Color(red: 0.42, green: 0.36, blue: 0.86),
                           title: "沙盒容器访问",
-                          detail: "检查 / 重置 / 日志 · APP 应用与语音转发共用")
+                          detail: "检查 / 重置 / 日志 · 沙盒APP应用与语音转发共用")
         } header: {
             Text("共享能力")
         } footer: {

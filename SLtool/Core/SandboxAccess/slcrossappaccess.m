@@ -478,14 +478,6 @@ static void SLCrossAppAccessBootstrap(void) {
     (void)wq_app_group();
 }
 
-+ (BOOL)hasAppGroup {
-    return wq_app_group() != nil;
-}
-
-+ (nullable NSString *)appGroupIdentifier {
-    return wq_app_group();
-}
-
 + (nullable NSString *)lastError {
     [SLStateLock() lock];
     NSString *text = gLastError;

@@ -22,10 +22,6 @@ enum SandboxAccessService {
         return raw
     }
 
-    static var groupIdentifier: String? {
-        SLCrossAppAccess.appGroupIdentifier()
-    }
-
     /// 当前沙盒 token 来源：hotd0g（不需要 App Group）。
     static var accessBackend: String { "hotd0g" }
 
@@ -135,6 +131,33 @@ enum SandboxAccessService {
 
     static func unavailableReason() -> String? {
         SLCrossAppAccess.unavailableReason()
+    }
+
+    /// 轻量检查：只读后端服务状态与 carrier，不枚举容器、不抽样授权。
+    /// 首次进入沙盒页用它给出秒级结论；容器数量留到真正进容器列表时再数，
+    /// 避免一次冷启动就在检查卡片上转圈等全盘扫描。
+    static func quickHealth() -> SandboxHealth {
+        if let reason = unavailableReason() {
+            SandboxAccessLog.add("快速检查：hotd0g 不可用 · \(reason)")
+            return SandboxHealth(level: .failed,
+                                 title: "hotd0g 不可用",
+                                 detail: reason,
+                                 groupID: accessBackend,
+                                 appCount: 0,
+                                 opened: 0,
+                                 sampled: 0)
+        }
+        let carrierHint = hotdogHasCarrier
+            ? "carrier 已就绪，可以浏览其他 App 的容器。"
+            : "还没设置 carrier。iOS 18 / 27 请到「hotd0g 本地设置」在「文件」App 选一个「我的 iPhone」下的文件夹。"
+        SandboxAccessLog.add("快速检查：后端可用 · carrier=\(hotdogHasCarrier)")
+        return SandboxHealth(level: hotdogHasCarrier ? .ok : .warning,
+                             title: hotdogHasCarrier ? "访问已就绪" : "需要设置 carrier",
+                             detail: "后端：hotd0g。\(carrierHint) 容器数量在进入列表时按需统计。",
+                             groupID: accessBackend,
+                             appCount: 0,
+                             opened: 0,
+                             sampled: 0)
     }
 
     /// 重置访问缓存；成功返回 nil，失败返回原因。
