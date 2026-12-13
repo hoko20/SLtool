@@ -710,8 +710,13 @@ static NSString *SLContainerIdentifier(NSString *path) {
     return [identifier isKindOfClass:NSString.class] ? identifier : nil;
 }
 
-/// 只走 HDAccess 的廉价来源：共享扫描缓存、App Group 的 LS 列表、Bundle 容器表。
-/// 绝不在这里对 Bundle/System 目录做分钟级 inode 扫描。
+/// 列出某个容器父目录的直接子容器。
+///
+/// 关键：这些父目录全部位于 hotd0g 可达的 /private/var/mobile/Containers 下。
+/// 直接用 hotd0g 原生的 hd_list_dir（token 授权后 opendir/readdir，毫秒级），
+/// 取代老的 hd_enumerate 全卷 inode 扫描——后者首次/TTL 过期时要几十秒到数小时，
+/// 正是「正在读取容器列表」长时间转圈的根因。
+/// 只有 hd_list_dir 拿不到结果时才回退到老扫描，保证兼容。
 static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     static NSString *const bundleRoot = @"/private/var/containers/Bundle/Application";
     static NSString *const appGroupRoot = @"/private/var/mobile/Containers/Shared/AppGroup";
@@ -722,9 +727,23 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     if ([root isEqualToString:bundleRoot]) {
         return hd_ls_bundle_containers() ?: @[];
     }
-    BOOL cheap = [root isEqualToString:appGroupRoot] || [root isEqualToString:dataRoot] ||
-                 [root isEqualToString:pluginRoot] || [root isEqualToString:daemonRoot];
-    if (cheap) {
+    BOOL hotdogListable = [root isEqualToString:appGroupRoot] || [root isEqualToString:dataRoot] ||
+                          [root isEqualToString:pluginRoot] || [root isEqualToString:daemonRoot];
+    if (hotdogListable) {
+        // ① hotd0g 原生直列：token + readdir，秒级。hd_list_dir 返回子项全路径。
+        NSArray<NSString *> *direct = hd_list_dir(root);
+        if (direct.count) return direct;
+        // ② 已持有 token 时 NSFileManager 可直接读，无需再走全卷扫描。
+        NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:root error:nil];
+        if (names.count) {
+            NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:names.count];
+            for (NSString *name in names) {
+                if ([name hasPrefix:@"."]) continue;
+                [paths addObject:[root stringByAppendingPathComponent:name]];
+            }
+            if (paths.count) return paths;
+        }
+        // ③ 兜底：老的全卷 inode 扫描（仅前两种都拿不到时）。
         return hd_enumerate(root, 0, nil, nil) ?: @[];
     }
     // System Data 等其它路径：从已知列表里筛，避免触发全盘扫描。
@@ -786,24 +805,15 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     [SLStateLock() unlock];
     if (cached && namesWereLoaded) return cached;
 
-    // 关键顺序：必须先枚举容器，再加载名称库。hd_enumerate 内部会通过
-    // gContainerListProvider(hd_ls_container_paths) 定位并加载 csstore 数据库；
-    // 若在枚举前调用 hd_load_display_names，会消耗一次性 store 搜索机会并进入
-    // 冷却，导致所有 App 只剩 Bundle ID（Hotdog/HDtool 都是枚举在前）。
+    // 容器枚举已走 hotd0g 原生 hd_list_dir（token + readdir，秒级），
+    // 不再像老 WQFiles 逻辑依赖 hd_enumerate 全卷 inode 扫描来顺带加载 csstore。
     NSArray<NSString *> *paths = SLPathsUnderRoot(base) ?: @[];
 
-    // 关键：iOS 26 上名称库只认「记住的数据库路径」。Hotdog 靠启动时的完整扫描
-    // 把 csstore 位置记住，所以 hd_display_name 能拿到真名；我们这个页面从没做过
-    // 完整扫描，记住的路径为空 → hd_load_display_names 拿空表 → 只剩 Bundle ID。
-    // 这里同步定位一次数据库（同 Hotdog 后台发现用的有界 inode 搜索，最多 20 秒）。
-    // 必须先清掉「发现失败」的 24 小时冷却，否则一次失败后一整天都不会再试。
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults removeObjectForKey:@"HDLaunchServicesDiscoveryMissedAt"];
-    hd_display_names_reset_miss();
-    if (!hd_display_names_loaded()) (void)hd_ensure_ls_store_for_names();
+    // 名称补全只走廉价来源：Workspace proxy + App 包磁盘直读（均带 TTL 缓存），
+    // SLDisplayName 内部逐个尝试。不再主动触发 hd_ensure_ls_store_for_names 的
+    // 有界 inode 搜索（最多 20 秒），也不再每次清 24h 冷却强制重扫——
+    // 彻底去掉后台补名的长耗时与重复扫描。名称库若此前已加载会被自然复用。
     (void)SLWorkspaceDisplayNames(NO);
-    if (!hd_display_names_loaded()) hd_load_display_names();
-    // 名称库可能整个加载失败，这里预热磁盘直读兜底（带 TTL，重复进入不会重扫）。
     (void)SLBundleNamesFromDisk(NO);
 
     NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];
