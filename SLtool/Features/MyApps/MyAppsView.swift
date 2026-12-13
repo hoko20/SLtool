@@ -24,6 +24,7 @@ struct MyAppsView: View {
     @State private var shareURL: URL?
     @State private var pendingIPA: URL?
     @State private var pendingExtensionCount = 0
+    @State private var pendingIsSelf = false
     @State private var showExtensionChoice = false
     @State private var showDeleteConfirm = false
     @State private var showConflictConfirm = false
@@ -115,9 +116,13 @@ struct MyAppsView: View {
                     // 之前是「两按钮确认框 + overlay 硬塞第三个」，第三个按钮压在卡片下方，
                     // 与圆角边框错位、层级也乱，视觉上就是布局不协调。
                     SLImportChoiceDialog(title: "这个 IPA 包含 \(pendingExtensionCount) 个应用扩展",
-                                         message: "免费账号只有 10 个 App ID，每个扩展各占一个。移除后小组件、分享菜单这类功能会失效。",
+                                         message: pendingIsSelf
+                                            ? "这是 SLtool 自身安装包。移除扩展会省 \(pendingExtensionCount) 个 App ID 名额，但移除后不能使用「在新窗口打开」多窗口功能；保留则功能完整。免费账号只有 10 个 App ID，每个扩展各占一个。"
+                                            : "免费账号只有 10 个 App ID，每个扩展各占一个。移除后小组件、分享菜单这类功能会失效。",
                                          primaryTitle: "移除扩展安装（省 \(pendingExtensionCount) 个名额）",
-                                         secondaryTitle: "保留扩展（功能完整，占用更多名额）",
+                                         secondaryTitle: pendingIsSelf
+                                            ? "保留扩展（可用多窗口，占更多名额）"
+                                            : "保留扩展（功能完整，占用更多名额）",
                                          onPrimary: {
                         if let url = pendingIPA { startInstall(url, strip: true) }
                         showExtensionChoice = false
@@ -329,18 +334,12 @@ struct MyAppsView: View {
             return
         }
 
-        // 自身包必须保留 LiveProcess.appex（多任务组件），不弹「移除扩展」选择框，
-        // 直接按保留扩展安装。否则用户选了「移除」，装出来的 SLtool 再次缺 appex，
-        // 一点「在新窗口打开」就报"当前安装包里没有多任务组件"。
-        if InstallPipeline.isSelfIPA(inIPA: url) {
-            Task { try? await model.install(ipa: url, stripExtensionsOverride: false) }
-            return
-        }
-
         let count = InstallPipeline.extensionCount(inIPA: url)
         if count > 0 {
             pendingIPA = url
             pendingExtensionCount = count
+            // 自身包导入时弹窗额外提示「移除后不能用多窗口」；普通 IPA 保持原文案
+            pendingIsSelf = InstallPipeline.isSelfIPA(inIPA: url)
             showExtensionChoice = true
         } else {
             Task { try? await model.install(ipa: url) }

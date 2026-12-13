@@ -413,17 +413,12 @@ final class InstallPipeline: ObservableObject {
                 throw SLToolError.message("无法解析 IPA 中的应用")
             }
 
-            // 自身包绝不能剥离扩展：PlugIns/LiveProcess.appex 是多任务组件，
-            // 剥掉之后「在新窗口打开」永远报"当前安装包里没有多任务组件"。
-            // 关键：从「我的应用」加号导入自身 IPA 重装时 isSelfSign=false，
-            // 之前那条路径会按 stripExtensions 默认值把 appex 剥掉——这正是
-            // 用户重装最新版后仍弹窗的根因。这里按 bundle ID 识别自身包，
-            // 无论走自身续签还是导入重装，都无条件保留扩展。
-            // 自身包基础标识 com.hoko20.SLtool，续签后可能带 .团队ID 后缀。
-            let importedID = bundle.bundleIdentifier
-            let isSelfBundle = importedID == Settings.selfBaseBundleID ||
-                               importedID.hasPrefix(Settings.selfBaseBundleID + ".")
-            if settings.stripExtensions && !isSelfSign && !isSelfBundle {
+            // 移除扩展由安装前的弹窗决定（stripExtensionsOverride → settings）。
+            // 自身续签(isSelfSign)永不剥：PlugIns/LiveProcess.appex 是多任务组件，
+            // 续签从当前 bundle 打包，剥掉就再也补不回来。
+            // 导入自身 IPA 则尊重用户选择：弹窗里已提示「移除后不能用多窗口」，
+            // 选移除就剥（省 App ID），选保留就走 4.4 标识对齐后完整安装。
+            if settings.stripExtensions && !isSelfSign {
                 let removed = Self.stripExtensions(at: appURL)
                 if removed > 0 {
                     LogStore.shared.info("已移除 \(removed) 个应用扩展以节省 App ID")
@@ -625,10 +620,13 @@ final class InstallPipeline: ObservableObject {
             // 4.4 把 PlugIns 里每个扩展的 bundle id 对齐到当前主 id。
             // 系统校验要求 appex 的 CFBundleIdentifier 以父 app 的 id 为前缀；
             // 主 id 一旦带上团队后缀（如 com.x.App.PJP25LQZNX），CI 里静态写死的
-            // com.x.App.LiveProcess 就不再是子前缀，安装会直接被拒。
-            if isSelfSign {
-                Self.alignEmbeddedExtensionIdentifiers(in: appURL)
-            }
+            // com.x.App.LiveProcess 就不再是子前缀，安装会被拒：
+            // "Failed to set app extension placeholders ... does not match required prefix"。
+            // 4.1 的注释已明确：扩展不申请独立 App ID，复用宿主描述文件，标识统一在
+            // 这里对齐成「当前主 id + .扩展目录名」。所以所有保留扩展的安装都要对齐，
+            // 不能只在 isSelfSign 时做——导入自身包选「保留扩展」同样改了主 id。
+            // 剥掉扩展后 PlugIns 为空，本函数自然跳过，无副作用。
+            Self.alignEmbeddedExtensionIdentifiers(in: appURL)
 
             // 5. 签名
             advance(.sign, "签名 \(bundle.name)…")
@@ -780,16 +778,21 @@ final class InstallPipeline: ObservableObject {
         return set.count
     }
 
-    /// 判断 IPA 是否为 SLtool 自身包（复用 IPAPreflight 的只读 ZIP 目录解析）。
-    /// 自身包必须保留 LiveProcess.appex（多任务组件），所以导入时不弹「移除扩展」选择框，
-    /// 直接保留扩展安装；perform 里也有 isSelfBundle 兜底，两条路径一致。
-    /// 标识判断与 validateSelfIPA 一致：基础 ID、基础 ID.后缀、团队前缀.基础 ID 三种写法都认。
-    nonisolated static func isSelfIPA(inIPA url: URL) -> Bool {
-        guard let bid = try? IPAPreflight.readBundleID(url) else { return false }
+    /// 判断 bundle ID 是否为 SLtool 自身包。
+    /// 三种写法都认：基础 ID、基础 ID.后缀（历史写法）、团队前缀.基础 ID。
+    /// 与 validateSelfIPA 的 isSelfIdentifier 保持一致。
+    nonisolated static func isSelfBundleID(_ bid: String) -> Bool {
         let baseID = Settings.selfBaseBundleID
         return bid == baseID
             || bid.hasPrefix(baseID + ".")
             || bid.hasSuffix("." + baseID)
+    }
+
+    /// 判断 IPA 是否为 SLtool 自身包（复用 IPAPreflight 的只读 ZIP 目录解析）。
+    /// 导入弹窗据此在「移除扩展」时提示 SLtool 自身包的特殊后果（不能用多窗口）。
+    nonisolated static func isSelfIPA(inIPA url: URL) -> Bool {
+        guard let bid = try? IPAPreflight.readBundleID(url) else { return false }
+        return isSelfBundleID(bid)
     }
 
     /// 包结构校验：可执行文件、Bundle ID、最低系统版本
