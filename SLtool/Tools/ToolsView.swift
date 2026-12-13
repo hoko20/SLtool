@@ -23,7 +23,7 @@ struct ToolsView: View {
                 .padding(.horizontal, 2)
 
             NavigationLink {
-                WQFilesHomeView()
+                HotdogHomeView()
             } label: {
                 AppToolCard()
             }
@@ -109,7 +109,7 @@ private struct SignInjectToolCard: View {
     }
 }
 
-/// 沙盒APP应用（原 WQFiles）工具入口卡片。
+/// 沙盒APP应用（原 Hotdog）工具入口卡片。
 private struct AppToolCard: View {
     private let tint = Color(red: 0.18, green: 0.72, blue: 0.62)
 

@@ -338,7 +338,7 @@ struct SettingsView: View {
     /// 文件管理 / 查看编辑 / Wi-Fi 共享位于 Core/FileKit，
     /// 宿主和任意工具都复用同一套实现，因此放在设置页统一说明。
     /// 沙盒检查卡片与说明也直接铺开在这里（不再单独点进子页），
-    /// 因为检查的是进程级共享能力，WQFiles / 替换文件都复用这一份结果。
+    /// 因为检查的是进程级共享能力，Hotdog / 替换文件都复用这一份结果。
     private var sharedCapabilitiesSection: some View {
         Section {
             capabilityRow(icon: "folder.fill",
@@ -354,7 +354,7 @@ struct SettingsView: View {
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
             // 只保留这一行展示「沙盒容器访问」这项共享能力；
-            // 具体工具（WQFiles / 替换文件）在工具页已有入口，这里不再重复加跳转。
+            // 具体工具（Hotdog / 替换文件）在工具页已有入口，这里不再重复加跳转。
             capabilityRow(icon: "shippingbox.fill",
                           tint: Color(red: 0.42, green: 0.36, blue: 0.86),
                           title: "沙盒容器访问",

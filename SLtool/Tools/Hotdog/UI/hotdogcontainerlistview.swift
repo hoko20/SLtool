@@ -3,7 +3,7 @@ import UIKit
 
 /// 系统容器父目录在 iOS 26 上不能直接授权，这里用 container manager 的容器表
 /// 列出子容器，点哪个就单独给哪个授权后浏览。
-struct WQFilesContainerListView: View {
+struct HotdogContainerListView: View {
     let root: SandboxSystemRoot
     /// 从「Wi-Fi 共享」入口进来时，点容器直接开共享而不是文件浏览器。
     var initialWiFi: Bool = false
@@ -19,7 +19,7 @@ struct WQFilesContainerListView: View {
     @State private var category: Category = .all
     /// 右上角排序方式。
     @State private var sortOrder: SortOrder = .nameAsc
-    @AppStorage("WQFilesContainerSortOrder") private var savedSortOrder: String = "名称升序"
+    @AppStorage("HotdogContainerSortOrder") private var savedSortOrder: String = "名称升序"
 
     private enum Category: String, CaseIterable {
         case all = "全部"
@@ -65,7 +65,7 @@ struct WQFilesContainerListView: View {
                         ProgressView()
                         Text("正在读取容器列表…")
                             .font(.system(size: 13))
-                            .foregroundStyle(WQPalette.secondary)
+                            .foregroundStyle(HDPalette.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 30)
@@ -73,18 +73,18 @@ struct WQFilesContainerListView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "tray")
                             .font(.system(size: 28, weight: .light))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                         Text("没有可显示的容器")
                             .font(.system(size: 14))
-                            .foregroundStyle(WQPalette.secondary)
+                            .foregroundStyle(HDPalette.secondary)
                         Text("这个系统容器可能只在更高版本开放，或当前签名无法枚举。")
                             .font(.system(size: 12))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 34)
-                    .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(filtered) { entry in
@@ -109,8 +109,8 @@ struct WQFilesContainerListView: View {
                                 Button {
                                     toggleFavorite(entry)
                                 } label: {
-                                    Label(WQFilesFavoriteStore.contains(entry.path) ? "取消收藏" : "收藏目录",
-                                          systemImage: WQFilesFavoriteStore.contains(entry.path) ? "star.slash" : "star")
+                                    Label(HotdogFavoriteStore.contains(entry.path) ? "取消收藏" : "收藏目录",
+                                          systemImage: HotdogFavoriteStore.contains(entry.path) ? "star.slash" : "star")
                                 }
                                 Button {
                                     UIPasteboard.general.string = entry.path
@@ -123,7 +123,7 @@ struct WQFilesContainerListView: View {
 
                     Text("iOS 26 无法直接授权系统容器父目录，这里按容器逐个授权；点开后即可读写。")
                         .font(.system(size: 11))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                         .padding(.top, 2)
                 }
 
@@ -132,7 +132,7 @@ struct WQFilesContainerListView: View {
             .padding(.horizontal, 20)
             .padding(.top, 12)
         }
-        .background(WQPalette.background)
+        .background(HDPalette.background)
         .navigationTitle(root.title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -148,7 +148,7 @@ struct WQFilesContainerListView: View {
                 } label: {
                     Image(systemName: searchExpanded ? "magnifyingglass.circle.fill" : "magnifyingglass")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                 }
                 .buttonStyle(.plain)
             }
@@ -174,7 +174,7 @@ struct WQFilesContainerListView: View {
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                 }
             }
         }
@@ -198,7 +198,7 @@ struct WQFilesContainerListView: View {
                                   title: active.title,
                                   allowsEditing: true,
                                   onOpen: { opened in
-                                      WQFilesRecentStore.add(path: opened.path,
+                                      HotdogRecentStore.add(path: opened.path,
                                                              title: opened.lastPathComponent)
                                   },
                                   enablesFavorite: true)
@@ -218,10 +218,10 @@ struct WQFilesContainerListView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(WQPalette.tertiary)
+                    .foregroundStyle(HDPalette.tertiary)
                 TextField("搜索应用或容器", text: $query)
                     .font(.system(size: 13))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 if !query.isEmpty {
@@ -230,7 +230,7 @@ struct WQFilesContainerListView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -242,17 +242,17 @@ struct WQFilesContainerListView: View {
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                         .frame(width: 22, height: 22)
-                        .background(WQPalette.placeholder, in: Circle())
+                        .background(HDPalette.placeholder, in: Circle())
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(WQPalette.card)
+            .background(HDPalette.card)
             Rectangle()
-                .fill(WQPalette.separator)
+                .fill(HDPalette.separator)
                 .frame(height: 0.5)
         }
     }
@@ -261,7 +261,7 @@ struct WQFilesContainerListView: View {
     private func attributedSortLabel(_ title: String) -> AttributedString {
         var text = AttributedString(title + "  ✓")
         if let mark = text.range(of: "✓") {
-            text[mark].foregroundColor = WQPalette.ink
+            text[mark].foregroundColor = HDPalette.ink
             text[mark].font = .system(size: 14, weight: .semibold)
         }
         return text
@@ -298,16 +298,16 @@ struct WQFilesContainerListView: View {
 
     private func row(_ entry: SandboxContainerEntry) -> some View {
         HStack(spacing: 14) {
-            WQFilesAppIcon(bundleID: SandboxDisplayName.bundleID(for: entry.identifier), size: 50)
+            HotdogAppIcon(bundleID: SandboxDisplayName.bundleID(for: entry.identifier), size: 50)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.displayName)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                     .lineLimit(1)
                 Text(entry.identifier)
                     .font(.system(size: 12))
-                    .foregroundStyle(WQPalette.secondary)
+                    .foregroundStyle(HDPalette.secondary)
                     .lineLimit(1)
             }
 
@@ -318,11 +318,11 @@ struct WQFilesContainerListView: View {
             }
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(WQPalette.tertiary)
+                .foregroundStyle(HDPalette.tertiary)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(color: Color.black.opacity(0.035), radius: 10, x: 0, y: 3)
         .contentShape(Rectangle())
     }
@@ -370,6 +370,6 @@ struct WQFilesContainerListView: View {
     }
 
     private func toggleFavorite(_ entry: SandboxContainerEntry) {
-        WQFilesFavoriteStore.toggle(path: entry.path, title: entry.displayName)
+        HotdogFavoriteStore.toggle(path: entry.path, title: entry.displayName)
     }
 }

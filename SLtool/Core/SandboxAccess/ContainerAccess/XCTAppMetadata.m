@@ -1,6 +1,6 @@
 // App icon lookup for iOS 26.x.
 //
-// Base chain ported from WQ Files 0.9.5 WQUI.m (kolbicz/WQFiles,
+// Base chain ported from HD Files 0.9.5 HDUI.m (kolbicz/Hotdog,
 // GPL-3.0-or-later). Upstream documents the root problem in its own comment:
 // "iOS 26 refuses this app's icon requests" -- UIKit's private
 // _applicationIconImageForBundleIdentifier:format:scale: only hands a fixed
@@ -20,8 +20,8 @@
 // placeholder can never be presented as a real icon.
 // See THIRD_PARTY_NOTICES.md.
 #import "XCTAppMetadata.h"
-#import "WQAccess.h"
-#import "WQLaunchServices.h"
+#import "HDAccess.h"
+#import "HDLaunchServices.h"
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <dlfcn.h>
@@ -186,7 +186,7 @@ static void XCTRecordFact(NSString *bid, NSString *source, NSString *detail)
     BOOL shouldLog = gXCTIconVerbose || gXCTIconNotes < 12;
     if (shouldLog) gXCTIconNotes++;
     [gXCTFactsLock unlock];
-    if (shouldLog) wq_log(@"icon %@ · %@ · %@", bid, source, detail);
+    if (shouldLog) hd_log(@"icon %@ · %@ · %@", bid, source, detail);
 }
 
 NSDictionary<NSString *, NSString *> *XCTIconFact(NSString *bundleID)
@@ -234,7 +234,7 @@ void XCTClearAppIconCache(void)
     [gXCTFacts removeAllObjects];
     gXCTIconNotes = 0;
     [gXCTFactsLock unlock];
-    wq_log(@"图标缓存已清空（%lu 个文件）", (unsigned long)files.count);
+    hd_log(@"图标缓存已清空（%lu 个文件）", (unsigned long)files.count);
 }
 
 BOOL XCTCatalogIconsEnabled(void)
@@ -246,7 +246,7 @@ BOOL XCTCatalogIconsEnabled(void)
 void XCTSetCatalogIconsEnabled(BOOL enabled)
 {
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kXCTCatalogSetting];
-    wq_log(@"Assets.car 图标解析已%@", enabled ? @"开启" : @"关闭");
+    hd_log(@"Assets.car 图标解析已%@", enabled ? @"开启" : @"关闭");
 }
 
 // MARK: - Source A: UIKit private API across every format
@@ -403,8 +403,8 @@ static NSData *XCTReadFile(NSString *path, NSUInteger limit)
 {
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data.length || data.length > limit) {
-        wq_grant(path.stringByDeletingLastPathComponent);
-        wq_grant(path);
+        hd_grant(path.stringByDeletingLastPathComponent);
+        hd_grant(path);
         data = [NSData dataWithContentsOfFile:path];
     }
     return (data.length && data.length <= limit) ? data : nil;
@@ -415,8 +415,8 @@ static NSDictionary *XCTReadInfo(NSString *bundle)
     NSString *path = [bundle stringByAppendingPathComponent:@"Info.plist"];
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data.length) {
-        wq_grant(bundle);
-        wq_grant(path);
+        hd_grant(bundle);
+        hd_grant(path);
         data = [NSData dataWithContentsOfFile:path];
     }
     if (!data.length || data.length > 8 * 1024 * 1024) return nil;
@@ -511,8 +511,8 @@ static UIImage *XCTCatalogIcon(NSString *bid, NSString *bundle, NSOrderedSet<NSS
                                NSString **source, NSString **detail)
 {
     NSString *car = [bundle stringByAppendingPathComponent:@"Assets.car"];
-    wq_grant(bundle);
-    wq_grant(car);
+    hd_grant(bundle);
+    hd_grant(car);
     if (![[NSFileManager defaultManager] fileExistsAtPath:car]) {
         *detail = @".app 内没有 Assets.car";
         return nil;
@@ -580,7 +580,7 @@ static UIImage *XCTLoosePNGIcon(NSString *bid, NSString *bundle, NSOrderedSet<NS
     }
     NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundle error:NULL];
     if (!files.count) {
-        wq_grant(bundle);
+        hd_grant(bundle);
         files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundle error:NULL] ?: @[];
     }
     NSMutableArray<NSString *> *iconFiles = [NSMutableArray array];
@@ -605,12 +605,12 @@ static UIImage *XCTLoosePNGIcon(NSString *bid, NSString *bundle, NSOrderedSet<NS
 
 static UIImage *XCTBundleIcon(NSString *bid, NSString **source, NSString **detail)
 {
-    NSString *bundle = wq_bundle_path_for_id(bid);
+    NSString *bundle = hd_bundle_path_for_id(bid);
     if (!bundle.length) {
         *detail = @"LaunchServices 未给出 .app 路径";
         return nil;
     }
-    wq_grant(bundle);
+    hd_grant(bundle);
     NSDictionary *info = XCTReadInfo(bundle);
     if (!info) {
         *detail = [NSString stringWithFormat:@"无法读取 %@/Info.plist", bundle.lastPathComponent];

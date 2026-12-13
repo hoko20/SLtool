@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// WQFiles 首页：单页展示「系统容器 / 工具 / 收藏夹 / 最近打开」。
+/// Hotdog 首页：单页展示「系统容器 / 工具 / 收藏夹 / 最近打开」。
 ///
 /// 共享的沙盒检查卡片、访问日志已移到 Core/SandboxAccess/Shared：
 /// 检查的是所有工具共用的能力，统一在设置页「沙盒容器访问」展示。
@@ -9,16 +9,16 @@ import UIKit
 ///
 /// 只依赖工具自己的 Logic 和 Core/FileKit 的共享能力，
 /// 不引用宿主的 AppModel、ContainerManager 或宿主目录。
-struct WQFilesHomeView: View {
-    @State private var recents: [WQFilesRecentItem] = []
-    @State private var favorites: [WQFilesFavorite] = []
+struct HotdogHomeView: View {
+    @State private var recents: [HotdogRecentItem] = []
+    @State private var favorites: [HotdogFavorite] = []
     @State private var openingID: String?
     @State private var route: Route?
     @State private var errorText: String?
     @State private var showGoToPath = false
     @State private var goToPath = ""
     /// 重命名只作用于收藏记录的显示名，不会碰真实路径。
-    @State private var renamingFavorite: WQFilesFavorite?
+    @State private var renamingFavorite: HotdogFavorite?
     @State private var favoriteDraft = ""
     /// 工具内不再做检查，只提供直达设置页共享中心的人口。
     @State private var showAccessCenter = false
@@ -60,8 +60,8 @@ struct WQFilesHomeView: View {
             }
         }
         .task {
-            recents = WQFilesRecentStore.items
-            favorites = WQFilesFavoriteStore.items
+            recents = HotdogRecentStore.items
+            favorites = HotdogFavoriteStore.items
         }
         // 统一走导航推入：系统容器页、文件浏览、Wi-Fi 共享都是「进去」而不是弹窗，
         // 返回用系统返回键，避免 sheet 里再套 NavigationStack 导致工具栏/搜索栏显示异常。
@@ -72,9 +72,9 @@ struct WQFilesHomeView: View {
                                   title: title,
                                   allowsEditing: true,
                                   onOpen: { opened in
-                                      WQFilesRecentStore.add(path: opened.path,
+                                      HotdogRecentStore.add(path: opened.path,
                                                              title: opened.lastPathComponent)
-                                      recents = WQFilesRecentStore.items
+                                      recents = HotdogRecentStore.items
                                   },
                                   enablesFavorite: true)
             case .wifi(let url, let title):
@@ -82,7 +82,7 @@ struct WQFilesHomeView: View {
                     .navigationTitle(title)
                     .navigationBarTitleDisplayMode(.inline)
             case .containers(let root, let wifi):
-                WQFilesContainerListView(root: root, initialWiFi: wifi)
+                HotdogContainerListView(root: root, initialWiFi: wifi)
             }
         }
         // 共享中心以 sheet 承载，避免和设置页互相 push 造成导航栈循环。
@@ -102,8 +102,8 @@ struct WQFilesHomeView: View {
             TextField("显示名称", text: $favoriteDraft)
             Button("保存") {
                 if let item = renamingFavorite {
-                    WQFilesFavoriteStore.rename(path: item.path, to: favoriteDraft)
-                    favorites = WQFilesFavoriteStore.items
+                    HotdogFavoriteStore.rename(path: item.path, to: favoriteDraft)
+                    favorites = HotdogFavoriteStore.items
                 }
                 renamingFavorite = nil
             }
@@ -138,8 +138,8 @@ struct WQFilesHomeView: View {
                     Button {
                         toggleFavorite(path: root.path, title: root.title)
                     } label: {
-                        Label(WQFilesFavoriteStore.contains(root.path) ? "取消收藏" : "收藏目录",
-                              systemImage: WQFilesFavoriteStore.contains(root.path) ? "star.slash" : "star")
+                        Label(HotdogFavoriteStore.contains(root.path) ? "取消收藏" : "收藏目录",
+                              systemImage: HotdogFavoriteStore.contains(root.path) ? "star.slash" : "star")
                     }
                     Button {
                         UIPasteboard.general.string = root.path
@@ -161,9 +161,9 @@ struct WQFilesHomeView: View {
     private var toolsSection: some View {
         Section {
             NavigationLink {
-                WQFilesCacheView()
+                HotdogCacheView()
             } label: {
-                WQFilesToolRow(title: "缓存清理",
+                HotdogToolRow(title: "缓存清理",
                                subtitle: "扫描并清理其他 App 的 Library/Caches 与 tmp",
                                icon: "sparkles",
                                showsChevron: false)
@@ -172,7 +172,7 @@ struct WQFilesHomeView: View {
             Button {
                 showGoToPath = true
             } label: {
-                WQFilesToolRow(title: "前往路径…",
+                HotdogToolRow(title: "前往路径…",
                                subtitle: "输入 /var 或 /private/var 下的路径",
                                icon: "arrow.right.circle")
             }
@@ -196,16 +196,16 @@ struct WQFilesHomeView: View {
                     }
                 }
             } label: {
-                WQFilesToolRow(title: "Wi-Fi 共享",
+                HotdogToolRow(title: "Wi-Fi 共享",
                                subtitle: "选择容器后在电脑浏览器上传 / 下载",
                                icon: "wifi")
             }
 
             Button {
-                WQFilesRecentStore.clear()
+                HotdogRecentStore.clear()
                 recents = []
             } label: {
-                WQFilesToolRow(title: "清空最近打开",
+                HotdogToolRow(title: "清空最近打开",
                                subtitle: "只清除记录，不删除任何文件",
                                icon: "trash.slash",
                                showsChevron: false)
@@ -232,7 +232,7 @@ struct WQFilesHomeView: View {
                     Button {
                         openPath(item.path, title: item.title)
                     } label: {
-                        WQFilesFavoriteRow(item: item)
+                        HotdogFavoriteRow(item: item)
                     }
                     .buttonStyle(.plain)
                     .disabled(openingID != nil)
@@ -295,7 +295,7 @@ struct WQFilesHomeView: View {
                     Button {
                         openRecent(item)
                     } label: {
-                        WQFilesRecentRow(item: item)
+                        HotdogRecentRow(item: item)
                     }
                     .buttonStyle(.plain)
                     .disabled(openingID != nil)
@@ -308,20 +308,20 @@ struct WQFilesHomeView: View {
                         Button {
                             toggleFavorite(path: item.path, title: item.title)
                         } label: {
-                            Label(WQFilesFavoriteStore.contains(item.path) ? "取消收藏" : "收藏目录",
-                                  systemImage: WQFilesFavoriteStore.contains(item.path) ? "star.slash" : "star")
+                            Label(HotdogFavoriteStore.contains(item.path) ? "取消收藏" : "收藏目录",
+                                  systemImage: HotdogFavoriteStore.contains(item.path) ? "star.slash" : "star")
                         }
                         Button(role: .destructive) {
-                            WQFilesRecentStore.remove(item)
-                            recents = WQFilesRecentStore.items
+                            HotdogRecentStore.remove(item)
+                            recents = HotdogRecentStore.items
                         } label: {
                             Label("删除记录", systemImage: "trash")
                         }
                     }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
-                            WQFilesRecentStore.remove(item)
-                            recents = WQFilesRecentStore.items
+                            HotdogRecentStore.remove(item)
+                            recents = HotdogRecentStore.items
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -354,23 +354,23 @@ struct WQFilesHomeView: View {
     // MARK: - 数据
 
     private func toggleFavorite(path: String, title: String) {
-        WQFilesFavoriteStore.toggle(path: path, title: title)
-        favorites = WQFilesFavoriteStore.items
+        HotdogFavoriteStore.toggle(path: path, title: title)
+        favorites = HotdogFavoriteStore.items
     }
 
-    private func removeFavorite(_ item: WQFilesFavorite) {
-        WQFilesFavoriteStore.remove(item)
-        favorites = WQFilesFavoriteStore.items
+    private func removeFavorite(_ item: HotdogFavorite) {
+        HotdogFavoriteStore.remove(item)
+        favorites = HotdogFavoriteStore.items
     }
 
-    private func startRename(_ item: WQFilesFavorite) {
+    private func startRename(_ item: HotdogFavorite) {
         favoriteDraft = item.title
         renamingFavorite = item
     }
 
     // MARK: - 打开
 
-    private func openRecent(_ item: WQFilesRecentItem) {
+    private func openRecent(_ item: HotdogRecentItem) {
         openPath(item.path, title: item.title)
     }
 
@@ -416,8 +416,8 @@ struct WQFilesHomeView: View {
         openingID = nil
         let url = URL(fileURLWithPath: path, isDirectory: true)
         if !wifi {
-            WQFilesRecentStore.add(path: path, title: title)
-            recents = WQFilesRecentStore.items
+            HotdogRecentStore.add(path: path, title: title)
+            recents = HotdogRecentStore.items
         }
         route = wifi ? .wifi(url, title) : .browse(url, title)
     }

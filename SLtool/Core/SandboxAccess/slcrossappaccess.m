@@ -2,18 +2,18 @@
 //  SLCrossAppAccess.m
 //  SLtool
 //
-//  WQ Files 0.9.63 的薄适配层。底层实现位于 ./WQFiles/：
-//  WQAccess（枚举/扫描/读写）+ WQHotdog（sandbox token，hotd0g by lost_fnm，GPL-3.0-or-later）。
+//  HD Files 0.9.63 的薄适配层。底层实现位于 ./Hotdog/：
+//  HDAccess（枚举/扫描/读写）+ HDHotdog（sandbox token，hotd0g by lost_fnm，GPL-3.0-or-later）。
 //
 //  token 来源已从 worse_query 切到 hotd0g：不需要 App Group、不需要特殊
-//  entitlement，免费签名即可跨 App 读写。App 列表仍依靠 WQAccess 的
+//  entitlement，免费签名即可跨 App 读写。App 列表仍依靠 HDAccess 的
 //  LaunchServices 数据库枚举 / inode 扫描（fsgetpath，不受沙盒限制）。
 //
 
 #import "SLCrossAppAccess.h"
-#import "WQFiles/WQAccess.h"
-#import "WQFiles/WQHotdog.h"
-#import "WQFiles/WQLaunchServices.h"
+#import "Hotdog/HDAccess.h"
+#import "Hotdog/HDHotdog.h"
+#import "Hotdog/HDLaunchServices.h"
 #import "ContainerAccess/XCTAppMetadata.h"
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
@@ -29,7 +29,7 @@ static void (^gProgressBlock)(double fraction, NSUInteger found) = nil;
 static void (^gDetailedProgressBlock)(double fraction, NSUInteger found, NSUInteger total) = nil;
 static void (^gAppFoundBlock)(NSDictionary<NSString *, id> *app, NSUInteger index, NSUInteger total) = nil;
 static atomic_bool gScanning = 0;
-static NSString *const kNameCacheKey = @"SLWQFilesDisplayNames";
+static NSString *const kNameCacheKey = @"SLHotdogDisplayNames";
 
 static NSLock *SLStateLock(void) {
     static dispatch_once_t once;
@@ -83,14 +83,14 @@ static void SLPersistNameCache(void) {
     }
 }
 
-/// 对齐 WQtool 的 XCTReadInfo：先直读，读不到就对 bundle 目录与文件本身各 grant
+/// 对齐 HDtool 的 XCTReadInfo：先直读，读不到就对 bundle 目录与文件本身各 grant
 /// 一次再读。侧载 App 的 bundle 分布在 /private/var/containers/Bundle/Application/<UUID>/，
 /// 不 grant 时 NSData 拿到的永远是空——这正是「名称只剩 Bundle ID」的根因。
 static NSData *SLReadFileWithGrant(NSString *path, NSUInteger limit) {
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data.length || data.length > limit) {
-        wq_grant(path.stringByDeletingLastPathComponent);
-        wq_grant(path);
+        hd_grant(path.stringByDeletingLastPathComponent);
+        hd_grant(path);
         data = [NSData dataWithContentsOfFile:path];
     }
     return (data.length && data.length <= limit) ? data : nil;
@@ -309,14 +309,14 @@ static NSDictionary<NSString *, NSString *> *SLBundleNamesFromDisk(BOOL force) {
     NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
     NSString *bundleRoot = @"/private/var/containers/Bundle/Application";
 
-    // 两个来源：① 直接列目录；② WQtool 已验证可用的 bundle 容器表。
+    // 两个来源：① 直接列目录；② HDtool 已验证可用的 bundle 容器表。
     // 某些系统版本下 bundleRoot 不能直接列举，②能兜住。
     NSMutableArray<NSString *> *containers = [NSMutableArray array];
     NSArray<NSString *> *uuids = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundleRoot error:nil];
     for (NSString *uuid in uuids ?: @[]) {
         [containers addObject:[bundleRoot stringByAppendingPathComponent:uuid]];
     }
-    for (NSString *known in (wq_ls_bundle_containers() ?: @[])) {
+    for (NSString *known in (hd_ls_bundle_containers() ?: @[])) {
         NSString *path = SLNormalizePath(known);
         if (path.length && ![containers containsObject:path]) [containers addObject:path];
     }
@@ -357,7 +357,7 @@ static NSString *SLDisplayName(NSString *identifier) {
     if (cached.length && ![cached isEqualToString:identifier]) return cached;
 
     // 精确 Workspace 查询优先：图标解析已证明这条路径在侧载 App 上能拿到 proxy。
-    // 侧载 App 不进 csstore，wq_display_name/allInstalledApplications 都拿不到真名，
+    // 侧载 App 不进 csstore，hd_display_name/allInstalledApplications 都拿不到真名，
     // 只有 applicationForBundleIdentifier: 能查到 localizedName / bundlePath。
     NSString *proxyName = SLNameFromWorkspaceProxy(identifier);
     if (proxyName.length && ![proxyName isEqualToString:identifier]) {
@@ -391,7 +391,7 @@ static NSString *SLDisplayName(NSString *identifier) {
         return workspaceName;
     }
 
-    NSString *name = wq_display_name(identifier);
+    NSString *name = hd_display_name(identifier);
     if (name.length && ![name isEqualToString:identifier]) {
         SLCacheName(identifier, name);
         return name;
@@ -411,8 +411,8 @@ static NSString *SLDisplayName(NSString *identifier) {
         }
     }
 
-    // 名称库不可用时直接读 App 包；SLNameFromBundle 内部已按 WQtool 方式两级授权。
-    NSString *bundlePath = wq_bundle_path_for_id(identifier);
+    // 名称库不可用时直接读 App 包；SLNameFromBundle 内部已按 HDtool 方式两级授权。
+    NSString *bundlePath = hd_bundle_path_for_id(identifier);
     if (!bundlePath.length && [identifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
         bundlePath = NSBundle.mainBundle.bundlePath;
     }
@@ -427,9 +427,9 @@ static NSString *SLDisplayName(NSString *identifier) {
     return name.length ? name : identifier;
 }
 
-/// WQ Files 在 main() 里注册三个 hook；SwiftUI 没有显式 main，用 dyld 构造器更早注册。
+/// HD Files 在 main() 里注册三个 hook；SwiftUI 没有显式 main，用 dyld 构造器更早注册。
 static BOOL SLConfirmFullScan(NSString *what, int64_t ids, double seconds) {
-    wq_log(@"允许完整扫描：%@ | %lld 个文件 ID | 约 %.0f 秒", what, (long long)ids, seconds);
+    hd_log(@"允许完整扫描：%@ | %lld 个文件 ID | 约 %.0f 秒", what, (long long)ids, seconds);
     return YES;
 }
 
@@ -464,18 +464,18 @@ static void SLScanProgressHook(int64_t done, int64_t total, BOOL finished) {
 __attribute__((constructor))
 static void SLCrossAppAccessBootstrap(void) {
     (void)SLStateLock();
-    // 和 WQtool 一样打开 Assets.car 图标解析，否则只有系统 App 能显示图标。
+    // 和 HDtool 一样打开 Assets.car 图标解析，否则只有系统 App 能显示图标。
     XCTSetCatalogIconsEnabled(YES);
-    wq_set_container_label_resolver(wq_bundle_id_for_container);
-    wq_set_container_list_provider(wq_ls_container_paths);
-    wq_set_full_scan_ui(SLConfirmFullScan, SLScanProgressHook);
+    hd_set_container_label_resolver(hd_bundle_id_for_container);
+    hd_set_container_list_provider(hd_ls_container_paths);
+    hd_set_full_scan_ui(SLConfirmFullScan, SLScanProgressHook);
 }
 
 @implementation SLCrossAppAccess
 
 + (void)prepare {
-    // wq_app_group() 会恢复上次中断的 Caches 交换；第一次调用有少量开销。
-    (void)wq_app_group();
+    // hd_app_group() 会恢复上次中断的 Caches 交换；第一次调用有少量开销。
+    (void)hd_app_group();
 }
 
 + (nullable NSString *)lastError {
@@ -488,11 +488,11 @@ static void SLCrossAppAccessBootstrap(void) {
 + (nullable NSString *)unavailableReason {
     // hotd0g 不依赖 App Group，也不需要 iOS 26+。真正的前置条件是
     // Siri Shortcuts 的 XPC 服务可用，且（iOS 18/27）有 FileProvider carrier。
-    if (!wq_hotdog_available()) {
-        if (wq_hotdog_service_refused()) {
+    if (!hd_available()) {
+        if (hd_service_refused()) {
             return @"Siri Shortcuts 服务被拒绝（EPERM）。请重启设备后重试。";
         }
-        return [NSString stringWithFormat:@"hotd0g 当前不可用：%@", wq_hotdog_status()];
+        return [NSString stringWithFormat:@"hotd0g 当前不可用：%@", hd_status()];
     }
     return nil;
 }
@@ -504,11 +504,11 @@ static void SLCrossAppAccessBootstrap(void) {
 }
 
 + (void)stopScanning {
-    wq_full_scan_stop();
+    hd_full_scan_stop();
 }
 
 + (BOOL)fullScanWasDeclined {
-    return wq_full_scan_was_declined();
+    return hd_full_scan_was_declined();
 }
 
 + (NSArray<NSDictionary<NSString *, id> *> *)scanApplicationsWithRefresh:(BOOL)refresh
@@ -533,18 +533,18 @@ static void SLCrossAppAccessBootstrap(void) {
     @try {
         // hotd0g 扫描不依赖 App Group / iOS 26+。若服务不可用，给出明确原因，
         // 但仍返回空列表由界面展示（SandboxHealthStore 会带上 unavailableReason）。
-        if (!wq_hotdog_available()) {
-            SLSetLastError([NSString stringWithFormat:@"hotd0g 不可用：%@", wq_hotdog_status()]);
+        if (!hd_available()) {
+            SLSetLastError([NSString stringWithFormat:@"hotd0g 不可用：%@", hd_status()]);
             return @[];
         }
 
-        // 与 WQtool 完全一致：每次扫描都先 reset miss + invalidate，再 enumerate，
+        // 与 HDtool 完全一致：每次扫描都先 reset miss + invalidate，再 enumerate，
         // 最后才加载名称库。只在 refresh 时做会让名称库一次定位失败后进入 24 小时
         // 冷却，第三方 App 就永远只剩 Bundle ID。
-        wq_display_names_reset_miss();
-        wq_enumerate_invalidate();
+        hd_display_names_reset_miss();
+        hd_enumerate_invalidate();
 
-        NSArray<NSString *> *paths = wq_enumerate(@"/private/var/mobile/Containers/Data/Application",
+        NSArray<NSString *> *paths = hd_enumerate(@"/private/var/mobile/Containers/Data/Application",
                                                   0,
                                                   nil,
                                                   ^(int64_t done, int64_t total, NSUInteger found) {
@@ -556,24 +556,24 @@ static void SLCrossAppAccessBootstrap(void) {
         [SLStateLock() unlock];
 
         if (!paths.count) {
-            NSString *hint = wq_full_scan_was_declined()
+            NSString *hint = hd_full_scan_was_declined()
                 ? @"完整 inode 扫描被拒绝，请重试。"
                 : @"请检查 hotd0g 服务状态与 carrier，或先点「重置访问缓存」。";
             SLSetLastError([NSString stringWithFormat:@"没有取得应用容器列表。%@", hint]);
             return @[];
         }
 
-        // 关键顺序（对齐 WQFiles）：枚举完成后立刻加载 csstore 名称库。
-        // 上面 wq_enumerate 已通过 gContainerListProvider 定位了数据库，
+        // 关键顺序（对齐 Hotdog）：枚举完成后立刻加载 csstore 名称库。
+        // 上面 hd_enumerate 已通过 gContainerListProvider 定位了数据库，
         // 这里必须紧跟加载，不能先做别的名称查询消耗一次性搜索机会。
-        if (!wq_display_names_loaded()) wq_load_display_names();
+        if (!hd_display_names_loaded()) hd_load_display_names();
         // 名称库仍为空：清掉「发现失败」的 24 小时冷却，再同步定位一次（最多 20 秒）。
         // 不清冷却的话，一次失败后下拉刷新也会直接返回 NO，永远拿不到真名。
-        if (!wq_display_names_loaded()) {
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WQLaunchServicesDiscoveryMissedAt"];
-            (void)wq_ensure_ls_store_for_names();
+        if (!hd_display_names_loaded()) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"HDLaunchServicesDiscoveryMissedAt"];
+            (void)hd_ensure_ls_store_for_names();
         }
-        if (!wq_display_names_loaded()) wq_load_display_names();
+        if (!hd_display_names_loaded()) hd_load_display_names();
 
         // 名称库就绪后再预热另外两条来源：Workspace 精确查询 + 磁盘 Info.plist 直读。
         // 它们不依赖 csstore，用于补上不在数据库里的侧载 App。
@@ -585,11 +585,11 @@ static void SLCrossAppAccessBootstrap(void) {
         for (NSString *rawPath in paths) {
             @autoreleasepool {
                 NSString *path = SLNormalizePath(rawPath);
-                NSString *identifier = wq_container_label(path);
-                if (!identifier.length) identifier = wq_bundle_id_for_container(path);
+                NSString *identifier = hd_container_label(path);
+                if (!identifier.length) identifier = hd_bundle_id_for_container(path);
                 if (!identifier.length) continue;
                 // 先确认这个容器真的能拿到 token，拿不到的就不显示。
-                if (!wq_grant(path)) continue;
+                if (!hd_grant(path)) continue;
                 NSString *name = SLDisplayName(identifier);
                 NSDictionary<NSString *, id> *app = @{ @"bundleID": identifier,
                                                        @"name": name,
@@ -627,13 +627,13 @@ static void SLCrossAppAccessBootstrap(void) {
 + (NSDictionary<NSString *, NSString *> *)containerIdentifiers {
     NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
 
-    NSArray<NSString *> *listed = wq_ls_container_paths(nil);
+    NSArray<NSString *> *listed = hd_ls_container_paths(nil);
     for (NSString *raw in listed) {
         @autoreleasepool {
             NSString *path = SLNormalizePath(raw);
             if (!path.length || map[path]) continue;
-            NSString *label = wq_container_label(path);
-            if (!label.length) label = wq_bundle_id_for_container(path);
+            NSString *label = hd_container_label(path);
+            if (!label.length) label = hd_bundle_id_for_container(path);
             map[path] = label ?: @"";
         }
     }
@@ -645,8 +645,8 @@ static void SLCrossAppAccessBootstrap(void) {
         @autoreleasepool {
             NSString *path = SLNormalizePath(raw);
             if (!path.length || map[path]) continue;
-            NSString *label = wq_container_label(path);
-            if (!label.length) label = wq_bundle_id_for_container(path);
+            NSString *label = hd_container_label(path);
+            if (!label.length) label = hd_bundle_id_for_container(path);
             map[path] = label ?: @"";
         }
     }
@@ -654,7 +654,7 @@ static void SLCrossAppAccessBootstrap(void) {
 }
 
 + (void)loadDisplayNamesIfNeeded {
-    if (!wq_display_names_loaded()) wq_load_display_names();
+    if (!hd_display_names_loaded()) hd_load_display_names();
 }
 
 + (nullable NSString *)localizedNameForBundleID:(NSString *)bundleID {
@@ -675,13 +675,13 @@ static void SLCrossAppAccessBootstrap(void) {
     [SLStateLock() unlock];
 
     NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithArray:scanned ?: @[]];
-    NSArray<NSString *> *listed = wq_ls_container_paths(nil);
+    NSArray<NSString *> *listed = hd_ls_container_paths(nil);
     if (listed.count) [candidates addObjectsFromArray:listed];
 
     for (NSString *raw in candidates) {
         NSString *path = SLNormalizePath(raw);
-        NSString *label = wq_container_label(path);
-        if (!label.length) label = wq_bundle_id_for_container(path);
+        NSString *label = hd_container_label(path);
+        if (!label.length) label = hd_bundle_id_for_container(path);
         if ([label isEqualToString:bundleID]) return path;
     }
     return nil;
@@ -692,14 +692,14 @@ static void SLCrossAppAccessBootstrap(void) {
 /// 容器身份：LaunchServices 映射 → 容器元数据里的 MCMMetadataIdentifier。
 /// App Group 容器不属于某个 App，数据库不会映射 owner，只有元数据里有 group id。
 static NSString *SLContainerIdentifier(NSString *path) {
-    NSString *label = wq_container_label(path);
+    NSString *label = hd_container_label(path);
     if (label.length) return label;
-    label = wq_bundle_id_for_container(path);
+    label = hd_bundle_id_for_container(path);
     if (label.length) return label;
 
     NSString *meta = [path stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
-    wq_grant(path);
-    NSData *data = wq_read(meta, 0, nil);
+    hd_grant(path);
+    NSData *data = hd_read(meta, 0, nil);
     if (!data.length) return nil;
     id info = [NSPropertyListSerialization propertyListWithData:data
                                                        options:NSPropertyListImmutable
@@ -710,7 +710,7 @@ static NSString *SLContainerIdentifier(NSString *path) {
     return [identifier isKindOfClass:NSString.class] ? identifier : nil;
 }
 
-/// 只走 WQAccess 的廉价来源：共享扫描缓存、App Group 的 LS 列表、Bundle 容器表。
+/// 只走 HDAccess 的廉价来源：共享扫描缓存、App Group 的 LS 列表、Bundle 容器表。
 /// 绝不在这里对 Bundle/System 目录做分钟级 inode 扫描。
 static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     static NSString *const bundleRoot = @"/private/var/containers/Bundle/Application";
@@ -720,16 +720,16 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     static NSString *const daemonRoot = @"/private/var/mobile/Containers/Data/InternalDaemon";
 
     if ([root isEqualToString:bundleRoot]) {
-        return wq_ls_bundle_containers() ?: @[];
+        return hd_ls_bundle_containers() ?: @[];
     }
     BOOL cheap = [root isEqualToString:appGroupRoot] || [root isEqualToString:dataRoot] ||
                  [root isEqualToString:pluginRoot] || [root isEqualToString:daemonRoot];
     if (cheap) {
-        return wq_enumerate(root, 0, nil, nil) ?: @[];
+        return hd_enumerate(root, 0, nil, nil) ?: @[];
     }
     // System Data 等其它路径：从已知列表里筛，避免触发全盘扫描。
     NSMutableArray<NSString *> *known = [NSMutableArray array];
-    NSArray<NSString *> *listed = wq_ls_container_paths(nil);
+    NSArray<NSString *> *listed = hd_ls_container_paths(nil);
     if (listed.count) [known addObjectsFromArray:listed];
     [SLStateLock() lock];
     NSArray<NSString *> *scanned = gScannedPaths;
@@ -745,30 +745,30 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     if (!base.length) return @[];
 
     // 名称库若刚变为可用，之前缓存的都是「只有 Bundle ID」的旧结果，必须重算。
-    BOOL namesWereLoaded = wq_display_names_loaded();
+    BOOL namesWereLoaded = hd_display_names_loaded();
 
     [SLStateLock() lock];
     NSArray *cached = gRootContainers[base];
     [SLStateLock() unlock];
     if (cached && namesWereLoaded) return cached;
 
-    // 关键顺序：必须先枚举容器，再加载名称库。wq_enumerate 内部会通过
-    // gContainerListProvider(wq_ls_container_paths) 定位并加载 csstore 数据库；
-    // 若在枚举前调用 wq_load_display_names，会消耗一次性 store 搜索机会并进入
-    // 冷却，导致所有 App 只剩 Bundle ID（WQFiles/WQtool 都是枚举在前）。
+    // 关键顺序：必须先枚举容器，再加载名称库。hd_enumerate 内部会通过
+    // gContainerListProvider(hd_ls_container_paths) 定位并加载 csstore 数据库；
+    // 若在枚举前调用 hd_load_display_names，会消耗一次性 store 搜索机会并进入
+    // 冷却，导致所有 App 只剩 Bundle ID（Hotdog/HDtool 都是枚举在前）。
     NSArray<NSString *> *paths = SLPathsUnderRoot(base) ?: @[];
 
-    // 关键：iOS 26 上名称库只认「记住的数据库路径」。WQFiles 靠启动时的完整扫描
-    // 把 csstore 位置记住，所以 wq_display_name 能拿到真名；我们这个页面从没做过
-    // 完整扫描，记住的路径为空 → wq_load_display_names 拿空表 → 只剩 Bundle ID。
-    // 这里同步定位一次数据库（同 WQFiles 后台发现用的有界 inode 搜索，最多 20 秒）。
+    // 关键：iOS 26 上名称库只认「记住的数据库路径」。Hotdog 靠启动时的完整扫描
+    // 把 csstore 位置记住，所以 hd_display_name 能拿到真名；我们这个页面从没做过
+    // 完整扫描，记住的路径为空 → hd_load_display_names 拿空表 → 只剩 Bundle ID。
+    // 这里同步定位一次数据库（同 Hotdog 后台发现用的有界 inode 搜索，最多 20 秒）。
     // 必须先清掉「发现失败」的 24 小时冷却，否则一次失败后一整天都不会再试。
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults removeObjectForKey:@"WQLaunchServicesDiscoveryMissedAt"];
-    wq_display_names_reset_miss();
-    if (!wq_display_names_loaded()) (void)wq_ensure_ls_store_for_names();
+    [defaults removeObjectForKey:@"HDLaunchServicesDiscoveryMissedAt"];
+    hd_display_names_reset_miss();
+    if (!hd_display_names_loaded()) (void)hd_ensure_ls_store_for_names();
     (void)SLWorkspaceDisplayNames(NO);
-    if (!wq_display_names_loaded()) wq_load_display_names();
+    if (!hd_display_names_loaded()) hd_load_display_names();
     // 名称库可能整个加载失败，这里预热磁盘直读兜底（带 TTL，重复进入不会重扫）。
     (void)SLBundleNamesFromDisk(NO);
 
@@ -816,25 +816,25 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     NSString *normalized = SLNormalizePath(path);
     // hotd0g 只能覆盖 /private/var/mobile 及其 Containers / Media / Library。
     // 提前挡掉到不了的路径，避免每次都走一轮注定失败的 XPC。
-    if (!wq_hotdog_supports(normalized)) {
+    if (!hd_supports(normalized)) {
         SLSetLastError(@"hotd0g 无法到达该路径（仅限 /private/var/mobile 及其 Containers/Media/Library）");
         return NO;
     }
-    BOOL ok = wq_grant(normalized);
+    BOOL ok = hd_grant(normalized);
     if (!ok) {
-        SLSetLastError([NSString stringWithFormat:@"hotd0g 申请访问权限失败：%@", wq_hotdog_status()]);
+        SLSetLastError([NSString stringWithFormat:@"hotd0g 申请访问权限失败：%@", hd_status()]);
     }
     return ok;
 }
 
-/// 对齐 WQtool 的 forgetLaunchServicesStore：清掉记住的数据库位置与各类冷却，
+/// 对齐 HDtool 的 forgetLaunchServicesStore：清掉记住的数据库位置与各类冷却，
 /// 让下一次扫描重新定位名称库。名字缓存也一起清空，避免重置后仍显示旧解析结果。
 + (void)forgetLaunchServicesStore {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults removeObjectForKey:@"WQLaunchServicesStore"];
-    [defaults removeObjectForKey:@"WQLaunchServicesStoreMissedAt"];
-    wq_display_names_reset_miss();
-    wq_enumerate_invalidate();
+    [defaults removeObjectForKey:@"HDLaunchServicesStore"];
+    [defaults removeObjectForKey:@"HDLaunchServicesStoreMissedAt"];
+    hd_display_names_reset_miss();
+    hd_enumerate_invalidate();
     [SLStateLock() lock];
     [gNameCache removeAllObjects];
     [SLStateLock() unlock];
@@ -844,7 +844,7 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
 
 + (BOOL)resetAccessCache {
     NSString *reason = nil;
-    if (wq_reset_access_cache(&reason)) {
+    if (hd_reset_access_cache(&reason)) {
         SLSetLastError(nil);
         [self forgetLaunchServicesStore];
         return YES;
@@ -856,33 +856,33 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
 #pragma mark - hotd0g 路由与状态
 
 + (BOOL)hotdogAvailable {
-    return wq_hotdog_available();
+    return hd_available();
 }
 
 + (nonnull NSString *)hotdogStatus {
-    return wq_hotdog_status() ?: @"未知";
+    return hd_status() ?: @"未知";
 }
 
 + (NSInteger)probeHotdogService:(NSTimeInterval *)seconds detail:(NSString *_Nullable *_Nullable)detail {
-    return (NSInteger)wq_hotdog_probe_service(seconds, detail);
+    return (NSInteger)hd_probe_service(seconds, detail);
 }
 
 + (BOOL)hotdogHasCarrier {
-    return wq_hotdog_has_carrier();
+    return hd_has_carrier();
 }
 
 + (BOOL)setHotdogCarrierURL:(NSURL *)url {
-    BOOL ok = wq_hotdog_set_carrier_url(url);
+    BOOL ok = hd_set_carrier_url(url);
     if (!ok) SLSetLastError(@"该文件夹不能作为 FileProvider carrier，请换一个「我的 iPhone」下的文件夹");
     return ok;
 }
 
 + (void)resetHotdog {
-    wq_hotdog_reset();
+    hd_reset();
 }
 
 + (BOOL)hotdogEntitled {
-    return wq_hotdog_entitled();
+    return hd_entitled();
 }
 
 @end

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// WQFiles 私有列表行。共享的检查卡片、设备信息、访问日志已移到
+/// Hotdog 私有列表行。共享的检查卡片、设备信息、访问日志已移到
 /// Core/SandboxAccess/Shared，工具层只保留自己独有的行组件。
 struct SandboxSystemRootRow: View {
     let root: SandboxSystemRoot
@@ -34,7 +34,7 @@ struct SandboxSystemRootRow: View {
     }
 }
 
-struct WQFilesToolRow: View {
+struct HotdogToolRow: View {
     let title: String
     let subtitle: String
     let icon: String
@@ -71,8 +71,8 @@ struct WQFilesToolRow: View {
     }
 }
 
-struct WQFilesRecentRow: View {
-    let item: WQFilesRecentItem
+struct HotdogRecentRow: View {
+    let item: HotdogRecentItem
 
     var body: some View {
         HStack(spacing: 12) {
@@ -87,7 +87,7 @@ struct WQFilesRecentRow: View {
                 Text(item.title)
                     .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
-                Text(WQFilesPathText.short(item.path))
+                Text(HotdogPathText.short(item.path))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -105,8 +105,8 @@ struct WQFilesRecentRow: View {
     }
 }
 
-struct WQFilesFavoriteRow: View {
-    let item: WQFilesFavorite
+struct HotdogFavoriteRow: View {
+    let item: HotdogFavorite
 
     var body: some View {
         HStack(spacing: 12) {
@@ -121,7 +121,7 @@ struct WQFilesFavoriteRow: View {
                 Text(item.title)
                     .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
-                Text(WQFilesPathText.short(item.path))
+                Text(HotdogPathText.short(item.path))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -140,7 +140,7 @@ struct WQFilesFavoriteRow: View {
 }
 
 /// 路径 / 体积的展示格式。
-enum WQFilesPathText {
+enum HotdogPathText {
     static func short(_ path: String) -> String {
         path.replacingOccurrences(of: "/private/var/mobile/Containers/", with: "…/")
     }

@@ -1,12 +1,12 @@
 import Foundation
 
 /// 缓存清理：扫描每个 App 的 `Library/Caches` 与 `tmp`，只删除目录里的内容，
-/// 保留目录本身。逻辑与 WQFiles 一致：
+/// 保留目录本身。逻辑与 Hotdog 一致：
 ///   1. 先给容器申请 token，再统计/删除；
 ///   2. 扫描时记录容器身份（设备号 + inode），清理前重新核对；
 ///   3. 符号链接一律跳过，不跟随；
 ///   4. 小于 64KB 的条目不出现在列表里。
-enum WQFilesCacheService {
+enum HotdogCacheService {
     private static let minimumBytes: Int64 = 64 * 1024
 
     struct PurgeResult {
@@ -16,7 +16,7 @@ enum WQFilesCacheService {
 
     /// 扫描单个 App 的缓存；供边扫描边显示使用。调用方应放在后台线程。
     /// `budget` 限制单个目录树最多遍历的条目数，避免个别超大缓存目录拖死整轮扫描。
-    static func scanOne(_ app: SandboxApp, budget: Int = Int.max) -> WQFilesCacheItem? {
+    static func scanOne(_ app: SandboxApp, budget: Int = Int.max) -> HotdogCacheItem? {
         guard let container = SandboxAccessService.dataPath(for: app) else { return nil }
         guard SandboxAccessService.grant(container) else { return nil }
 
@@ -28,7 +28,7 @@ enum WQFilesCacheService {
         let tempBytes = directorySize(container + "/tmp", budget: budget)
         guard cacheBytes + tempBytes >= minimumBytes else { return nil }
 
-        return WQFilesCacheItem(bundleID: app.bundleID,
+        return HotdogCacheItem(bundleID: app.bundleID,
                                 name: app.name,
                                 containerPath: container,
                                 cacheBytes: cacheBytes,
@@ -43,7 +43,7 @@ enum WQFilesCacheService {
     /// 固定 4 路并发是实测的稳妥值：文件 I/O 可并行，token 又不抖动。
     /// 回调在调用方所在的后台线程触发；调用方负责切主线程更新 UI。
     static func scanAll(_ apps: [SandboxApp],
-                        onItem: @escaping (WQFilesCacheItem) -> Void,
+                        onItem: @escaping (HotdogCacheItem) -> Void,
                         onProgress: @escaping (Int, Int) -> Void) {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 4
@@ -73,7 +73,7 @@ enum WQFilesCacheService {
     }
 
     /// 清理选中的条目；只删除 Caches 与 tmp 里的内容。
-    static func clean(_ items: [WQFilesCacheItem]) -> PurgeResult {
+    static func clean(_ items: [HotdogCacheItem]) -> PurgeResult {
         var freed: Int64 = 0
         var failures: [String] = []
 

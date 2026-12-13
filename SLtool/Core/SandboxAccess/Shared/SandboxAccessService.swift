@@ -2,7 +2,7 @@ import Foundation
 
 /// 跨 App 沙盒访问的共享能力。
 ///
-/// 宿主和任意工具（WQFiles、替换文件等）都复用这同一份实现：
+/// 宿主和任意工具（Hotdog、替换文件等）都复用这同一份实现：
 /// 只依赖 `SLCrossAppAccess`，不读取宿主的 AppModel／ContainerManager，
 /// 进程内只有一份扫描缓存与名称缓存，调用方再多也不会复制。
 enum SandboxAccessService {
@@ -49,7 +49,7 @@ enum SandboxAccessService {
     }
 
     /// 扫描设备上已安装的 App。
-    /// iOS 26 上 LaunchServices 列表接口不可用，必须走 WQAccess 的
+    /// iOS 26 上 LaunchServices 列表接口不可用，必须走 HDAccess 的
     /// LaunchServices 数据库 / inode 扫描（首次较慢，之后增量）。
     ///
     /// 串行执行：同一时刻只允许一次完整扫描，后到的调用等待后直接拿到缓存，

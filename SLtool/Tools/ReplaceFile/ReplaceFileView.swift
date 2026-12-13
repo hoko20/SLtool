@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// WQtool「替换文件」功能的本地实现：
+/// HDtool「替换文件」功能的本地实现：
 /// 选一个目标目录（*.aud_tmp），再选一个源音频（.aud / .amr，可来自沙盒目录或导入包），
 /// 确认后用目标自己的文件名覆盖内容，原文件自动备份。
 struct ReplaceFileView: View {
@@ -38,7 +38,7 @@ struct ReplaceFileView: View {
                         ProgressView().controlSize(.small)
                         Text(model.busyText)
                             .font(.system(size: 12))
-                            .foregroundStyle(WQPalette.secondary)
+                            .foregroundStyle(HDPalette.secondary)
                     }
                 }
 
@@ -47,7 +47,7 @@ struct ReplaceFileView: View {
             .padding(.horizontal, 20)
             .padding(.top, 14)
         }
-        .background(WQPalette.background)
+        .background(HDPalette.background)
         .navigationTitle("语音转发")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -57,7 +57,7 @@ struct ReplaceFileView: View {
                 } label: {
                     Image(systemName: "trash.circle")
                         .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空语音解码缓存")
@@ -145,14 +145,14 @@ struct ReplaceFileView: View {
                             .foregroundStyle(SLTheme.accent)
                         Text("用 .aud / .amr 覆盖 .aud_tmp")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(WQPalette.ink)
+                            .foregroundStyle(HDPalette.ink)
                         Spacer(minLength: 4)
                         Text(introExpanded ? "收起" : "说明")
                             .font(.system(size: 11))
-                            .foregroundStyle(WQPalette.secondary)
+                            .foregroundStyle(HDPalette.secondary)
                         Image(systemName: introExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                     }
                     .contentShape(Rectangle())
                 }
@@ -161,7 +161,7 @@ struct ReplaceFileView: View {
                 if introExpanded {
                     Text("① 选目标目录（可浏览 App 容器或已收藏目录），只列 *.aud_tmp   ② 选源音频（沙盒目录 / 导入单文件或 zip / ipa）   ③ 确认后只替换内容，目标文件名保持原样。原文件会自动备份。")
                         .font(.system(size: 12))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -191,14 +191,14 @@ struct ReplaceFileView: View {
                                                  set: { _ in model.toggleTargetRecursive() })) {
                                 Text("包含子目录")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(WQPalette.ink)
+                                    .foregroundStyle(HDPalette.ink)
                             }
                             .tint(SLTheme.accent)
 
                             Spacer(minLength: 4)
                             Text("\(model.targets.count)")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(WQPalette.secondary)
+                                .foregroundStyle(HDPalette.secondary)
 
                             Button {
                                 UIPasteboard.general.string = model.targetDir ?? ""
@@ -275,12 +275,12 @@ struct ReplaceFileView: View {
                 HStack(spacing: 8) {
                     TextField("或粘贴绝对路径", text: $manualPath)
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .padding(9)
-                        .background(WQPalette.placeholder, in: RoundedRectangle(cornerRadius: 10))
+                        .background(HDPalette.placeholder, in: RoundedRectangle(cornerRadius: 10))
 
                     Button {
                         let path = manualPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -293,10 +293,10 @@ struct ReplaceFileView: View {
                     } label: {
                         Text("加载")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(WQPalette.ink)
+                            .foregroundStyle(HDPalette.ink)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .background(WQPalette.selected, in: Capsule())
+                            .background(HDPalette.selected, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -311,14 +311,14 @@ struct ReplaceFileView: View {
                                              set: { _ in model.toggleRecursive() })) {
                             Text("包含子目录")
                                 .font(.system(size: 13))
-                                .foregroundStyle(WQPalette.ink)
+                                .foregroundStyle(HDPalette.ink)
                         }
                         .tint(SLTheme.accent)
 
                         Spacer(minLength: 4)
                         Text("\(model.sources.count)")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(WQPalette.secondary)
+                            .foregroundStyle(HDPalette.secondary)
 
                         Button { model.loadSources() } label: {
                             Image(systemName: "arrow.clockwise")
@@ -370,7 +370,7 @@ struct ReplaceFileView: View {
 
                     if !model.imported.isEmpty {
                         Button { model.clearImported() } label: {
-                            replacePill("清空", "trash", tone: WQPalette.danger)
+                            replacePill("清空", "trash", tone: HDPalette.danger)
                         }
                         .buttonStyle(.plain)
                         .disabled(model.busy)
@@ -399,14 +399,14 @@ struct ReplaceFileView: View {
                         ForEach(logRows.indices, id: \.self) { index in
                             Text(logRows[index])
                                 .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(WQPalette.secondary)
+                                .foregroundStyle(HDPalette.secondary)
                                 .lineLimit(2)
                         }
                         if model.importLog.count > 3 {
                             Button { showAllLogs.toggle() } label: {
                                 Text(showAllLogs ? "收起" : "更多 \(model.importLog.count - 3) 条")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(WQPalette.ink)
+                                    .foregroundStyle(HDPalette.ink)
                             }
                             .buttonStyle(.plain)
                         }
@@ -445,10 +445,10 @@ struct ReplaceFileView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                         Text("以目标文件名写入，仅替换内容")
                             .font(.system(size: 11))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                     }
                     .padding(.leading, 38)
                     summaryRow("目标", model.selectedTargetFile)
@@ -470,7 +470,7 @@ struct ReplaceFileView: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 15)
                         .frame(maxWidth: .infinity)
-                        .background(WQPalette.ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(HDPalette.ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(!model.canReplace)
@@ -481,7 +481,7 @@ struct ReplaceFileView: View {
             if let error = model.errorText {
                 Text(error)
                     .font(.system(size: 12))
-                    .foregroundStyle(WQPalette.danger)
+                    .foregroundStyle(HDPalette.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let result = model.result {
@@ -490,13 +490,13 @@ struct ReplaceFileView: View {
             if let notice = model.notice {
                 Text(notice)
                     .font(.system(size: 12))
-                    .foregroundStyle(WQPalette.tertiary)
+                    .foregroundStyle(HDPalette.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("覆盖走 wq_write_from_file：先备份目标，再截断并流式写入，目标路径、文件名和 inode 都不变。")
+            Text("覆盖走 hd_write_from_file：先备份目标，再截断并流式写入，目标路径、文件名和 inode 都不变。")
                 .font(.system(size: 11))
-                .foregroundStyle(WQPalette.tertiary)
+                .foregroundStyle(HDPalette.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -506,12 +506,12 @@ struct ReplaceFileView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.selectedTargetFile?.name ?? "未选择目标")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(model.selectedTargetFile == nil ? WQPalette.tertiary : WQPalette.ink)
+                    .foregroundStyle(model.selectedTargetFile == nil ? HDPalette.tertiary : HDPalette.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(model.selectedSourceFile.map { "← " + $0.name } ?? "未选择源")
                     .font(.system(size: 10))
-                    .foregroundStyle(model.selectedSourceFile == nil ? WQPalette.tertiary : WQPalette.secondary)
+                    .foregroundStyle(model.selectedSourceFile == nil ? HDPalette.tertiary : HDPalette.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -526,7 +526,7 @@ struct ReplaceFileView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(WQPalette.ink, in: Capsule())
+                .background(HDPalette.ink, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(!model.canReplace)
@@ -545,7 +545,7 @@ struct ReplaceFileView: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(WQPalette.placeholder)
+                    .fill(HDPalette.placeholder)
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(SLTheme.accent)
@@ -555,18 +555,18 @@ struct ReplaceFileView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(WQPalette.secondary)
+                    .foregroundStyle(HDPalette.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 6)
             Image(systemName: "chevron.right")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(WQPalette.tertiary)
+                .foregroundStyle(HDPalette.tertiary)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -577,7 +577,7 @@ struct ReplaceFileView: View {
         HStack(alignment: .top, spacing: 10) {
             Text(label)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
                 .frame(width: 28, alignment: .leading)
                 .padding(.top, 2)
 
@@ -585,17 +585,17 @@ struct ReplaceFileView: View {
                 if let file {
                     Text(file.name)
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text("\(file.sizeText) · \(file.origin)")
                         .font(.system(size: 11))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                         .lineLimit(1)
                 } else {
                     Text("未选择")
                         .font(.system(size: 13))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                 }
             }
             Spacer(minLength: 0)
@@ -606,10 +606,10 @@ struct ReplaceFileView: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "tray")
                 .font(.system(size: 14))
-                .foregroundStyle(WQPalette.tertiary)
+                .foregroundStyle(HDPalette.tertiary)
             Text(text)
                 .font(.system(size: 12))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
@@ -625,27 +625,27 @@ struct ReplaceFileView: View {
         .foregroundStyle(tone)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(WQPalette.placeholder, in: Capsule())
+        .background(HDPalette.placeholder, in: Capsule())
     }
 
     private func resultCard(_ result: ReplaceFileModel.ReplaceResult) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: result.ok ? "checkmark.seal" : "exclamationmark.triangle")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(result.ok ? SLTheme.accent : WQPalette.danger)
+                .foregroundStyle(result.ok ? SLTheme.accent : HDPalette.danger)
             VStack(alignment: .leading, spacing: 4) {
                 Text(result.title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                 Text(result.detail)
                     .font(.system(size: 12))
-                    .foregroundStyle(WQPalette.secondary)
+                    .foregroundStyle(HDPalette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(14)
-        .background((result.ok ? WQPalette.ink : WQPalette.danger).opacity(0.06),
+        .background((result.ok ? HDPalette.ink : HDPalette.danger).opacity(0.06),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
@@ -657,7 +657,7 @@ private struct ReplaceSectionLabel: View {
     var body: some View {
         Text(text)
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(WQPalette.secondary)
+            .foregroundStyle(HDPalette.secondary)
             .padding(.horizontal, 2)
     }
 }
@@ -677,14 +677,14 @@ private struct ReplaceCard<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(WQPalette.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background(HDPalette.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .shadow(color: Color.black.opacity(0.025), radius: 10, x: 0, y: 3)
     }
 }
 
 private struct ReplaceSeparator: View {
     var body: some View {
-        Rectangle().fill(WQPalette.separator).frame(height: 0.5)
+        Rectangle().fill(HDPalette.separator).frame(height: 0.5)
     }
 }
 
@@ -724,7 +724,7 @@ private struct ReplaceFileList: View {
                          ? "按最新时间 · 共 \(files.count) 个"
                          : "匹配 \(filtered.count) / \(files.count) 个")
                         .font(.system(size: 11))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                         .lineLimit(1)
 
                     Spacer(minLength: 4)
@@ -737,7 +737,7 @@ private struct ReplaceFileList: View {
                     } label: {
                         Image(systemName: showSearch ? "magnifyingglass.circle.fill" : "magnifyingglass")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(showSearch ? WQPalette.ink : WQPalette.secondary)
+                            .foregroundStyle(showSearch ? HDPalette.ink : HDPalette.secondary)
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.plain)
@@ -751,10 +751,10 @@ private struct ReplaceFileList: View {
                             Image(systemName: expanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 9, weight: .bold))
                         }
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(WQPalette.placeholder, in: Capsule())
+                        .background(HDPalette.placeholder, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -766,24 +766,24 @@ private struct ReplaceFileList: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                     TextField("按文件名筛选", text: $query)
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     if !query.isEmpty {
                         Button { query = "" } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 12))
-                                .foregroundStyle(WQPalette.tertiary)
+                                .foregroundStyle(HDPalette.tertiary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(WQPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(HDPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 14)
                 .padding(.bottom, 8)
             }
@@ -792,10 +792,10 @@ private struct ReplaceFileList: View {
                 HStack(spacing: 8) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.system(size: 13))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                     Text("没有匹配「\(query)」的文件")
                         .font(.system(size: 12))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16)
@@ -832,12 +832,12 @@ private struct ReplacePickRow: View {
             HStack(spacing: 11) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                     .font(.system(size: 17))
-                    .foregroundStyle(selected ? SLTheme.accent : WQPalette.tertiary)
+                    .foregroundStyle(selected ? SLTheme.accent : HDPalette.tertiary)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.name)
                         .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
@@ -855,7 +855,7 @@ private struct ReplacePickRow: View {
                         }
                     }
                     .font(.system(size: 10.5))
-                    .foregroundStyle(WQPalette.secondary)
+                    .foregroundStyle(HDPalette.secondary)
                     .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -888,10 +888,10 @@ private struct ReplaceConfirmSheet: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.2.circlepath")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                 Text("确认覆盖这个文件？")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                 Spacer(minLength: 0)
             }
 
@@ -900,22 +900,22 @@ private struct ReplaceConfirmSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                     Text("以目标文件名写入，仅替换内容")
                         .font(.system(size: 11))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                 }
                 .padding(.leading, 30)
                 fileLine("目标", target, strong: true)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(WQPalette.placeholder.opacity(0.6),
+            .background(HDPalette.placeholder.opacity(0.6),
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             Text("原文件会自动备份；目标路径、文件名和 inode 都不变。")
                 .font(.system(size: 11))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
 
             Button {
                 dismiss()
@@ -933,13 +933,13 @@ private struct ReplaceConfirmSheet: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 15)
                 .frame(maxWidth: .infinity)
-                .background(WQPalette.danger, in: Capsule())
+                .background(HDPalette.danger, in: Capsule())
             }
             .buttonStyle(.plain)
 
             Button("取消") { dismiss() }
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .buttonStyle(.plain)
@@ -947,25 +947,25 @@ private struct ReplaceConfirmSheet: View {
         .padding(.horizontal, 20)
         .padding(.top, 6)
         .padding(.bottom, 10)
-        .background(WQPalette.card)
+        .background(HDPalette.card)
     }
 
     private func fileLine(_ label: String, _ file: ReplaceMediaFile, strong: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text(label)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
                 .frame(width: 22, alignment: .leading)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.name)
                     .font(.system(size: 13.5, weight: strong ? .semibold : .medium))
-                    .foregroundStyle(WQPalette.ink)
+                    .foregroundStyle(HDPalette.ink)
                     .lineLimit(2)
                     .truncationMode(.middle)
                 Text("\(file.sizeText) · \(file.origin)")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(WQPalette.secondary)
+                    .foregroundStyle(HDPalette.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)

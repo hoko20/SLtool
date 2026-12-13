@@ -1,15 +1,15 @@
 //
-//  WQLocalization.m
-//  WQ Files
+//  HDLocalization.m
+//  HD Files
 //
 
-#import "WQLocalization.h"
+#import "HDLocalization.h"
 
 // An immutable string that the lookup helpers recognize and pass through.
-@interface WQVerbatimString : NSString
+@interface HDVerbatimString : NSString
 @end
 
-@implementation WQVerbatimString {
+@implementation HDVerbatimString {
     NSString *_text;
 }
 
@@ -26,33 +26,33 @@
 
 @end
 
-NSString *WQVerbatim(NSString *text)
+NSString *HDVerbatim(NSString *text)
 {
-    if (!text || [text isKindOfClass:WQVerbatimString.class]) return text;
-    return [[WQVerbatimString alloc] initWithText:text];
+    if (!text || [text isKindOfClass:HDVerbatimString.class]) return text;
+    return [[HDVerbatimString alloc] initWithText:text];
 }
 
-BOOL WQIsVerbatim(NSString *text)
+BOOL HDIsVerbatim(NSString *text)
 {
-    return [text isKindOfClass:WQVerbatimString.class];
+    return [text isKindOfClass:HDVerbatimString.class];
 }
 
-NSString *WQLocalized(NSString *key)
+NSString *HDLocalized(NSString *key)
 {
-    if (!key.length || WQIsVerbatim(key)) return key;
+    if (!key.length || HDIsVerbatim(key)) return key;
     return NSLocalizedString(key, nil);
 }
 
-NSString *WQLocalizedNullable(NSString *text)
+NSString *HDLocalizedNullable(NSString *text)
 {
-    return text ? WQLocalized(text) : nil;
+    return text ? HDLocalized(text) : nil;
 }
 
-NSString *WQLocalizedFormat(NSString *key, ...)
+NSString *HDLocalizedFormat(NSString *key, ...)
 {
     va_list args;
     va_start(args, key);
-    NSString *format = WQLocalized(key);
+    NSString *format = HDLocalized(key);
     NSString *text = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
     return text;

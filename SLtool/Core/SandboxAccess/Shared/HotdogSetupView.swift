@@ -109,7 +109,7 @@ struct HotdogSetupView: View {
         .sheet(isPresented: $showPicker) {
             DocumentPicker(types: [.folder], asCopy: false) { url in
                 showPicker = false
-                // wq_hotdog_set_carrier_url 内部会 start/stop security scope 并生成
+                // hd_set_carrier_url 内部会 start/stop security scope 并生成
                 // bookmark，这里不再重复 access，避免权限状态互相干扰。
                 let saved = SandboxAccessService.setHotdogCarrier(url: url)
                 refresh()

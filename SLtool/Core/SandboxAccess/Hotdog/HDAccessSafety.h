@@ -1,6 +1,6 @@
-// Portable implementation helpers for WQAccess; no privileged access is performed here.
-#ifndef WQ_ACCESS_SAFETY_H
-#define WQ_ACCESS_SAFETY_H
+// Portable implementation helpers for HDAccess; no privileged access is performed here.
+#ifndef HD_ACCESS_SAFETY_H
+#define HD_ACCESS_SAFETY_H
 #import <Foundation/Foundation.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -9,23 +9,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static inline BOOL WQSameObject(const struct stat *a, const struct stat *b)
+static inline BOOL HDSameObject(const struct stat *a, const struct stat *b)
 {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
 // Only Apple's documented /var alias is allowed. Do not standardize away '..'
 // before walking: every actual ancestor must be opened without following links.
-static inline NSString *WQCanonicalVarPath(NSString *path)
+static inline NSString *HDCanonicalVarPath(NSString *path)
 {
     if ([path isEqualToString:@"/var"] || [path hasPrefix:@"/var/"])
         return [@"/private" stringByAppendingString:path];
     return path;
 }
 
-static inline int WQOpenDirectoryNoLinksFlags(NSString *path, int flags)
+static inline int HDOpenDirectoryNoLinksFlags(NSString *path, int flags)
 {
-    path = WQCanonicalVarPath(path);
+    path = HDCanonicalVarPath(path);
     if (![path hasPrefix:@"/"] || [path rangeOfString:@"\0"].location != NSNotFound) { errno = EINVAL; return -1; }
     // Ancestors need traversal, not enumeration. A file/folder-specific sandbox
     // extension need not grant read-directory rights on all container parents.
@@ -48,12 +48,12 @@ static inline int WQOpenDirectoryNoLinksFlags(NSString *path, int flags)
     return result;
 }
 
-static inline int WQOpenDirectoryNoLinks(NSString *path)
+static inline int HDOpenDirectoryNoLinks(NSString *path)
 {
-    return WQOpenDirectoryNoLinksFlags(path, O_RDONLY);
+    return HDOpenDirectoryNoLinksFlags(path, O_RDONLY);
 }
 
-static inline BOOL WQSyncDirectory(int fd)
+static inline BOOL HDSyncDirectory(int fd)
 {
     int readable = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (readable < 0) return NO;
@@ -64,7 +64,7 @@ static inline BOOL WQSyncDirectory(int fd)
     return ok;
 }
 
-static inline int WQOpenRegularAt(int parent, const char *name, int flags, mode_t mode)
+static inline int HDOpenRegularAt(int parent, const char *name, int flags, mode_t mode)
 {
     // Never allow truncation before the file type has been verified.
     if (flags & O_TRUNC) { errno = EINVAL; return -1; }
@@ -83,7 +83,7 @@ static inline int WQOpenRegularAt(int parent, const char *name, int flags, mode_
     return fd;
 }
 
-static inline BOOL WQWriteBytes(int fd, NSData *data)
+static inline BOOL HDWriteBytes(int fd, NSData *data)
 {
     const uint8_t *bytes = data.bytes;
     size_t done = 0;
@@ -106,39 +106,39 @@ static inline BOOL WQWriteBytes(int fd, NSData *data)
 // before Caches is renamed. The directory operations themselves need no flush:
 // after an app crash or kill they are already in place, and APFS commits
 // changes to one directory in order, so a power loss leaves one of the states
-// WQCacheSwapRecover handles.
-static const char *const WQCacheMarker = ".wq-caches-swap.plist";
-static const char *const WQCacheMarkerTemp = ".wq-caches-swap.plist.tmp";
-static const char *const WQCacheSaved = ".wq-caches-preserved";
+// HDCacheSwapRecover handles.
+static const char *const HDCacheMarker = ".hd-caches-swap.plist";
+static const char *const HDCacheMarkerTemp = ".hd-caches-swap.plist.tmp";
+static const char *const HDCacheSaved = ".hd-caches-preserved";
 
 // An invalid marker means Begin never completed the marker write, so no swap
 // should have started. It is safe to discard only when Caches is still a real
 // directory and no preserved directory exists. Otherwise fail closed.
-static inline BOOL WQCacheInvalidMarkerCanBeDiscarded(int library)
+static inline BOOL HDCacheInvalidMarkerCanBeDiscarded(int library)
 {
     struct stat saved, caches;
-    if (fstatat(library, WQCacheSaved, &saved, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return NO; }
+    if (fstatat(library, HDCacheSaved, &saved, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return NO; }
     if (errno != ENOENT) return NO;
     if (fstatat(library, "Caches", &caches, AT_SYMLINK_NOFOLLOW) != 0) return NO;
     if (!S_ISDIR(caches.st_mode)) { errno = EINVAL; return NO; }
-    if (unlinkat(library, WQCacheMarker, 0) != 0) return NO;
+    if (unlinkat(library, HDCacheMarker, 0) != 0) return NO;
     return fsync(library) == 0;
 }
 
-static inline BOOL WQCacheSwapRecover(int library)
+static inline BOOL HDCacheSwapRecover(int library)
 {
-    int marker = WQOpenRegularAt(library, WQCacheMarker, O_RDONLY, 0);
+    int marker = HDOpenRegularAt(library, HDCacheMarker, O_RDONLY, 0);
     if (marker < 0) {
         if (errno != ENOENT) return NO;
         struct stat saved;
-        if (fstatat(library, WQCacheSaved, &saved, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return NO; }
+        if (fstatat(library, HDCacheSaved, &saved, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return NO; }
         return errno == ENOENT;
     }
     struct stat ms;
     if (fstat(marker, &ms) != 0 || ms.st_size <= 0 || ms.st_size > 65536) {
         close(marker);
         errno = EINVAL;
-        return WQCacheInvalidMarkerCanBeDiscarded(library);
+        return HDCacheInvalidMarkerCanBeDiscarded(library);
     }
     NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)ms.st_size];
     size_t done = 0;
@@ -148,7 +148,7 @@ static inline BOOL WQCacheSwapRecover(int library)
         if (n <= 0) {
             close(marker);
             errno = EIO;
-            return WQCacheInvalidMarkerCanBeDiscarded(library);
+            return HDCacheInvalidMarkerCanBeDiscarded(library);
         }
         done += (size_t)n;
     }
@@ -158,17 +158,17 @@ static inline BOOL WQCacheSwapRecover(int library)
         ![record[@"Device"] isKindOfClass:NSNumber.class] || ![record[@"Inode"] isKindOfClass:NSNumber.class] ||
         ![record[@"Target"] isKindOfClass:NSString.class]) {
         errno = EINVAL;
-        return WQCacheInvalidMarkerCanBeDiscarded(library);
+        return HDCacheInvalidMarkerCanBeDiscarded(library);
     }
     struct stat original = {0}, current = {0};
     original.st_dev = [record[@"Device"] intValue];
     original.st_ino = [record[@"Inode"] unsignedLongLongValue];
-    BOOL savedExists = fstatat(library, WQCacheSaved, &original, AT_SYMLINK_NOFOLLOW) == 0;
+    BOOL savedExists = fstatat(library, HDCacheSaved, &original, AT_SYMLINK_NOFOLLOW) == 0;
     if (!savedExists && errno != ENOENT) return NO;
     struct stat expected = {0};
     expected.st_dev = [record[@"Device"] intValue];
     expected.st_ino = [record[@"Inode"] unsignedLongLongValue];
-    if (savedExists && (!S_ISDIR(original.st_mode) || !WQSameObject(&original, &expected))) { errno = EINVAL; return NO; }
+    if (savedExists && (!S_ISDIR(original.st_mode) || !HDSameObject(&original, &expected))) { errno = EINVAL; return NO; }
     BOOL cachesExists = fstatat(library, "Caches", &current, AT_SYMLINK_NOFOLLOW) == 0;
     if (!cachesExists && errno != ENOENT) return NO;
     if (savedExists) {
@@ -180,28 +180,28 @@ static inline BOOL WQCacheSwapRecover(int library)
             if (![record[@"Target"] isEqualToString:[NSString stringWithUTF8String:link]]) { errno = EEXIST; return NO; }
             if (unlinkat(library, "Caches", 0) != 0) return NO;
         }
-        if (renameatx_np(library, WQCacheSaved, library, "Caches", RENAME_EXCL) != 0) return NO;
-    } else if (!cachesExists || !S_ISDIR(current.st_mode) || !WQSameObject(&current, &expected)) {
+        if (renameatx_np(library, HDCacheSaved, library, "Caches", RENAME_EXCL) != 0) return NO;
+    } else if (!cachesExists || !S_ISDIR(current.st_mode) || !HDSameObject(&current, &expected)) {
         errno = EINVAL; return NO;
     }
-    return unlinkat(library, WQCacheMarker, 0) == 0;
+    return unlinkat(library, HDCacheMarker, 0) == 0;
 }
 
 // Normal startup performs no writes. Only an existing recovery marker or saved
 // directory opens the same cross-process lock used by token issuance.
-static inline BOOL WQRecoverCacheSwapAtPath(NSString *libraryPath)
+static inline BOOL HDRecoverCacheSwapAtPath(NSString *libraryPath)
 {
-    int library = WQOpenDirectoryNoLinks(libraryPath);
+    int library = HDOpenDirectoryNoLinks(libraryPath);
     if (library < 0) return errno == ENOENT;
     struct stat st;
-    BOOL marker = fstatat(library, WQCacheMarker, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    BOOL marker = fstatat(library, HDCacheMarker, &st, AT_SYMLINK_NOFOLLOW) == 0;
     int markerError = marker ? 0 : errno;
-    BOOL saved = fstatat(library, WQCacheSaved, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    BOOL saved = fstatat(library, HDCacheSaved, &st, AT_SYMLINK_NOFOLLOW) == 0;
     int savedError = saved ? 0 : errno;
     if ((!marker && markerError != ENOENT) || (!saved && savedError != ENOENT)) { close(library); return NO; }
     if (!marker && !saved) { close(library); return YES; }
-    int lock = WQOpenRegularAt(library, ".wq-caches-lock", O_RDWR | O_CREAT, 0600);
-    BOOL ok = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0 && WQCacheSwapRecover(library);
+    int lock = HDOpenRegularAt(library, ".hd-caches-lock", O_RDWR | O_CREAT, 0600);
+    BOOL ok = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0 && HDCacheSwapRecover(library);
     int error = errno;
     if (lock >= 0) close(lock);
     close(library);
@@ -212,12 +212,12 @@ static inline BOOL WQRecoverCacheSwapAtPath(NSString *libraryPath)
 // Manual repair (the startup check's Reset Access Cache): puts Library/Caches
 // back to a plain folder whatever state it is in, e.g. a symbolic link left
 // by another worse_query app sharing the App Group (issue #42). Nothing is
-// deleted: anything in the way is renamed to .wq-caches-reset-<id>. `done`
+// deleted: anything in the way is renamed to .hd-caches-reset-<id>. `done`
 // gets a short description of the steps, for the Log.
-static inline BOOL WQCacheSwapReset(int library, NSMutableArray<NSString *> *done)
+static inline BOOL HDCacheSwapReset(int library, NSMutableArray<NSString *> *done)
 {
-    if (unlinkat(library, WQCacheMarkerTemp, 0) == 0) [done addObject:@"removed the temporary marker"];
-    NSString *(^aside)(void) = ^NSString *{ return [@".wq-caches-reset-" stringByAppendingString:NSUUID.UUID.UUIDString]; };
+    if (unlinkat(library, HDCacheMarkerTemp, 0) == 0) [done addObject:@"removed the temporary marker"];
+    NSString *(^aside)(void) = ^NSString *{ return [@".hd-caches-reset-" stringByAppendingString:NSUUID.UUID.UUIDString]; };
     struct stat st;
     if (fstatat(library, "Caches", &st, AT_SYMLINK_NOFOLLOW) == 0) {
         if (S_ISLNK(st.st_mode)) {
@@ -229,18 +229,18 @@ static inline BOOL WQCacheSwapReset(int library, NSMutableArray<NSString *> *don
             [done addObject:[@"moved a non-folder Caches to " stringByAppendingString:name]];
         }
     } else if (errno != ENOENT) return NO;
-    if (fstatat(library, WQCacheSaved, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+    if (fstatat(library, HDCacheSaved, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         BOOL cachesFree = fstatat(library, "Caches", &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT;
         if (cachesFree) {
-            if (renameatx_np(library, WQCacheSaved, library, "Caches", RENAME_EXCL) != 0) return NO;
+            if (renameatx_np(library, HDCacheSaved, library, "Caches", RENAME_EXCL) != 0) return NO;
             [done addObject:@"restored the preserved Caches"];
         } else {
             NSString *name = aside();
-            if (renameatx_np(library, WQCacheSaved, library, name.fileSystemRepresentation, RENAME_EXCL) != 0) return NO;
+            if (renameatx_np(library, HDCacheSaved, library, name.fileSystemRepresentation, RENAME_EXCL) != 0) return NO;
             [done addObject:[@"moved the preserved Caches to " stringByAppendingString:name]];
         }
     } else if (errno != ENOENT) return NO;
-    if (unlinkat(library, WQCacheMarker, 0) == 0) [done addObject:@"removed the swap marker"];
+    if (unlinkat(library, HDCacheMarker, 0) == 0) [done addObject:@"removed the swap marker"];
     else if (errno != ENOENT) return NO;
     if (fstatat(library, "Caches", &st, AT_SYMLINK_NOFOLLOW) != 0) {
         if (errno != ENOENT || mkdirat(library, "Caches", 0755) != 0) return NO;
@@ -250,34 +250,34 @@ static inline BOOL WQCacheSwapReset(int library, NSMutableArray<NSString *> *don
 }
 
 // Explicit repair only (Reset Access Cache). Token requests keep refusing a
-// .wq-caches-lock that is not a regular file. Repair moves such an entry (a
+// .hd-caches-lock that is not a regular file. Repair moves such an entry (a
 // link, folder, pipe...) aside with a no-replace rename to
-// .wq-caches-lock-quarantine-<id>; its target and contents are never
+// .hd-caches-lock-quarantine-<id>; its target and contents are never
 // followed, opened or removed. Then a new regular lock is created exclusively.
 // Returns the open lock descriptor, or -1 with errno set.
-static const char *const WQCacheLock = ".wq-caches-lock";
-static inline int WQCacheLockOpenForRepair(int library, NSMutableArray<NSString *> *done)
+static const char *const HDCacheLock = ".hd-caches-lock";
+static inline int HDCacheLockOpenForRepair(int library, NSMutableArray<NSString *> *done)
 {
-    int lock = WQOpenRegularAt(library, WQCacheLock, O_RDWR | O_CREAT, 0600);
+    int lock = HDOpenRegularAt(library, HDCacheLock, O_RDWR | O_CREAT, 0600);
     if (lock >= 0) return lock;
     struct stat st;
-    if (fstatat(library, WQCacheLock, &st, AT_SYMLINK_NOFOLLOW) != 0) return -1;
+    if (fstatat(library, HDCacheLock, &st, AT_SYMLINK_NOFOLLOW) != 0) return -1;
     if (S_ISREG(st.st_mode)) { errno = EBUSY; return -1; }   // a regular lock that still could not be opened
-    NSString *name = [@".wq-caches-lock-quarantine-" stringByAppendingString:NSUUID.UUID.UUIDString];
-    if (renameatx_np(library, WQCacheLock, library, name.fileSystemRepresentation, RENAME_EXCL) != 0) return -1;
+    NSString *name = [@".hd-caches-lock-quarantine-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    if (renameatx_np(library, HDCacheLock, library, name.fileSystemRepresentation, RENAME_EXCL) != 0) return -1;
     struct stat moved;
-    BOOL same = fstatat(library, name.fileSystemRepresentation, &moved, AT_SYMLINK_NOFOLLOW) == 0 && WQSameObject(&moved, &st);
+    BOOL same = fstatat(library, name.fileSystemRepresentation, &moved, AT_SYMLINK_NOFOLLOW) == 0 && HDSameObject(&moved, &st);
     NSString *kind = S_ISLNK(st.st_mode) ? @"link" : S_ISDIR(st.st_mode) ? @"folder" : @"special file";
     [done addObject:[NSString stringWithFormat:@"moved a non-regular lock (%@%@) to %@", kind,
                      same ? @"" : @", replaced meanwhile", name]];
-    lock = WQOpenRegularAt(library, WQCacheLock, O_RDWR | O_CREAT | O_EXCL, 0600);
+    lock = HDOpenRegularAt(library, HDCacheLock, O_RDWR | O_CREAT | O_EXCL, 0600);
     if (lock < 0) return -1;
     if (fsync(library) != 0) { int err = errno; close(lock); errno = err; return -1; }
     [done addObject:@"created a new lock"];
     return lock;
 }
 
-static inline BOOL WQAbsolutePathGrammar(NSString *path)
+static inline BOOL HDAbsolutePathGrammar(NSString *path)
 {
     if (![path hasPrefix:@"/"] || path.length < 2 || [path rangeOfString:@"\0"].location != NSNotFound) return NO;
     NSArray *parts = [path componentsSeparatedByString:@"/"];
@@ -288,10 +288,10 @@ static inline BOOL WQAbsolutePathGrammar(NSString *path)
     return YES;
 }
 
-static inline int WQCreateDirectoriesNoLinksMode(NSString *path, mode_t mode)
+static inline int HDCreateDirectoriesNoLinksMode(NSString *path, mode_t mode)
 {
-    path = WQCanonicalVarPath(path);
-    if (!WQAbsolutePathGrammar(path)) { errno = EINVAL; return -1; }
+    path = HDCanonicalVarPath(path);
+    if (!HDAbsolutePathGrammar(path)) { errno = EINVAL; return -1; }
     int fd = open("/", O_SEARCH | O_CLOEXEC);
     if (fd < 0) return -1;
     for (NSString *part in [path componentsSeparatedByString:@"/"]) {
@@ -299,7 +299,7 @@ static inline int WQCreateDirectoriesNoLinksMode(NSString *path, mode_t mode)
         int next = openat(fd, part.fileSystemRepresentation, O_SEARCH | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (next < 0 && errno == ENOENT) {
             if (mkdirat(fd, part.fileSystemRepresentation, mode) != 0 && errno != EEXIST) { int err = errno; close(fd); errno = err; return -1; }
-            if (!WQSyncDirectory(fd)) { int err = errno; close(fd); errno = err; return -1; }
+            if (!HDSyncDirectory(fd)) { int err = errno; close(fd); errno = err; return -1; }
             next = openat(fd, part.fileSystemRepresentation, O_SEARCH | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         }
         int err = errno;
@@ -314,12 +314,12 @@ static inline int WQCreateDirectoriesNoLinksMode(NSString *path, mode_t mode)
     return result;
 }
 
-static inline int WQCreateDirectoriesNoLinks(NSString *path)
+static inline int HDCreateDirectoriesNoLinks(NSString *path)
 {
-    return WQCreateDirectoriesNoLinksMode(path, 0700);
+    return HDCreateDirectoriesNoLinksMode(path, 0700);
 }
 
-static inline BOOL WQBackupStampValid(NSString *stamp)
+static inline BOOL HDBackupStampValid(NSString *stamp)
 {
     if (stamp.length < 15) return NO;
     static NSCache<NSString *, NSNumber *> *cache;
@@ -359,8 +359,8 @@ static inline BOOL WQBackupStampValid(NSString *stamp)
 }
 
 // One numeric field of a valid stamp (digits only, overflow already ruled out
-// by WQBackupStampValid).
-static inline uint64_t WQBackupStampField(NSString *part)
+// by HDBackupStampValid).
+static inline uint64_t HDBackupStampField(NSString *part)
 {
     uint64_t number = 0;
     for (NSUInteger i = 0; i < part.length; i++) number = number * 10 + (uint64_t)([part characterAtIndex:i] - '0');
@@ -373,9 +373,9 @@ static inline uint64_t WQBackupStampField(NSString *part)
 // prefix. Invalid names fall back to text order, after every valid stamp.
 // The time is local wall-clock time: a later clock or time-zone rollback can
 // still make a newer unit compare older (the format stores no offset).
-static inline NSComparisonResult WQBackupStampCompare(NSString *a, NSString *b)
+static inline NSComparisonResult HDBackupStampCompare(NSString *a, NSString *b)
 {
-    BOOL validA = WQBackupStampValid(a), validB = WQBackupStampValid(b);
+    BOOL validA = HDBackupStampValid(a), validB = HDBackupStampValid(b);
     if (!validA || !validB) {
         if (validA != validB) return validA ? NSOrderedAscending : NSOrderedDescending;
         return [a compare:b];
@@ -384,7 +384,7 @@ static inline NSComparisonResult WQBackupStampCompare(NSString *a, NSString *b)
     for (NSUInteger i = 0; i < MAX(pa.count, pb.count); i++) {
         if (i >= pa.count) return NSOrderedAscending;
         if (i >= pb.count) return NSOrderedDescending;
-        uint64_t x = WQBackupStampField(pa[i]), y = WQBackupStampField(pb[i]);
+        uint64_t x = HDBackupStampField(pa[i]), y = HDBackupStampField(pb[i]);
         if (x != y) return x < y ? NSOrderedAscending : NSOrderedDescending;
     }
     return NSOrderedSame;

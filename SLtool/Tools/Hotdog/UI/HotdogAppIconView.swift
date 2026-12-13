@@ -2,12 +2,12 @@ import SwiftUI
 import UIKit
 
 /// App 图标缓存：图标解析需要磁盘 IO 和容器授权，统一放在一条串行队列，
-/// 避免列表首次出现时把 WQAccess 的 token 缓存打满。
-final class WQFilesIconCache {
-    static let shared = WQFilesIconCache()
+/// 避免列表首次出现时把 HDAccess 的 token 缓存打满。
+final class HotdogIconCache {
+    static let shared = HotdogIconCache()
 
     private let cache = NSCache<NSString, UIImage>()
-    private let queue = DispatchQueue(label: "wqfiles.icons", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "hotdog.icons", qos: .userInitiated)
 
     private init() {
         cache.countLimit = 256
@@ -16,7 +16,7 @@ final class WQFilesIconCache {
     func cached(_ bundleID: String) -> UIImage? {
         guard let hit = cache.object(forKey: bundleID as NSString) else { return nil }
         // 旧版本把「灰色占位 PNG」写进了结果，命中时再判一次：近似纯灰就当没读到。
-        return WQFilesIconCache.isPlaceholder(hit) ? nil : hit
+        return HotdogIconCache.isPlaceholder(hit) ? nil : hit
     }
 
     func image(for bundleID: String) async -> UIImage? {
@@ -28,7 +28,7 @@ final class WQFilesIconCache {
                     guard let image = UIImage(data: data, scale: 2) else { return nil }
                     // 解析出来的若是近似纯灰的占位图，一律按「未读到真图标」处理，
                     // 让上层显示「灰色方块 + 白色齿轮」。
-                    return WQFilesIconCache.isPlaceholder(image) ? nil : image
+                    return HotdogIconCache.isPlaceholder(image) ? nil : image
                 }
                 if let image {
                     self.cache.setObject(image, forKey: bundleID as NSString)
@@ -80,7 +80,7 @@ final class WQFilesIconCache {
 
 /// App 图标：能解析到真图标就显示真图标（水印相机、腾讯视频那样），
 /// 解析不到时用灰色方块 + 白色齿轮占位（微信、公众号助手那样），不是彩色渐变。
-struct WQFilesAppIcon: View {
+struct HotdogAppIcon: View {
     let bundleID: String
     var size: CGFloat = 36
 
@@ -108,11 +108,11 @@ struct WQFilesAppIcon: View {
         }
         .frame(width: size, height: size)
         .task(id: bundleID) {
-            if let hit = WQFilesIconCache.shared.cached(bundleID) {
+            if let hit = HotdogIconCache.shared.cached(bundleID) {
                 image = hit
                 return
             }
-            image = await WQFilesIconCache.shared.image(for: bundleID)
+            image = await HotdogIconCache.shared.image(for: bundleID)
         }
     }
 }

@@ -1,5 +1,5 @@
-// App icon lookup for iOS 26.x. Base chain ported from WQ Files 0.9.5
-// WQUI.m (kolbicz/WQFiles, GPL-3.0-or-later); the additional sources are
+// App icon lookup for iOS 26.x. Base chain ported from HD Files 0.9.5
+// HDUI.m (kolbicz/Hotdog, GPL-3.0-or-later); the additional sources are
 // this project's integration layer. See THIRD_PARTY_NOTICES.md.
 #import <Foundation/Foundation.h>
 

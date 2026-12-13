@@ -16,7 +16,7 @@ struct SLFileBrowserView: View {
     var onOpen: ((URL) -> Void)?
     /// 以 sheet 形式使用时传关闭动作，顶部会显示「完成」。
     var onClose: (() -> Void)?
-    /// WQFiles 传 true：长按文件/文件夹可收藏到首页，便于快速定位应用数据路径。
+    /// Hotdog 传 true：长按文件/文件夹可收藏到首页，便于快速定位应用数据路径。
     var enablesFavorite: Bool = false
     /// 目录选择模式：传了就在工具栏显示「选择此目录」，供替换文件等工具复用。
     var onPickDirectory: ((URL) -> Void)?
@@ -106,7 +106,7 @@ struct SLFileBrowserView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
-                        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -143,7 +143,7 @@ struct SLFileBrowserView: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
         }
-        .background(WQPalette.background)
+        .background(HDPalette.background)
         .navigationTitle(query.isEmpty ? currentTitle : "搜索")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索文件")
@@ -223,7 +223,7 @@ struct SLFileBrowserView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var breadcrumb: some View {
@@ -269,34 +269,34 @@ struct SLFileBrowserView: View {
                 if selectMode {
                     Image(systemName: selection.contains(entry.url) ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 17))
-                        .foregroundStyle(selection.contains(entry.url) ? SLTheme.accent : WQPalette.tertiary)
+                        .foregroundStyle(selection.contains(entry.url) ? SLTheme.accent : HDPalette.tertiary)
                         .frame(width: 20)
                 }
 
-                // 与 WQtool 的 EntryCard 一致：圆角方块包住类型图标。
+                // 与 HDtool 的 EntryCard 一致：圆角方块包住类型图标。
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(entry.isDirectory ? WQPalette.selected : WQPalette.placeholder)
+                        .fill(entry.isDirectory ? HDPalette.selected : HDPalette.placeholder)
                     Image(systemName: entry.icon)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(entry.isDirectory ? WQPalette.ink : WQPalette.secondary)
+                        .foregroundStyle(entry.isDirectory ? HDPalette.ink : HDPalette.secondary)
                 }
                 .frame(width: 34, height: 34)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.name)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(WQPalette.ink)
+                        .foregroundStyle(HDPalette.ink)
                         .lineLimit(2)
                     if query.isEmpty {
                         Text(entry.detailText)
                             .font(.system(size: 11))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                             .lineLimit(1)
                     } else {
                         Text(relativeParent(of: entry.url))
                             .font(.system(size: 11))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                             .lineLimit(1)
                     }
                 }
@@ -306,18 +306,18 @@ struct SLFileBrowserView: View {
                 if !entry.isDirectory {
                     Text(entry.sizeText)
                         .font(.system(size: 12))
-                        .foregroundStyle(WQPalette.secondary)
+                        .foregroundStyle(HDPalette.secondary)
                         .lineLimit(1)
                 }
                 if entry.isDirectory && !selectMode {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(WQPalette.tertiary)
+                        .foregroundStyle(HDPalette.tertiary)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
-            .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
             .contentShape(Rectangle())
         }
@@ -339,11 +339,11 @@ struct SLFileBrowserView: View {
     private func contextMenu(_ entry: SLFileEntry) -> some View {
         if enablesFavorite {
             Button {
-                let added = WQFilesFavoriteStore.toggle(path: entry.url.path, title: entry.name)
+                let added = HotdogFavoriteStore.toggle(path: entry.url.path, title: entry.name)
                 show(added ? "已收藏，可在沙盒APP应用首页快速打开" : "已取消收藏")
             } label: {
-                Label(WQFilesFavoriteStore.contains(entry.url.path) ? "取消收藏" : "收藏路径",
-                      systemImage: WQFilesFavoriteStore.contains(entry.url.path) ? "star.slash" : "star")
+                Label(HotdogFavoriteStore.contains(entry.url.path) ? "取消收藏" : "收藏路径",
+                      systemImage: HotdogFavoriteStore.contains(entry.url.path) ? "star.slash" : "star")
             }
             Divider()
         }

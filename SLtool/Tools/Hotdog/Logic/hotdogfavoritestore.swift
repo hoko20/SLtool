@@ -1,13 +1,13 @@
 import Foundation
 
 /// 工具自己的收藏夹：只收藏目录路径，不依赖宿主状态。
-enum WQFilesFavoriteStore {
-    private static let key = "wqfiles.favorites.v1"
+enum HotdogFavoriteStore {
+    private static let key = "hotdog.favorites.v1"
     private static let limit = 24
 
-    static var items: [WQFilesFavorite] {
+    static var items: [HotdogFavorite] {
         guard let data = UserDefaults.standard.data(forKey: key),
-              let list = try? JSONDecoder().decode([WQFilesFavorite].self, from: data) else {
+              let list = try? JSONDecoder().decode([HotdogFavorite].self, from: data) else {
             return []
         }
         return list
@@ -27,14 +27,14 @@ enum WQFilesFavoriteStore {
             save(list)
             return false
         }
-        list.insert(WQFilesFavorite(path: normalized,
+        list.insert(HotdogFavorite(path: normalized,
                                     title: title.isEmpty ? (normalized as NSString).lastPathComponent : title),
                     at: 0)
         save(Array(list.prefix(limit)))
         return true
     }
 
-    static func remove(_ item: WQFilesFavorite) {
+    static func remove(_ item: HotdogFavorite) {
         save(items.filter { $0.path != item.path })
     }
 
@@ -51,7 +51,7 @@ enum WQFilesFavoriteStore {
         return true
     }
 
-    private static func save(_ list: [WQFilesFavorite]) {
+    private static func save(_ list: [HotdogFavorite]) {
         guard let data = try? JSONEncoder().encode(list) else { return }
         UserDefaults.standard.set(data, forKey: key)
     }

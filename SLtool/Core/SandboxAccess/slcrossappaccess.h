@@ -2,7 +2,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// 跨 App 容器访问：基于 WQ Files 0.9.63 的 WQAccess + hotd0g（GPL-3.0-or-later）。
+/// 跨 App 容器访问：基于 HD Files 0.9.63 的 HDAccess + hotd0g（GPL-3.0-or-later）。
 ///
 /// 原理：连接 Siri Shortcuts 的 XPC 服务，用伪造的 FileProvider bookmark 让它
 /// 签发一个 sandbox extension token；consume 之后本进程就能直接读写目标目录。
@@ -53,14 +53,14 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSDictionary<NSString *, NSString *> *)containerIdentifiers;
 
 /// 某个系统容器父目录下的直接子容器（path / identifier / name）。
-/// 由 WQAccess 的廉价来源提供：共享扫描缓存、App Group 的 LaunchServices 列表、
+/// 由 HDAccess 的廉价来源提供：共享扫描缓存、App Group 的 LaunchServices 列表、
 /// Bundle 容器表；不会为单个父目录触发分钟级全盘扫描。结果按父目录缓存。
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)containersUnderRoot:(NSString *)root;
 
 /// 清空系统容器列表缓存（重置访问缓存后调用）。
 + (void)clearContainerRootCache;
 
-/// 清除记住的 LaunchServices 数据库位置与名称缓存，下次扫描重新定位（对齐 WQtool）。
+/// 清除记住的 LaunchServices 数据库位置与名称缓存，下次扫描重新定位（对齐 HDtool）。
 + (void)forgetLaunchServicesStore;
 
 /// 确保 LaunchServices 名称库已加载（读磁盘，调用方应放在后台线程）。

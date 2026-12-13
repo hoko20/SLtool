@@ -1,13 +1,13 @@
 //
-//  WQCore.m
-//  WQ Files
+//  HDCore.m
+//  HD Files
 //
 //  GPL-3.0-or-later.
 //
 
-#import "WQCore.h"
+#import "HDCore.h"
 
-@implementation WQEditState
+@implementation HDEditState
 
 - (void)noteChange
 {
@@ -35,7 +35,7 @@
 
 @end
 
-static BOOL WQHexValue(unichar c, uint8_t *value)
+static BOOL HDHexValue(unichar c, uint8_t *value)
 {
     if (c >= '0' && c <= '9') *value = (uint8_t)(c - '0');
     else if (c >= 'a' && c <= 'f') *value = (uint8_t)(c - 'a' + 10);
@@ -46,7 +46,7 @@ static BOOL WQHexValue(unichar c, uint8_t *value)
 
 // Stops as soon as a byte beyond maxBytes would be produced, so the output
 // never grows past the caller's bound.
-static NSData *WQParseHexBounded(NSString *text, BOOL allowAngleBrackets, NSUInteger maxBytes)
+static NSData *HDParseHexBounded(NSString *text, BOOL allowAngleBrackets, NSUInteger maxBytes)
 {
     NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     NSMutableData *out = [NSMutableData dataWithCapacity:MIN(maxBytes, (NSUInteger)4096)];
@@ -55,7 +55,7 @@ static NSData *WQParseHexBounded(NSString *text, BOOL allowAngleBrackets, NSUInt
         unichar c = [text characterAtIndex:i];
         if ([spaces characterIsMember:c] || (allowAngleBrackets && (c == '<' || c == '>'))) continue;
         uint8_t value = 0;
-        if (!WQHexValue(c, &value)) return nil;
+        if (!HDHexValue(c, &value)) return nil;
         if (high < 0) {
             if (out.length >= maxBytes) return nil;   // a byte past the bound would start here
             high = value;
@@ -68,12 +68,12 @@ static NSData *WQParseHexBounded(NSString *text, BOOL allowAngleBrackets, NSUInt
     return high < 0 ? out : nil;
 }
 
-NSData *WQParseHex(NSString *text, BOOL allowAngleBrackets)
+NSData *HDParseHex(NSString *text, BOOL allowAngleBrackets)
 {
-    return WQParseHexBounded(text, allowAngleBrackets, NSUIntegerMax);
+    return HDParseHexBounded(text, allowAngleBrackets, NSUIntegerMax);
 }
 
-NSUInteger WQHexExactInputCharacterLimit(NSUInteger count)
+NSUInteger HDHexExactInputCharacterLimit(NSUInteger count)
 {
     // Two digits per byte plus generous separators/padding; saturates instead
     // of wrapping for absurd counts.
@@ -81,19 +81,19 @@ NSUInteger WQHexExactInputCharacterLimit(NSUInteger count)
     return count * 4 + 256;
 }
 
-NSData *WQParseHexExactly(NSString *text, NSUInteger count)
+NSData *HDParseHexExactly(NSString *text, NSUInteger count)
 {
-    if (!text || text.length > WQHexExactInputCharacterLimit(count)) return nil;
-    NSData *bytes = WQParseHexBounded(text, NO, count);
+    if (!text || text.length > HDHexExactInputCharacterLimit(count)) return nil;
+    NSData *bytes = HDParseHexBounded(text, NO, count);
     return bytes.length == count ? bytes : nil;
 }
 
-BOOL WQPatchRangeValid(unsigned long long offset, NSUInteger length, unsigned long long fileSize)
+BOOL HDPatchRangeValid(unsigned long long offset, NSUInteger length, unsigned long long fileSize)
 {
     return offset <= fileSize && length <= fileSize - offset;
 }
 
-NSDictionary<NSString *, NSNumber *> *WQRestorePlan(BOOL hasDocuments, BOOL hasLibrary)
+NSDictionary<NSString *, NSNumber *> *HDRestorePlan(BOOL hasDocuments, BOOL hasLibrary)
 {
     return @{ @"Documents": @(hasDocuments), @"Library": @(hasLibrary) };
 }

@@ -1,10 +1,10 @@
 import Foundation
 
-/// WQFiles 工具私有的数据模型。
+/// Hotdog 工具私有的数据模型。
 /// 扫描 / 容器 / 授权等共享结构在 Core/SandboxAccess/Shared/SandboxModels.swift。
 
 /// 最近打开的沙盒位置。
-struct WQFilesRecentItem: Codable, Identifiable, Hashable {
+struct HotdogRecentItem: Codable, Identifiable, Hashable {
     let path: String
     var title: String
     var date: Date
@@ -13,7 +13,7 @@ struct WQFilesRecentItem: Codable, Identifiable, Hashable {
 }
 
 /// 收藏的目录。
-struct WQFilesFavorite: Codable, Identifiable, Hashable {
+struct HotdogFavorite: Codable, Identifiable, Hashable {
     let path: String
     var title: String
 
@@ -21,7 +21,7 @@ struct WQFilesFavorite: Codable, Identifiable, Hashable {
 }
 
 /// 缓存清理里的一条（一个 App 的 Library/Caches + tmp）。
-struct WQFilesCacheItem: Identifiable, Hashable {
+struct HotdogCacheItem: Identifiable, Hashable {
     let bundleID: String
     let name: String
     let containerPath: String

@@ -2,7 +2,7 @@ import Foundation
 
 /// 共享沙盒能力的公共数据模型。
 /// 只放「扫描 / 容器 / 授权」这类任何工具都能复用的结构；
-/// WQFiles 工具私有的收藏、最近打开、缓存清理项放在 Tools/WQFiles/Models。
+/// Hotdog 工具私有的收藏、最近打开、缓存清理项放在 Tools/Hotdog/Models。
 
 /// 设备上的一个沙盒 App。
 struct SandboxApp: Identifiable, Hashable {

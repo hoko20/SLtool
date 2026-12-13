@@ -3,15 +3,15 @@ import UIKit
 
 /// 缓存清理页：扫描每个 App 的 `Library/Caches` 与 `tmp`。
 /// 点按行进入该 App 的缓存目录；右侧垃圾桶单独清理这个 App。
-struct WQFilesCacheView: View {
-    @State private var items: [WQFilesCacheItem] = []
+struct HotdogCacheView: View {
+    @State private var items: [HotdogCacheItem] = []
     @State private var scanning = true
     @State private var cleaning = false
     @State private var cleaningCount = 0
     @State private var scanned = false
-    @State private var pending: [WQFilesCacheItem] = []
+    @State private var pending: [HotdogCacheItem] = []
     @State private var confirmClean = false
-    @State private var browsing: WQFilesCacheItem?
+    @State private var browsing: HotdogCacheItem?
     @State private var resultText: String?
     @State private var errorText: String?
     @State private var scanFound = 0
@@ -44,7 +44,7 @@ struct WQFilesCacheView: View {
             }
             .padding(16)
         }
-        .background(WQPalette.background)
+        .background(HDPalette.background)
         .navigationTitle("缓存清理")
         .navigationBarTitleDisplayMode(.large)
         .overlay {
@@ -82,7 +82,7 @@ struct WQFilesCacheView: View {
             Button("取消", role: .cancel) { pending = [] }
             Button("清理", role: .destructive) { clean() }
         } message: {
-            Text("将清空 \(pending.count) 个 App 的 Library/Caches 与 tmp，约 \(WQFilesPathText.size(pendingBytes))。清理前建议先关闭对应 App。")
+            Text("将清空 \(pending.count) 个 App 的 Library/Caches 与 tmp，约 \(HotdogPathText.size(pendingBytes))。清理前建议先关闭对应 App。")
         }
         .alert("操作失败", isPresented: Binding(get: { errorText != nil },
                                              set: { if !$0 { errorText = nil } })) {
@@ -106,11 +106,11 @@ struct WQFilesCacheView: View {
         VStack(alignment: .leading, spacing: 9) {
             Text("可释放空间")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
 
-            Text(scanning ? "扫描中" : WQFilesPathText.size(totalBytes))
+            Text(scanning ? "扫描中" : HotdogPathText.size(totalBytes))
                 .font(.system(size: 46, weight: .bold, design: .rounded))
-                .foregroundStyle(WQPalette.ink)
+                .foregroundStyle(HDPalette.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
@@ -120,7 +120,7 @@ struct WQFilesCacheView: View {
                  ? "正在扫描 \(scanDone)/\(max(scanTotal, 1))"
                  : "\(items.count) 个应用 · 缓存 / 临时文件 / 日志")
                 .font(.system(size: 14))
-                .foregroundStyle(WQPalette.secondary)
+                .foregroundStyle(HDPalette.secondary)
                 .lineLimit(1)
 
             HStack(spacing: 10) {
@@ -129,7 +129,7 @@ struct WQFilesCacheView: View {
                 }
                 .disabled(scanning || cleaning)
 
-                SmallAction(system: "trash", title: "全部清理", tint: WQPalette.danger) {
+                SmallAction(system: "trash", title: "全部清理", tint: HDPalette.danger) {
                     askClean(items)
                 }
                 .disabled(scanning || cleaning || items.isEmpty)
@@ -138,7 +138,7 @@ struct WQFilesCacheView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .shadow(color: Color.black.opacity(0.035), radius: 14, x: 0, y: 5)
     }
 
@@ -148,7 +148,7 @@ struct WQFilesCacheView: View {
         let tint: Color
         let action: () -> Void
 
-        init(system: String, title: String, tint: Color = WQPalette.ink, action: @escaping () -> Void) {
+        init(system: String, title: String, tint: Color = HDPalette.ink, action: @escaping () -> Void) {
             self.system = system
             self.title = title
             self.tint = tint
@@ -200,26 +200,26 @@ struct WQFilesCacheView: View {
         }
     }
 
-    private func row(_ item: WQFilesCacheItem) -> some View {
+    private func row(_ item: HotdogCacheItem) -> some View {
         HStack(spacing: 12) {
             Button {
                 open(item)
             } label: {
                 HStack(spacing: 14) {
-                    WQFilesAppIcon(bundleID: item.bundleID, size: 50)
+                    HotdogAppIcon(bundleID: item.bundleID, size: 50)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(SandboxDisplayName.resolve(item.bundleID))
                             .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(WQPalette.ink)
+                            .foregroundStyle(HDPalette.ink)
                             .lineLimit(1)
-                        Text("缓存 \(WQFilesPathText.size(item.cacheBytes)) · 临时文件 \(WQFilesPathText.size(item.tempBytes))")
+                        Text("缓存 \(HotdogPathText.size(item.cacheBytes)) · 临时文件 \(HotdogPathText.size(item.tempBytes))")
                             .font(.system(size: 12))
-                            .foregroundStyle(WQPalette.secondary)
+                            .foregroundStyle(HDPalette.secondary)
                             .lineLimit(1)
                         Text(item.containerPath + "/Library/Caches")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                             .truncationMode(.middle)
                             .lineLimit(1)
                     }
@@ -227,14 +227,14 @@ struct WQFilesCacheView: View {
                     Spacer(minLength: 8)
 
                     VStack(alignment: .trailing, spacing: 5) {
-                        Text(WQFilesPathText.size(item.totalBytes))
+                        Text(HotdogPathText.size(item.totalBytes))
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(WQPalette.ink)
+                            .foregroundStyle(HDPalette.ink)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(WQPalette.tertiary)
+                            .foregroundStyle(HDPalette.tertiary)
                     }
                 }
                 .contentShape(Rectangle())
@@ -247,16 +247,16 @@ struct WQFilesCacheView: View {
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(WQPalette.danger)
+                    .foregroundStyle(HDPalette.danger)
                     .frame(width: 36, height: 36)
-                    .background(WQPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(HDPalette.placeholder, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(cleaning)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .background(WQPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(HDPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(color: Color.black.opacity(0.035), radius: 10, x: 0, y: 3)
     }
 
@@ -275,7 +275,7 @@ struct WQFilesCacheView: View {
 
     // MARK: - 操作
 
-    private func open(_ item: WQFilesCacheItem) {
+    private func open(_ item: HotdogCacheItem) {
         Task.detached(priority: .userInitiated) {
             let ok = SandboxAccessService.grant(item.containerPath)
             await MainActor.run {
@@ -288,7 +288,7 @@ struct WQFilesCacheView: View {
         }
     }
 
-    private func askClean(_ list: [WQFilesCacheItem]) {
+    private func askClean(_ list: [HotdogCacheItem]) {
         guard !list.isEmpty else { return }
         pending = list
         confirmClean = true
@@ -309,7 +309,7 @@ struct WQFilesCacheView: View {
         // 之前串行逐个 scanOne，515 个容器每次都 grant + 两次递归遍历，
         // 进度会长时间卡在几十；改成 4 路并发并给目录遍历加预算后明显加快。
         struct ScanResult {
-            var items: [WQFilesCacheItem]
+            var items: [HotdogCacheItem]
             var total: Int
             var error: String?
         }
@@ -325,9 +325,9 @@ struct WQFilesCacheView: View {
 
             let total = apps.count
             let listLock = NSLock()
-            var snapshot: [WQFilesCacheItem] = []
+            var snapshot: [HotdogCacheItem] = []
 
-            WQFilesCacheService.scanAll(apps,
+            HotdogCacheService.scanAll(apps,
                 onItem: { item in
                     listLock.lock()
                     snapshot.append(item)
@@ -366,10 +366,10 @@ struct WQFilesCacheView: View {
 
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                WQFilesCacheService.clean(targets)
+                HotdogCacheService.clean(targets)
             }.value
 
-            var text = "已释放 \(WQFilesPathText.size(result.freed))"
+            var text = "已释放 \(HotdogPathText.size(result.freed))"
             if !result.failures.isEmpty {
                 text += "；\(result.failures.count) 项失败"
             }
