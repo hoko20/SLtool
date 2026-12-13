@@ -566,8 +566,8 @@ static void SLCrossAppAccessBootstrap(void) {
         if (!paths.count) {
             NSString *hint = wq_full_scan_was_declined()
                 ? @"完整 inode 扫描被拒绝，请重试。"
-                : @"请检查 App Group、系统版本，或先点「重置访问缓存」。";
-            SLSetLastError([NSString stringWithFormat:@"没有取得应用容器列表（%@）。%@", group, hint]);
+                : @"请检查 hotd0g 服务状态与 carrier，或先点「重置访问缓存」。";
+            SLSetLastError([NSString stringWithFormat:@"没有取得应用容器列表。%@", hint]);
             return @[];
         }
 
