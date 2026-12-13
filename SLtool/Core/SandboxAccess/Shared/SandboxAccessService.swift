@@ -115,9 +115,18 @@ enum SandboxAccessService {
 
     /// 快速枚举同一父目录：不定位名称库，秒级返回（name 为空，显示名退回 identifier）。
     /// 列表页首屏先用它渲染，再在后台调用 `containers(under:)` 补中文名。
+    ///
+    /// 注意：这里绝不能复用 entry(from:)。后者在 name 为空时会同步调用
+    /// SandboxDisplayName.resolve 逐个解析中文名——重置后名称缓存为空时，
+    /// 几百个容器逐个解析又会卡住几秒，违背「秒出列表」的设计。
+    /// 首屏只回填路径与标识符，名称交给阶段 2 的 containers(under:) 统一补。
     static func containersQuick(under parent: String) -> [SandboxContainerEntry] {
         SLCrossAppAccess.containersUnderRootQuick(normalizePath(parent))
-            .map { entry(from: $0) }
+            .map { row in
+                SandboxContainerEntry(path: normalizePath(row["path"] ?? ""),
+                                      identifier: row["identifier"] ?? "",
+                                      name: row["name"] ?? "")
+            }
     }
 
     /// 数据容器路径：先用枚举结果，缺失时向 containermanager 再查一次。

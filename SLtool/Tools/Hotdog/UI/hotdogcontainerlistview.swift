@@ -336,27 +336,19 @@ struct HotdogContainerListView: View {
     private func load(force: Bool = false) async {
         loading = true
         let parent = root.path
-        if force {
-            // 重置访问缓存后：清掉带名字的缓存，走完整枚举。
-            let list = await Task.detached(priority: .userInitiated) {
-                SandboxAccessService.containers(under: parent)
-            }.value
-            entries = list
-            loading = false
-            SandboxAccessLog.add("\(root.title)：容器 \(list.count) 个（强制重扫）")
-            return
-        }
 
         // 阶段 1：快速枚举路径 + 标识符，秒级出列表（名称先显示 Bundle ID / 路径末段）。
+        // 重置后 gRootContainers 已被清空，quick 会重新枚举；正常进入则命中缓存更快。
+        // 无论是否重置都先秒出列表，不再阻塞等待完整补名——重置后也不再长时间转圈。
         let quick = await Task.detached(priority: .userInitiated) {
             SandboxAccessService.containersQuick(under: parent)
         }.value
         entries = quick
         loading = false
-        SandboxAccessLog.add("\(root.title)：快速列出容器 \(quick.count) 个")
+        SandboxAccessLog.add("\(root.title)：快速列出容器 \(quick.count) 个\(force ? "（重置后重扫）" : "")")
 
-        // 阶段 2：后台定位名称库并解析中文名，完成后整表替换。
-        // gRootContainers 命中时（二次进入）containers 直接返回带名字的缓存，几乎零开销。
+        // 阶段 2：后台解析中文名并重建缓存，完成后整表替换。
+        // 重置后名称缓存为空，这一步负责重建；二次进入命中缓存几乎零开销。
         let full = await Task.detached(priority: .utility) {
             SandboxAccessService.containers(under: parent)
         }.value
