@@ -190,6 +190,8 @@ struct SIProject: Codable, Identifiable, Hashable {
     /// 上次从已签 IPA 读回的崩溃记录
     var crashRecords: [SICrashRecord] = []
     var signingSource: SISigningSource = .imported
+    /// 仅修改配置并装配插件、跳过代码签名，产出未签名 IPA（对齐 LCSign「仅修改配置（不签名）」）
+    var configOnlyNoSign: Bool = false
     /// 指定证书 ID；nil = 由签名引擎按描述文件自动匹配
     var certificateID: UUID?
     /// 指定描述文件 ID；nil = 按包名自动匹配
@@ -215,6 +217,8 @@ struct SIProject: Codable, Identifiable, Hashable {
     var minOSVersion: String = ""
     /// 导出格式：签名 IPA / 免签 TIPA
     var exportFormat: SIExportFormat = .ipa
+    /// 自定义输出文件名（可含或不含扩展名）；为空 = 自动生成。用户点文件名就地编辑，实时写入。
+    var outputFileName: String = ""
 
     var createdAt: Date = Date()
     var modifiedAt: Date = Date()
@@ -229,6 +233,30 @@ struct SIProject: Codable, Identifiable, Hashable {
 
     var effectiveName: String {
         displayName.isEmpty ? name : displayName
+    }
+
+    /// 实际导出格式。仅修改配置（不签名）时强制 IPA——它产出的就是未签名 IPA，
+    /// 引擎、文件名、UI 文案都以此为唯一依据，避免出现「按钮写 TIPA、产物却是 IPA」的不一致。
+    var effectiveExportFormat: SIExportFormat {
+        configOnlyNoSign ? .ipa : exportFormat
+    }
+
+    /// 最终产物文件名：自定义名优先（去掉用户填写的扩展名，统一按实际导出格式补），否则按 名称_版本-signed.格式 生成。
+    var resolvedOutputName: String {
+        let ext = effectiveExportFormat.rawValue
+        let raw = outputFileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: String
+        if raw.isEmpty {
+            let n = effectiveName.isEmpty ? name : effectiveName
+            let v = version.isEmpty ? "" : "_\(version)"
+            base = "\(n)\(v)-signed"
+        } else {
+            // 去掉任意已有扩展名，避免 .ipa.ipa
+            base = (raw as NSString).deletingPathExtension
+        }
+        // 过滤路径分隔符等非法字符，避免写到工作目录之外
+        let cleaned = base.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|")).joined(separator: "_")
+        return "\(cleaned.isEmpty ? "signed" : cleaned).\(ext)"
     }
 
     var isSigned: Bool { lastOutputIPA != nil && lastError == nil }
@@ -327,9 +355,9 @@ enum SIPaths {
     static func signedTIPA(_ id: UUID) -> URL {
         projectDir(id).appendingPathComponent("signed.tipa")
     }
-    /// 按导出格式返回产物路径
-    static func output(for id: UUID, format: SIExportFormat) -> URL {
-        format == .tipa ? signedTIPA(id) : signedIPA(id)
+    /// 按项目最终文件名返回产物路径（自定义文件名真实生效）
+    static func output(for project: SIProject) -> URL {
+        projectDir(project.id).appendingPathComponent(project.resolvedOutputName)
     }
     static func icon(_ id: UUID) -> URL {
         projectDir(id).appendingPathComponent("icon.png")

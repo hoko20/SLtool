@@ -20,6 +20,8 @@ struct SLFileBrowserView: View {
     var enablesFavorite: Bool = false
     /// 目录选择模式：传了就在工具栏显示「选择此目录」，供替换文件等工具复用。
     var onPickDirectory: ((URL) -> Void)?
+    /// 文件选择模式：传了就只展示文件、点文件即回调并关闭，供「从文件管理器选择」导入复用。
+    var onPickFile: ((URL) -> Void)?
 
     @State private var currentURL: URL
     @State private var entries: [SLFileEntry] = []
@@ -67,9 +69,11 @@ struct SLFileBrowserView: View {
          onOpen: ((URL) -> Void)? = nil,
          onClose: (() -> Void)? = nil,
          enablesFavorite: Bool = false,
-         onPickDirectory: ((URL) -> Void)? = nil) {
+         onPickDirectory: ((URL) -> Void)? = nil,
+         onPickFile: ((URL) -> Void)? = nil) {
         self.root = root
         self.title = title
+        // 文件选择模式仍保留编辑（用户可先把系统文件导入本目录再选），单击文件即回调选中
         self.allowsEditing = allowsEditing
         self.trash = trash
         self.initialURL = initialURL
@@ -77,6 +81,7 @@ struct SLFileBrowserView: View {
         self.onClose = onClose
         self.enablesFavorite = enablesFavorite
         self.onPickDirectory = onPickDirectory
+        self.onPickFile = onPickFile
         _currentURL = State(initialValue: initialURL ?? root)
     }
 
@@ -672,6 +677,10 @@ struct SLFileBrowserView: View {
         if entry.isDirectory {
             recordRecent(entry.url)
             jump(to: entry.url)
+        } else if let onPickFile {
+            // 文件选择模式：点文件即回调并关闭，不走预览
+            onPickFile(entry.url)
+            onClose?()
         } else {
             recordRecent(entry.url)
             preview = PreviewItem(url: entry.url)

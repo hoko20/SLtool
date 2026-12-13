@@ -101,9 +101,12 @@ final class SISigner: ObservableObject {
             try await Self.inject(activeDylibs, appURL: appURL)
         }
 
-        // 4. 签名。TIPA 免签打包：跳过签名，并剥掉已失效的旧签名，
-        //    供越狱 / TrollStore 等环境自行签名或直接使用。
-        if project.exportFormat == .ipa {
+        // 4. 签名。三种出口（统一以 effectiveExportFormat 判断，避免 UI/产物不一致）：
+        //    - 正常签名（effectiveExportFormat=.ipa 且非 configOnlyNoSign）
+        //    - 仅修改配置不签名（configOnlyNoSign）：跳过签名、剥掉失效旧签名，产出未签名 IPA
+        //    - TIPA 免签（exportFormat=.tipa）：剥签名，产出 TIPA
+        let noSign = project.configOnlyNoSign || project.effectiveExportFormat == .tipa
+        if !noSign {
             advance(.sign, "正在签名…")
             switch project.signingSource {
             case .imported:
@@ -117,15 +120,18 @@ final class SISigner: ObservableObject {
                 advance(.sign, "备用：用 SLtool 自身证书重签…")
                 try await SISltoolFallback.sign(appURL: appURL, project: project)
             }
+        } else if project.configOnlyNoSign {
+            advance(.sign, "仅修改配置：跳过签名，移除旧签名…")
+            Self.stripSignature(in: appURL)
         } else {
             advance(.sign, "TIPA 免签：移除旧签名…")
             Self.stripSignature(in: appURL)
         }
 
-        // 5. 打包
-        let format = project.exportFormat
+        // 5. 打包。实际格式以 effectiveExportFormat 为准（configOnlyNoSign 强制 .ipa）
+        let format: SIExportFormat = project.effectiveExportFormat
         advance(.package, format == .tipa ? "打包 TIPA…" : "打包 IPA…")
-        let output = SIPaths.output(for: project.id, format: format)
+        let output = SIPaths.output(for: project)
         if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
         try await Task.detached(priority: .userInitiated) {
             try fm.zipItem(at: unpacked, to: output, shouldKeepParent: false)

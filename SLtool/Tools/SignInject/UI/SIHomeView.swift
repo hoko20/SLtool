@@ -7,19 +7,31 @@ struct SIHomeView: View {
     @StateObject private var workspace = SIWorkspace.shared
     @StateObject private var signer = SISigner.shared
     @State private var showIPAImport = false
+    @State private var showIPAFileManager = false
     @State private var showHelp = false
     @State private var renameTarget: SIProject?
     @State private var renameText = ""
     @State private var deleteTarget: SIProject?
+    @State private var deleteOutputTarget: SIProject?
+    @State private var showClearAllProjects = false
+    @State private var showBatchDelete = false
+    @State private var selectionMode = false
+    @State private var selectedProjects: Set<UUID> = []
+    @State private var reorderMode = false
     @State private var toast: String?
+
+    private var signedOutputs: [SIProject] {
+        workspace.index.projects
+            .filter { workspace.outputURL($0) != nil }
+            .sorted { ($0.lastSignedAt ?? .distantPast) > ($1.lastSignedAt ?? .distantPast) }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                brandHeader
-                workflowStrip
                 libraryRow
                 projectSection
+                signedSection
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -30,37 +42,80 @@ struct SIHomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    Button {
-                        // 证书库由下方 libraryRow 进入，这里给同款入口的无障碍重复无需实现——
-                        // 只放真实可用的动作：使用说明。
-                        showHelp = true
-                    } label: {
-                        Label("使用说明", systemImage: "questionmark.circle")
-                    }
-                    Button {
-                        SIWorkspace.cleanWork()
-                        withAnimation { toast = "已清理临时文件" }
-                    } label: {
-                        Label("清理临时文件", systemImage: "broom")
-                    }
-                } label: {
-                    circleIcon("line.3.horizontal", filled: false)
-                }
-                .menuStyle(.borderlessButton)
-            }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showIPAImport = true } label: {
-                    circleIcon("plus", filled: true)
+                HStack(spacing: 6) {
+                    Menu {
+                        Button {
+                            withAnimation {
+                                reorderMode = false
+                                selectionMode.toggle()
+                                if !selectionMode { selectedProjects.removeAll() }
+                            }
+                        } label: {
+                            Label(selectionMode ? "完成选择" : "选择",
+                                  systemImage: selectionMode ? "checkmark.circle.fill" : "checkmark.circle")
+                        }
+                        Button {
+                            withAnimation {
+                                selectionMode = false
+                                selectedProjects.removeAll()
+                                reorderMode.toggle()
+                            }
+                        } label: {
+                            Label(reorderMode ? "完成排序" : "调整顺序",
+                                  systemImage: reorderMode ? "checkmark.circle.fill" : "arrow.up.arrow.down")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            showClearAllProjects = true
+                        } label: {
+                            Label("清空所有项目", systemImage: "trash")
+                        }
+                        Divider()
+                        Button { showHelp = true } label: {
+                            Label("使用说明", systemImage: "questionmark.circle")
+                        }
+                        Button {
+                            SIWorkspace.cleanWork()
+                            withAnimation { toast = "已清理临时文件" }
+                        } label: {
+                            Label("清理临时文件", systemImage: "broom")
+                        }
+                    } label: {
+                        circleIcon("line.3.horizontal", filled: false)
+                    }
+                    .menuStyle(.borderlessButton)
+
+                    Menu {
+                        Button { showIPAImport = true } label: {
+                            Label("系统文件", systemImage: "doc.badge.plus")
+                        }
+                        Button { showIPAFileManager = true } label: {
+                            Label("从文件管理器选择", systemImage: "folder")
+                        }
+                    } label: {
+                        circleIcon("plus", filled: true)
+                    }
+                    .menuStyle(.borderlessButton)
                 }
-                .buttonStyle(.plain)
             }
         }
         .sheet(isPresented: $showIPAImport) {
             DocumentPicker(types: [.data], asCopy: true) { url in
                 showIPAImport = false
                 Task { await importIPA(url) }
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showIPAFileManager) {
+            NavigationStack {
+                SLFileBrowserView(root: AppPaths.documents,
+                                  title: "选择 IPA 文件",
+                                  onClose: { showIPAFileManager = false },
+                                  onPickFile: { url in
+                                      showIPAFileManager = false
+                                      Task { await importIPA(url) }
+                                  })
             }
             .ignoresSafeArea()
         }
@@ -71,87 +126,33 @@ struct SIHomeView: View {
                 .presentationDragIndicator(.visible)
         }
         .overlay(alignment: .top) { toastView }
+        .overlay(alignment: .bottom) { selectionBar }
         .overlay { confirmOverlay }
         .onAppear { SIWorkspace.cleanWork() }
     }
 
     // MARK: - 圆形按钮
 
+    /// 工具栏图标：描边款直接显示图标、不加白色圆形底；实心款保留松绿圆底。
     private func circleIcon(_ symbol: String, filled: Bool) -> some View {
-        ZStack {
-            Circle().fill(filled ? SIPalette.celadon : SIPalette.card)
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(filled ? .white : SIPalette.ink)
-        }
-        .frame(width: 34, height: 34)
-        .shadow(color: SIPalette.ink.opacity(0.10), radius: 7, x: 0, y: 3)
-        .overlay(Circle().stroke(SIPalette.hairline, lineWidth: filled ? 0 : 0.8))
-    }
-
-    // MARK: - 品牌头
-
-    private var brandHeader: some View {
-        HStack(spacing: 13) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(SIPalette.celadon)
-                Image(systemName: "signature")
-                    .font(.system(size: 23, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 50, height: 50)
-            .shadow(color: SIPalette.celadon.opacity(0.30), radius: 9, y: 4)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("LCSign 工作台")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(SIPalette.ink)
-                Text("导入 · 配置 · 注入 · 签名安装，一步到位")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(SIPalette.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 2)
-    }
-
-    // MARK: - 工作流程条
-
-    private var workflowStrip: some View {
-        SICard(padding: 14) {
-            VStack(alignment: .leading, spacing: 12) {
-                SISection(title: "工作流程", subtitle: "四步完成签名注入")
-                HStack(alignment: .top, spacing: 6) {
-                    overviewStep("1", "导入", "IPA / 图标", "square.and.arrow.down")
-                    overviewStep("2", "配置", "包名 / 证书", "slider.horizontal.3")
-                    overviewStep("3", "注入", "插件 / LoadControl", "circlebadge.2")
-                    overviewStep("4", "签名", "打包 / 安装", "signature")
+        Group {
+            if filled {
+                ZStack {
+                    Circle().fill(SIPalette.celadon)
+                    Image(systemName: symbol)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
                 }
+                .frame(width: 34, height: 34)
+                .shadow(color: SIPalette.celadon.opacity(0.28), radius: 7, x: 0, y: 3)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
         }
-    }
-
-    private func overviewStep(_ n: String, _ title: String, _ sub: String, _ icon: String) -> some View {
-        VStack(spacing: 5) {
-            ZStack {
-                Circle().fill(SIPalette.celadonSoft)
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(SIPalette.celadon)
-            }
-            .frame(width: 38, height: 38)
-            Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(SIPalette.ink)
-            Text(sub)
-                .font(.system(size: 9))
-                .foregroundStyle(SIPalette.secondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: - 库入口
@@ -203,29 +204,197 @@ struct SIHomeView: View {
             HStack {
                 SISection(title: "IPA 项目", subtitle: "\(workspace.index.projects.count)")
                 Spacer()
+                if selectionMode && !workspace.index.projects.isEmpty {
+                    Button {
+                        if selectedProjects.count == workspace.index.projects.count {
+                            selectedProjects.removeAll()
+                        } else {
+                            selectedProjects = Set(workspace.index.projects.map(\.id))
+                        }
+                    } label: {
+                        Text(selectedProjects.count == workspace.index.projects.count ? "取消全选" : "全选")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             if workspace.index.projects.isEmpty {
                 emptyProjects
             } else {
-                ForEach(workspace.index.projects) { project in
-                    NavigationLink { SIProjectView(projectID: project.id) } label: {
-                        projectCard(project)
-                    }
-                    .buttonStyle(.plain)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
-                            renameTarget = project
-                            renameText = project.name
-                        } label: { Label("重命名", systemImage: "pencil") }
-                        .tint(SIPalette.celadon)
-                        Button(role: .destructive) { deleteTarget = project } label: {
-                            Label("删除", systemImage: "trash")
+                ForEach(Array(workspace.index.projects.enumerated()), id: \.element.id) { index, project in
+                    if selectionMode {
+                        selectableRow(project)
+                    } else if reorderMode {
+                        reorderRow(project, index: index)
+                    } else {
+                        NavigationLink { SIProjectView(projectID: project.id) } label: {
+                            projectCard(project)
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button {
+                                renameTarget = project
+                                renameText = project.name
+                            } label: { Label("重命名", systemImage: "pencil") }
+                            .tint(SIPalette.celadon)
+                            Button(role: .destructive) { deleteTarget = project } label: {
+                                Label("删除", systemImage: "trash")
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /// 选择模式下的项目行：左侧勾选圆点，点击整行切换选中。
+    private func selectableRow(_ project: SIProject) -> some View {
+        let selected = selectedProjects.contains(project.id)
+        return HStack(spacing: 10) {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22))
+                .foregroundStyle(selected ? SIPalette.celadon : SIPalette.tertiary)
+            projectCard(project)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selected { selectedProjects.remove(project.id) }
+            else { selectedProjects.insert(project.id) }
+        }
+    }
+
+    /// 排序模式下的项目行：上移 / 下移按钮，最后更新索引顺序并持久化。
+    private func reorderRow(_ project: SIProject, index: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(SIPalette.tertiary)
+            projectCard(project)
+            VStack(spacing: 6) {
+                Button {
+                    workspace.moveProject(from: index, to: index - 1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(index > 0 ? SIPalette.celadon : SIPalette.tertiary)
+                }
+                .disabled(index == 0)
+                Button {
+                    workspace.moveProject(from: index, to: index + 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(index < workspace.index.projects.count - 1 ? SIPalette.celadon : SIPalette.tertiary)
+                }
+                .disabled(index >= workspace.index.projects.count - 1)
+            }
+            .buttonStyle(.plain)
+            .frame(width: 26)
+        }
+    }
+
+    // MARK: - 已打包 / 已签名产物
+
+    private var signedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SISection(title: "已打包 / 已签名", subtitle: "\(signedOutputs.count)")
+            if signedOutputs.isEmpty {
+                SICard(padding: 16) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "shippingbox")
+                            .font(.system(size: 16))
+                            .foregroundStyle(SIPalette.tertiary)
+                        Text("签名或打包后的 IPA / TIPA 会显示在这里。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(SIPalette.secondary)
+                    }
+                }
+            } else {
+                ForEach(signedOutputs) { project in
+                    NavigationLink {
+                        SIProjectView(projectID: project.id)
+                    } label: {
+                        signedRow(project)
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button {
+                            shareOutput(project)
+                        } label: {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                        .tint(SIPalette.celadon)
+                        Button(role: .destructive) {
+                            deleteOutputTarget = project
+                        } label: {
+                            Label("删除产物", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func signedRow(_ project: SIProject) -> some View {
+        let output = workspace.outputURL(project)
+        return HStack(spacing: 12) {
+            SLAppIcon(data: project.iconFile.flatMap {
+                try? Data(contentsOf: SIPaths.projectDir(project.id).appendingPathComponent($0))
+            }, size: 46)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(output?.lastPathComponent ?? project.resolvedOutputName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(project.effectiveBundleID)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(SIPalette.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    SIBadge(text: project.effectiveExportFormat.title, tone: .celadon)
+                    SIBadge(text: project.configOnlyNoSign ? "仅配置" : (project.effectiveExportFormat == .tipa ? "已打包" : "已签名"),
+                            tone: project.configOnlyNoSign ? .info : .success)
+                    if let output { SIBadge(text: sizeText(output), tone: .neutral) }
+                    if let at = project.lastSignedAt {
+                        Text(dateText(at))
+                            .font(.system(size: 10))
+                            .foregroundStyle(SIPalette.tertiary)
+                    }
+                }
+            }
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(SIPalette.tertiary)
+        }
+        .padding(13)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SIPalette.hairline, lineWidth: 0.8)
+        )
+        .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
+    }
+
+    private func sizeText(_ url: URL) -> String {
+        let value = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        return ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+    }
+
+    private func dateText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: date)
+    }
+
+    private func shareOutput(_ project: SIProject) {
+        guard let url = workspace.outputURL(project) else { return }
+        let copies = SLShareExport.prepare([url])
+        SLSharePresenter.present(SLShareItem(copies, cleanup: { SLShareExport.clean(copies) }))
     }
 
     private var emptyProjects: some View {
@@ -283,14 +452,13 @@ struct SIHomeView: View {
                     .foregroundStyle(SIPalette.secondary)
                     .lineLimit(1)
 
-                // LCSign 风格徽章行：版本 / LoadControl / 插件数
+                // LCSign 风格徽章行：版本 / LoadControl（常显，开✓关⊗）/ 插件数
                 HStack(spacing: 6) {
                     if !project.version.isEmpty {
                         SIBadge(text: "v\(project.version)", tone: .info)
                     }
-                    if project.useLoadControl {
-                        SIBadge(text: "LoadControl", tone: .celadon)
-                    }
+                    SIBadge(text: project.useLoadControl ? "✓ LoadControl" : "⊗ LoadControl",
+                            tone: project.useLoadControl ? .celadon : .neutral)
                     SIBadge(text: "插件 \(project.dylibs.filter { $0.enabled }.count)", tone: .neutral)
                 }
             }
@@ -310,9 +478,67 @@ struct SIHomeView: View {
 
     // MARK: - 弹层
 
+    /// 选择模式底部操作条：删除所选 / 完成。
+    @ViewBuilder
+    private var selectionBar: some View {
+        if selectionMode {
+            SIBottomBar {
+                HStack(spacing: 10) {
+                    Button {
+                        selectedProjects.removeAll()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        if !selectedProjects.isEmpty { showBatchDelete = true }
+                    } label: {
+                        Text("删除所选 (\(selectedProjects.count))")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(selectedProjects.isEmpty ? SIPalette.tertiary : SIPalette.danger,
+                                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedProjects.isEmpty)
+                }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
     @ViewBuilder
     private var confirmOverlay: some View {
-        if let target = deleteTarget {
+        if showClearAllProjects {
+            SLConfirmDialog(title: "清空所有项目？",
+                            message: "会删除工作区里全部 \(workspace.index.projects.count) 个 IPA 项目的源文件、配置与签名产物，无法撤销。证书、描述文件与公共插件库不受影响。",
+                            confirmTitle: "清空",
+                            confirmRole: .destructive) {
+                workspace.clearAllProjects()
+                showClearAllProjects = false
+                selectionMode = false
+                selectedProjects.removeAll()
+                withAnimation { toast = "已清空所有项目" }
+            } onCancel: { showClearAllProjects = false }
+        } else if showBatchDelete {
+            SLConfirmDialog(title: "删除所选项目？",
+                            message: "会删除选中的 \(selectedProjects.count) 个项目的源文件、配置与签名产物，无法撤销。",
+                            confirmTitle: "删除",
+                            confirmRole: .destructive) {
+                workspace.deleteProjects(ids: selectedProjects)
+                showBatchDelete = false
+                selectedProjects.removeAll()
+                selectionMode = false
+                withAnimation { toast = "已删除所选项目" }
+            } onCancel: { showBatchDelete = false }
+        } else if let target = deleteTarget {
             SLConfirmDialog(title: "删除项目？",
                             message: "会删除 \(target.name) 的源 IPA、配置与签名产物。公共 dylib 库不受影响。",
                             confirmTitle: "删除",
@@ -321,6 +547,14 @@ struct SIHomeView: View {
                 deleteTarget = nil
                 withAnimation { toast = "已删除" }
             } onCancel: { deleteTarget = nil }
+        } else if let target = deleteOutputTarget {
+            SLConfirmDialog(title: "删除签名产物？",
+                            message: "只删除 \(target.name) 的 IPA / TIPA 产物，源 IPA、配置和插件都保留，可重新打包。",
+                            confirmTitle: "删除", confirmRole: .destructive) {
+                workspace.removeOutput(projectID: target.id)
+                deleteOutputTarget = nil
+                withAnimation { toast = "已删除产物" }
+            } onCancel: { deleteOutputTarget = nil }
         }
     }
 

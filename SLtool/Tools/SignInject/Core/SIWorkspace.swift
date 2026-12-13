@@ -2,6 +2,13 @@ import Foundation
 import ZIPFoundation
 import SideSign
 
+/// 一次证书导入的结果。zip 包里可能同时有 p12 与多个 mobileprovision。
+struct SICertificateImportResult {
+    var certificates: [SICertificate] = []
+    var profiles: [SIProfile] = []
+    var messages: [String] = []
+}
+
 /// 签名注入工具的工作区：索引持久化 + IPA/dylib/证书/描述文件的导入与 CRUD。
 /// 完全独立于 SLtool 的 AppModel / 账号 / 证书库，只碰 SIPaths 下的目录。
 @MainActor
@@ -108,6 +115,34 @@ final class SIWorkspace: ObservableObject {
         save()
     }
 
+    /// 批量删除项目（多选模式下使用）。
+    func deleteProjects(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            try? FileManager.default.removeItem(at: SIPaths.projectDir(id))
+        }
+        index.projects.removeAll { ids.contains($0.id) }
+        save()
+    }
+
+    /// 清空所有项目：只删 SignInject 的项目目录，不动公共 dylib / 证书 / 描述文件。
+    func clearAllProjects() {
+        for project in index.projects {
+            try? FileManager.default.removeItem(at: SIPaths.projectDir(project.id))
+        }
+        index.projects.removeAll()
+        save()
+    }
+
+    /// 调整项目顺序（from / to 为 index.projects 的下标）。
+    func moveProject(from: Int, to: Int) {
+        guard index.projects.indices.contains(from),
+              index.projects.indices.contains(to), from != to else { return }
+        let item = index.projects.remove(at: from)
+        index.projects.insert(item, at: to)
+        save()
+    }
+
     func renameProject(id: UUID, to name: String) {
         updateProject({ $0.name = name }, id: id)
     }
@@ -119,7 +154,7 @@ final class SIWorkspace: ObservableObject {
 
     func outputURL(_ project: SIProject) -> URL? {
         guard project.isSigned else { return nil }
-        let url = SIPaths.output(for: project.id, format: project.exportFormat)
+        let url = SIPaths.output(for: project)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -280,6 +315,15 @@ final class SIWorkspace: ObservableObject {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
         guard !data.isEmpty else { throw SIError.message("证书文件为空") }
+        // PKCS#12 是 ASN.1 SEQUENCE，第一字节必须是 0x30。zip / 文本 / 损坏文件在这里
+        // 就拦下，避免把 KeyStore 的底层报错直接抛给用户（"not an ASN.1 SEQUENCE"）。
+        guard data.first == 0x30 else {
+            let ext = url.pathExtension.lowercased()
+            if ext == "zip" || data.starts(with: [0x50, 0x4B, 0x03, 0x04]) {
+                throw SIError.message("这是一个 zip 包，不是 .p12 本身。请重新选择包内的 .p12，或直接用「证书」页的 zip 导入。")
+            }
+            throw SIError.message("选中的文件不是有效的 .p12（文件头不是 ASN.1 SEQUENCE）。")
+        }
 
         let keyStore: KeyStore
         do {
@@ -317,6 +361,145 @@ final class SIWorkspace: ObservableObject {
         index.certificates.append(record)
         save()
         return record
+    }
+
+    /// 导入证书文件 / zip 包 / 文件夹。zip 会自动解包并挑出 p12 + mobileprovision。
+    /// 这是「导入文件 / 导入文件夹 / 从备份恢复」共用的真实入口。
+    func importCertificateSources(from urls: [URL], password: String) async throws -> SICertificateImportResult {
+        let fm = FileManager.default
+        let tmp = SIPaths.work.appendingPathComponent("cert-import-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        var candidates: [URL] = []
+        for url in urls {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue {
+                let subs = (try? fm.subpathsOfDirectory(atPath: url.path)) ?? []
+                for sub in subs {
+                    let child = url.appendingPathComponent(sub)
+                    let lower = sub.lowercased()
+                    if lower.hasSuffix(".p12") || lower.hasSuffix(".pfx") ||
+                        lower.hasSuffix(".mobileprovision") || lower.hasSuffix(".zip") {
+                        candidates.append(child)
+                    }
+                }
+            } else {
+                candidates.append(url)
+            }
+        }
+
+        var result = SICertificateImportResult()
+        var lastError: Error?
+        for source in candidates {
+            let ext = source.pathExtension.lowercased()
+            if ext == "zip" || (try? Data(contentsOf: source).starts(with: [0x50, 0x4B, 0x03, 0x04])) == true {
+                let dest = tmp.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                do {
+                    try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+                    try await Task.detached(priority: .userInitiated) {
+                        try fm.unzipItem(at: source, to: dest)
+                    }.value
+                } catch {
+                    lastError = error
+                    result.messages.append("解包 \(source.lastPathComponent) 失败：\(error.localizedDescription)")
+                    continue
+                }
+                let subs = (try? fm.subpathsOfDirectory(atPath: dest.path)) ?? []
+                for sub in subs.sorted() {
+                    let child = dest.appendingPathComponent(sub)
+                    let lower = sub.lowercased()
+                    if lower.hasSuffix(".p12") || lower.hasSuffix(".pfx") {
+                        do {
+                            let cert = try await importCertificate(from: child, password: password)
+                            result.certificates.append(cert)
+                        } catch { lastError = error; result.messages.append("\(sub)：\(error.localizedDescription)") }
+                    } else if lower.hasSuffix(".mobileprovision") {
+                        do {
+                            result.profiles.append(try await importProfile(from: child))
+                        } catch { lastError = error; result.messages.append("\(sub)：\(error.localizedDescription)") }
+                    }
+                }
+            } else if ext == "p12" || ext == "pfx" {
+                do {
+                    result.certificates.append(try await importCertificate(from: source, password: password))
+                } catch { lastError = error; result.messages.append("\(source.lastPathComponent)：\(error.localizedDescription)") }
+            } else if ext == "mobileprovision" {
+                do {
+                    result.profiles.append(try await importProfile(from: source))
+                } catch { lastError = error; result.messages.append("\(source.lastPathComponent)：\(error.localizedDescription)") }
+            }
+        }
+
+        guard !result.certificates.isEmpty || !result.profiles.isEmpty else {
+            if let lastError {
+                throw SIError.message("没有导入成功。\(lastError.localizedDescription)")
+            }
+            throw SIError.message("没有找到 .p12 / .pfx 或 .mobileprovision 文件")
+        }
+        return result
+    }
+
+    func renameCertificate(id: UUID, to name: String) {
+        guard let i = index.certificates.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        index.certificates[i].name = trimmed
+        save()
+    }
+
+    func renameProfile(id: UUID, to name: String) {
+        guard let i = index.profiles.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        index.profiles[i].name = trimmed
+        save()
+    }
+
+    /// 重新读一次 p12，刷新团队 / 序列号 / 到期信息（真实解析，不是假状态）。
+    func refreshCertificate(id: UUID) async throws {
+        guard let i = index.certificates.firstIndex(where: { $0.id == id }) else { return }
+        let current = index.certificates[i]
+        let data = try Data(contentsOf: SIPaths.p12(current.p12File))
+        let keyStore = try await Task.detached(priority: .userInitiated) {
+            try KeyStore(p12Data: data, password: current.password)
+        }.value
+        let cert = keyStore.certificate
+        index.certificates[i].teamID = (cert.organizationalUnit ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        index.certificates[i].teamName = cert.commonName ?? current.teamName
+        index.certificates[i].serial = cert.serialNumberHex
+        index.certificates[i].subject = cert.commonName ?? current.subject
+        index.certificates[i].expiry = cert.notAfter ?? current.expiry
+        save()
+    }
+
+    /// 用于分享导出的临时副本，文件名保持证书名称。
+    func certificateShareURL(_ cert: SICertificate) -> URL? {
+        let fm = FileManager.default
+        let dir = SIPaths.work.appendingPathComponent("Export", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeName = cert.name.isEmpty ? "certificate" : cert.name
+        let url = dir.appendingPathComponent("\(safeName).p12")
+        try? fm.removeItem(at: url)
+        guard (try? fm.copyItem(at: SIPaths.p12(cert.p12File), to: url)) != nil else { return nil }
+        return url
+    }
+
+    /// 删除某个项目的签名产物（保留源 IPA 与配置，方便重新打包）。
+    /// 同时清理自定义文件名产物与旧版固定命名（signed.ipa / signed.tipa），避免残留占空间。
+    func removeOutput(projectID: UUID) {
+        guard let i = index.projects.firstIndex(where: { $0.id == projectID }) else { return }
+        let p = index.projects[i]
+        let fm = FileManager.default
+        try? fm.removeItem(at: SIPaths.output(for: p))
+        try? fm.removeItem(at: SIPaths.signedIPA(p.id))
+        try? fm.removeItem(at: SIPaths.signedTIPA(p.id))
+        index.projects[i].lastOutputIPA = nil
+        index.projects[i].lastSignedAt = nil
+        save()
     }
 
     func deleteCertificate(id: UUID) {

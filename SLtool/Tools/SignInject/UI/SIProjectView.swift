@@ -11,7 +11,7 @@ struct SIProjectView: View {
     @State private var showIPAImport = false
     @State private var showIconPicker = false
     @State private var showDylibPicker = false
-    @State private var showArchivePicker = false
+    @State private var showDylibFileManager = false
     @State private var showEdit = false
     @State private var showInfo = false
     @State private var showCrashInfo = false
@@ -22,6 +22,9 @@ struct SIProjectView: View {
     @State private var editMinOS = ""
     @State private var dependencies: [String] = []
     @State private var depsLoaded = false
+    @State private var depsExpanded = false
+    @State private var editingOutputName = false
+    @State private var outputNameDraft = ""
 
     // 编辑表单的临时值
     @State private var editName = ""
@@ -31,6 +34,7 @@ struct SIProjectView: View {
     @State private var editBuild = ""
 
     private var project: SIProject? { workspace.index.projects.first { $0.id == projectID } }
+    private var projectConfigOnly: Bool { project?.configOnlyNoSign ?? false }
 
     var body: some View {
         Group {
@@ -50,7 +54,40 @@ struct SIProjectView: View {
         .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { SICertificateView() } label: {
+                Menu {
+                    // 第一项：仅修改配置（不签名），对齐 LCSign
+                    Button {
+                        update { $0.configOnlyNoSign = true }
+                    } label: {
+                        Label("仅修改配置（不签名）", systemImage: project?.configOnlyNoSign == true ? "checkmark" : "slider.horizontal.3")
+                    }
+                    if !workspace.index.certificates.isEmpty {
+                        Divider()
+                        ForEach(workspace.index.certificates) { cert in
+                            Button {
+                                update { p in
+                                    p.configOnlyNoSign = false
+                                    p.signingSource = .imported
+                                    p.certificateID = cert.id
+                                }
+                            } label: {
+                                Label(cert.teamName.isEmpty ? cert.subject : cert.teamName,
+                                      systemImage: (!projectConfigOnly && project?.certificateID == cert.id) ? "checkmark" : "key.fill")
+                                .lineLimit(1)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        update { $0.configOnlyNoSign = false }
+                    } label: {
+                        Label("使用 SLtool 账号签名", systemImage: (!projectConfigOnly && project?.signingSource == .sltool) ? "checkmark" : "person.badge.key")
+                    }
+                    Divider()
+                    NavigationLink { SICertificateView() } label: {
+                        Label("管理证书…", systemImage: "gearshape")
+                    }
+                } label: {
                     Text("选择")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(SIPalette.celadon)
@@ -74,14 +111,19 @@ struct SIProjectView: View {
         .sheet(isPresented: $showDylibPicker) {
             DocumentPicker(types: [.data], asCopy: true, allowsMultiple: true, onPick: { _ in }) { urls in
                 showDylibPicker = false
-                Task { await importDylibs(urls) }
+                Task { await importAnyDylibs(urls) }
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showArchivePicker) {
-            DocumentPicker(types: [.data], asCopy: true, allowsMultiple: true, onPick: { _ in }) { urls in
-                showArchivePicker = false
-                Task { await importArchives(urls) }
+        .sheet(isPresented: $showDylibFileManager) {
+            NavigationStack {
+                SLFileBrowserView(root: AppPaths.documents,
+                                  title: "选择插件文件",
+                                  onClose: { showDylibFileManager = false },
+                                  onPickFile: { url in
+                                      showDylibFileManager = false
+                                      Task { await importAnyDylibs([url]) }
+                                  })
             }
             .ignoresSafeArea()
         }
@@ -167,9 +209,8 @@ struct SIProjectView: View {
                         if !project.version.isEmpty {
                             SIBadge(text: "v\(project.version)", tone: .info)
                         }
-                        if project.useLoadControl {
-                            SIBadge(text: "LoadControl", tone: .celadon)
-                        }
+                        SIBadge(text: project.useLoadControl ? "✓ LoadControl" : "⊗ LoadControl",
+                                tone: project.useLoadControl ? .celadon : .neutral)
                         SIBadge(text: "插件 \(project.dylibs.filter { $0.enabled }.count)", tone: .neutral)
                     }
                 }
@@ -189,38 +230,55 @@ struct SIProjectView: View {
 
     private func outputCard(_ project: SIProject) -> some View {
         SICard(padding: 15) {
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     SISection(title: "输出文件名")
                     Spacer()
-                    if workspace.outputURL(project) != nil && project.lastSignedAt != nil {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(SIPalette.success)
+                    // 右上角铅笔：点击就地编辑文件名（图1 同款位置）
+                    Button { beginOutputNameEdit(project) } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
                     }
+                    .buttonStyle(.plain)
                 }
+
+                // 文件名：点击文字即可编辑，输入即时写入（无需保存按钮）
                 HStack(spacing: 8) {
                     Image(systemName: "doc.zipper")
                         .font(.system(size: 14))
                         .foregroundStyle(SIPalette.secondary)
-                    Text(outputName(project))
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(SIPalette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    SIBadge(text: project.exportFormat.title, tone: .celadon)
+                    if editingOutputName {
+                        TextField("文件名", text: $outputNameDraft)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(SIPalette.ink)
+                            .disableAutocorrection(true)
+                            .onChange(of: outputNameDraft) { _, v in
+                                update { $0.outputFileName = v }
+                            }
+                            .onSubmit { editingOutputName = false }
+                    } else {
+                        Text(project.resolvedOutputName)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(SIPalette.ink)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .contentShape(Rectangle())
+                            .onTapGesture { beginOutputNameEdit(project) }
+                    }
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 10)
                 .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-                // 导出格式：IPA（签名）/ TIPA（免签），对齐 LCSign
-                VStack(alignment: .leading, spacing: 6) {
+                // 导出格式：标签在左、IPA/TIPA 分段在右同行（对齐 LCSign 图1）
+                HStack(spacing: 12) {
                     Text("导出格式")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundStyle(SIPalette.secondary)
+                    Spacer(minLength: 8)
                     Picker("", selection: Binding(
                         get: { project.exportFormat },
                         set: { v in update { $0.exportFormat = v } }
@@ -230,6 +288,7 @@ struct SIProjectView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .frame(width: 168)
                 }
 
                 if let output = workspace.outputURL(project), let signedAt = project.lastSignedAt {
@@ -237,7 +296,7 @@ struct SIProjectView: View {
                               preview: SharePreview(output.lastPathComponent, image: Image(systemName: "app.badge"))) {
                         HStack(spacing: 7) {
                             Image(systemName: "square.and.arrow.up")
-                            Text("分享\(project.exportFormat.title)（\(Self.dateText(signedAt))）")
+                            Text("分享\(project.effectiveExportFormat.title)（\(Self.dateText(signedAt))）")
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .frame(maxWidth: .infinity)
@@ -247,7 +306,7 @@ struct SIProjectView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    Text(project.exportFormat == .tipa
+                    Text(project.effectiveExportFormat == .tipa
                          ? "TIPA 免签打包，供越狱 / TrollStore 使用。"
                          : "签名后在这里分享 IPA 安装包。")
                         .font(.system(size: 11))
@@ -257,10 +316,10 @@ struct SIProjectView: View {
         }
     }
 
-    private func outputName(_ project: SIProject) -> String {
-        let base = project.effectiveName.isEmpty ? project.name : project.effectiveName
-        let v = project.version.isEmpty ? "" : "_\(project.version)"
-        return "\(base)\(v)-signed.\(project.exportFormat.rawValue)"
+    /// 进入文件名就地编辑：草稿填当前完整文件名（含扩展名），保存时按导出格式统一后缀。
+    private func beginOutputNameEdit(_ project: SIProject) {
+        outputNameDraft = project.resolvedOutputName
+        editingOutputName = true
     }
 
     // MARK: - 已注入插件卡
@@ -273,20 +332,30 @@ struct SIProjectView: View {
                     Spacer()
                     Menu {
                         Button { showDylibPicker = true } label: {
-                            Label("系统文件", systemImage: "folder")
+                            Label("系统文件", systemImage: "doc.badge.plus")
                         }
-                        Button { showArchivePicker = true } label: {
-                            Label("从 zip / deb 导入", systemImage: "archivebox")
+                        Button { showDylibFileManager = true } label: {
+                            Label("从文件管理器选择", systemImage: "folder")
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 15))
-                            Text("添加")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundStyle(SIPalette.celadon)
+                        Image(systemName: "plus")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
                     }
+                }
+
+                // LoadControl：插件加载方式开关（插件功能，放在插件区）
+                SIToggleRow(title: "LoadControl",
+                            subtitle: "由内置 Loader 运行时加载插件，支持开关 / 排序 / 崩溃自愈；关闭则用经典静态注入。切换后需重新签名。",
+                            on: Binding(get: { project.useLoadControl },
+                                        set: { v in update { $0.useLoadControl = v } }),
+                            divider: !project.dylibs.isEmpty)
+
+                if project.useLoadControl {
+                    SIToggleRow(title: "崩溃自愈",
+                                subtitle: "同一插件连续崩溃自动禁用，避免无限闪退",
+                                on: Binding(get: { project.crashSelfHeal },
+                                            set: { v in update { $0.crashSelfHeal = v } }))
                 }
 
                 if project.dylibs.isEmpty {
@@ -408,18 +477,6 @@ struct SIProjectView: View {
                             subtitle: "禁止 iOS 18 图标自动深色/浅色切换",
                             on: Binding(get: { project.fixDarkIcon },
                                         set: { v in update { $0.fixDarkIcon = v } }))
-
-                SIToggleRow(title: "直接注入插件",
-                            subtitle: "写入主程序 LC_LOAD_DYLIB，不经过 LoadControl",
-                            on: Binding(get: { !project.useLoadControl },
-                                        set: { v in update { $0.useLoadControl = !v } }))
-
-                if project.useLoadControl {
-                    SIToggleRow(title: "崩溃自愈",
-                                subtitle: "同一插件连续崩溃自动禁用，避免无限闪退",
-                                on: Binding(get: { project.crashSelfHeal },
-                                            set: { v in update { $0.crashSelfHeal = v } }))
-                }
 
                 SIToggleRow(title: "移除 Watch",
                             subtitle: "删除 Watch App 与 WatchPlaceholder 目录",
@@ -613,26 +670,23 @@ struct SIProjectView: View {
         }
     }
 
-    /// 主二进制依赖列表（对齐 LCSign）：展开时按需读取源 IPA 主可执行文件的 dylib 依赖。
+    /// 主二进制依赖列表（对齐 LCSign）：默认展开前若干条，可收起 / 展开全部 / 刷新。
+    private static let depsCollapsedLimit = 8
+
     private func dependenciesCard(_ project: SIProject) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let visible = depsExpanded ? dependencies : Array(dependencies.prefix(Self.depsCollapsedLimit))
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 SISection(title: "主二进制依赖", subtitle: depsLoaded ? "\(dependencies.count)" : nil)
                 Spacer()
-                Button {
-                    if !depsLoaded {
-                        depsLoaded = true
-                        Task {
-                            let list = await workspace.readDependencies(project: project)
-                            await MainActor.run { dependencies = list }
-                        }
+                if depsLoaded {
+                    Button { withAnimation { depsExpanded.toggle() } } label: {
+                        Text(depsExpanded ? "收起" : "展开")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(SIPalette.celadon)
                     }
-                } label: {
-                    Text(depsLoaded ? "刷新" : "展开")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(SIPalette.celadon)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
             if depsLoaded {
@@ -642,7 +696,7 @@ struct SIProjectView: View {
                         .foregroundStyle(SIPalette.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 5) {
-                        ForEach(dependencies, id: \.self) { dep in
+                        ForEach(visible, id: \.self) { dep in
                             HStack(spacing: 6) {
                                 Image(systemName: "link")
                                     .font(.system(size: 9))
@@ -655,6 +709,15 @@ struct SIProjectView: View {
                                     .textSelection(.enabled)
                             }
                         }
+                        if !depsExpanded && dependencies.count > Self.depsCollapsedLimit {
+                            Button { withAnimation { depsExpanded = true } } label: {
+                                Text("展开全部 \(dependencies.count) 条")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(SIPalette.celadon)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 2)
+                        }
                     }
                     .padding(10)
                     .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -663,6 +726,11 @@ struct SIProjectView: View {
         }
         .padding(.bottom, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(SIPalette.hairline).frame(height: 0.6) }
+        .task {
+            guard !depsLoaded else { return }
+            let list = await workspace.readDependencies(project: project)
+            await MainActor.run { dependencies = list; depsLoaded = true }
+        }
     }
 
     private func infoRow(_ title: String, _ value: String, mono: Bool = false, divider: Bool = true) -> some View {
@@ -687,22 +755,29 @@ struct SIProjectView: View {
     // MARK: - 底部操作栏
 
     private func bottomBar(_ project: SIProject) -> some View {
-        SIBottomBar {
+        let isTipa = project.effectiveExportFormat == .tipa
+        let configOnly = project.configOnlyNoSign
+        // 主按钮文案随模式变化：正常签名走「签名并安装」，免签走「打包」，仅改配置走「仅修改配置」
+        let title = isTipa ? "打包 TIPA" : (configOnly ? "仅修改配置（不签名）" : "签名并安装")
+        let symbol = isTipa ? "shippingbox" : (configOnly ? "slider.horizontal.3" : "signature")
+        let installFlow = !isTipa && !configOnly
+        return SIBottomBar {
             HStack(spacing: 10) {
-                SIPrimaryButton(title: project.exportFormat == .tipa ? "打包 TIPA" : "修改并打包",
-                                systemImage: project.exportFormat == .tipa ? "shippingbox" : "signature",
-                                loading: signer.running) { confirmSign = true }
-                Button {
-                    confirmInstall = true
-                } label: {
-                    Image(systemName: "square.and.arrow.down.on.square")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(project.exportFormat == .tipa ? SIPalette.tertiary : SIPalette.celadon)
-                        .frame(width: 46, height: 46)
-                        .background(SIPalette.celadonSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                SIPrimaryButton(title: title, systemImage: symbol, loading: signer.running) {
+                    if installFlow { confirmInstall = true } else { confirmSign = true }
                 }
-                .buttonStyle(.plain)
-                .disabled(signer.running || project.exportFormat == .tipa)
+                // 仅正常签名时给「只签名不安装」快捷入口，描边图标、无白色圆底
+                if installFlow {
+                    Button { confirmSign = true } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(signer.running)
+                }
             }
         }
     }
@@ -863,18 +938,21 @@ struct SIProjectView: View {
     @ViewBuilder
     private var confirmOverlay: some View {
         if confirmSign {
-            let isTipa = project?.exportFormat == .tipa
-            SLConfirmDialog(title: isTipa ? "打包 TIPA？" : "修改并打包？",
+            let isTipa = project?.effectiveExportFormat == .tipa
+            let configOnly = project?.configOnlyNoSign == true
+            SLConfirmDialog(title: isTipa ? "打包 TIPA？" : (configOnly ? "仅修改配置？" : "签名打包？"),
                             message: isTipa
                                 ? "按当前配置改写并装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，导出免签 TIPA（供越狱 / TrollStore 使用，不走签名）。"
-                                : "会按当前配置改写 Info.plist、装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件，然后签名成 IPA。",
+                                : (configOnly
+                                   ? "按当前配置改写并装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，导出未签名 IPA（不签名、不安装，需自行签名）。"
+                                   : "会按当前配置改写 Info.plist、装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件，然后签名成 IPA。"),
                             confirmTitle: "开始") {
                 confirmSign = false
                 run(kind: .sign)
             } onCancel: { confirmSign = false }
         } else if confirmInstall {
             SLConfirmDialog(title: "签名并安装？",
-                            message: "签名完成后直接传输到设备。需要 LocalDevVPN 隧道已连接、配对文件已导入。",
+                            message: "按当前配置改写并签名 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，直接传输到设备。需要 LocalDevVPN 隧道已连接、配对文件已导入。",
                             confirmTitle: "安装") {
                 confirmInstall = false
                 run(kind: .install)
@@ -914,7 +992,10 @@ struct SIProjectView: View {
                 switch kind {
                 case .sign:
                     _ = try await signer.sign(project: project, workspace: workspace)
-                    withAnimation { toast = project.exportFormat == .tipa ? "TIPA 打包完成" : "签名完成" }
+                    withAnimation {
+                        toast = project.configOnlyNoSign ? "配置已应用，未签名"
+                            : (project.effectiveExportFormat == .tipa ? "TIPA 打包完成" : "签名完成")
+                    }
                 case .install:
                     try await signer.signAndInstall(project: project, workspace: workspace)
                     withAnimation { toast = "已签名并安装" }
@@ -959,21 +1040,19 @@ struct SIProjectView: View {
         for i in p.dylibs.indices { p.dylibs[i].order = i }
     }
 
-    private func importDylibs(_ urls: [URL]) async {
+    /// 统一入口：按扩展名把 .dylib 与 zip/deb 分流，两个添加按钮都能处理全部支持格式。
+    private func importAnyDylibs(_ urls: [URL]) async {
+        let dylibs = urls.filter { $0.pathExtension.lowercased() == "dylib" }
+        let archives = urls.filter { ["zip", "deb"].contains($0.pathExtension.lowercased()) }
         do {
-            let refs = try await workspace.importDylibs(from: urls)
+            var refs: [SIDylibRef] = []
+            if !dylibs.isEmpty { refs.append(contentsOf: try await workspace.importDylibs(from: dylibs)) }
+            if !archives.isEmpty { refs.append(contentsOf: try await workspace.importDylibsFromArchives(from: archives)) }
+            guard !refs.isEmpty else {
+                throw SIError.message("请选择 .dylib 或 zip / deb 压缩包")
+            }
             update { p in mergeDylibs(refs, into: &p) }
-            withAnimation { toast = "已导入 \(refs.count) 个 dylib" }
-        } catch {
-            withAnimation { signer.errorText = error.localizedDescription }
-        }
-    }
-
-    private func importArchives(_ urls: [URL]) async {
-        do {
-            let refs = try await workspace.importDylibsFromArchives(from: urls)
-            update { p in mergeDylibs(refs, into: &p) }
-            withAnimation { toast = "从压缩包提取 \(refs.count) 个 dylib" }
+            withAnimation { toast = "已导入 \(refs.count) 个插件" }
         } catch {
             withAnimation { signer.errorText = error.localizedDescription }
         }

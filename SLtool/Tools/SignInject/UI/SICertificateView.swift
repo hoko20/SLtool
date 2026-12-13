@@ -1,280 +1,444 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 签名注入工具独立的证书与描述文件库：导入 P12（带密码）/ mobileprovision。
-/// 视觉：青瓷单色风，突出到期状态与团队信息。
+/// 签名注入工具独立的证书与描述文件库。
+/// UI 参考 LCSign「签名证书」页：紧凑证书行 + 绿色勾选 + 剩余天数 + 右上加号菜单。
+/// 支持 .p12 / .pfx / .mobileprovision / 证书 zip 包 / 文件夹导入。
 struct SICertificateView: View {
     @StateObject private var workspace = SIWorkspace.shared
-    @State private var showP12Picker = false
+    @State private var showFilePicker = false
+    @State private var showFolderPicker = false
     @State private var showProfilePicker = false
-    @State private var pendingP12: URL?
+    @State private var pendingURLs: [URL] = []
+    @State private var importContext = "导入证书"
     @State private var password = ""
     @State private var showPasswordSheet = false
     @State private var importing = false
-    @State private var error: String?
+    @State private var errorText: String?
     @State private var toast: String?
+    @State private var renameCert: SICertificate?
+    @State private var renameProfile: SIProfile?
+    @State private var renameText = ""
+    @State private var showExportPicker = false
     @State private var deleteCert: SICertificate?
     @State private var deleteProfile: SIProfile?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                introCard
                 certSection
                 profileSection
-                if let error {
-                    Text(error)
-                        .font(.system(size: 11.5))
+                if let errorText {
+                    Text(errorText)
+                        .font(.system(size: 11))
                         .foregroundStyle(SIPalette.danger)
                         .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 28)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 30)
         }
         .background(SIPalette.paper.ignoresSafeArea())
-        .navigationTitle("证书与描述文件")
+        .navigationTitle("签名证书")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
-        .sheet(isPresented: $showP12Picker) {
-            DocumentPicker(types: [.data], asCopy: true) { url in
-                showP12Picker = false
-                pendingP12 = url
-                password = ""
-                showPasswordSheet = true
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showFilePicker = true } label: {
+                        Label("导入文件", systemImage: "doc.badge.plus")
+                    }
+                    Button { showFolderPicker = true } label: {
+                        Label("导入文件夹", systemImage: "folder.badge.plus")
+                    }
+                    Divider()
+                    Button { prepareBackup() } label: {
+                        Label("备份当前证书", systemImage: "square.and.arrow.up")
+                    }
+                    Button { startImportPrompt(context: "从备份恢复（输入 p12 密码）") } label: {
+                        Label("使用存取码恢复", systemImage: "key.viewfinder")
+                    }
+                    Divider()
+                    Button { Task { await refreshAll() } } label: {
+                        Label("刷新证书信息", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                } label: {
+                    ZStack {
+                        Circle().fill(SIPalette.card)
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                    }
+                    .frame(width: 34, height: 34)
+                    .shadow(color: SIPalette.ink.opacity(0.10), radius: 7, x: 0, y: 3)
+                    .overlay(Circle().stroke(SIPalette.hairline, lineWidth: 0.8))
+                }
+                .menuStyle(.borderlessButton)
+            }
+        }
+        .sheet(isPresented: $showFilePicker) {
+            DocumentPicker(types: [.data, .zip], asCopy: true) { url in
+                showFilePicker = false
+                startImport([url], context: "导入证书")
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showFolderPicker) {
+            DocumentPicker(types: [.folder], asCopy: true) { url in
+                showFolderPicker = false
+                startImport([url], context: "导入文件夹里的证书")
             }
             .ignoresSafeArea()
         }
         .sheet(isPresented: $showProfilePicker) {
             DocumentPicker(types: [.data], asCopy: true) { url in
                 showProfilePicker = false
-                Task { await importProfile(url) }
+                Task { @MainActor in await importProfileDirect(url) }
             }
             .ignoresSafeArea()
         }
         .sheet(isPresented: $showPasswordSheet) {
             passwordSheet
-                .presentationDetents([.height(310)])
+                .presentationDetents([.height(330)])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showExportPicker) { exportPickerSheet }
+        .sheet(item: $renameCert) { cert in
+            renameSheet(title: "重命名证书",
+                        text: $renameText,
+                        detail: "只改工作区显示名称，不影响 p12 内容。") {
+                workspace.renameCertificate(id: cert.id, to: renameText)
+                renameCert = nil
+                withAnimation { toast = "已重命名" }
+            }
+        }
+        .sheet(item: $renameProfile) { profile in
+            renameSheet(title: "重命名描述文件",
+                        text: $renameText,
+                        detail: "只改工作区显示名称，不影响描述文件内容。") {
+                workspace.renameProfile(id: profile.id, to: renameText)
+                renameProfile = nil
+                withAnimation { toast = "已重命名" }
+            }
         }
         .overlay(alignment: .top) { toastView }
         .overlay { deleteOverlay }
     }
 
-    private var introCard: some View {
-        SICard {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(SIPalette.celadonSoft)
-                    Image(systemName: "key.horizontal.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(SIPalette.celadonDeep)
-                }
-                .frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("独立的签名证书库")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(SIPalette.ink)
-                    Text("主用导入的企业证书，绕开个人账号 3 台设备限制；不走 SLtool 账号登录。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(SIPalette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    // MARK: - 证书
+    // MARK: - 证书列表
 
     private var certSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                SISection(title: "签名证书", subtitle: "\(workspace.index.certificates.count)")
-                Spacer()
-                addButton { showP12Picker = true }
-            }
-
+            SISection(title: "签名证书", subtitle: "\(workspace.index.certificates.count)")
             if workspace.index.certificates.isEmpty {
-                hintCard(icon: "key.fill",
-                         title: "还没有证书",
-                         text: "导入带私钥的 .p12（企业证书优先）。到期状态、团队 ID、序列号一目了然。")
+                emptyHint("还没有证书", "右上角 + 可导入 .p12 / .pfx、证书 zip 包或整个文件夹。")
             } else {
                 ForEach(workspace.index.certificates) { cert in
-                    certCard(cert)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) { deleteCert = cert } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
+                    certRow(cert)
                 }
             }
         }
     }
 
-    private func certCard(_ cert: SICertificate) -> some View {
-        let status = expiryStatus(cert.expiry)
-        return SICard {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle().fill(status.tone.color.opacity(0.13))
-                        Image(systemName: cert.isExpired ? "key.slash.fill" : "key.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(status.tone.color)
-                    }
-                    .frame(width: 30, height: 30)
-                    Text(cert.subject)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(SIPalette.ink)
-                        .lineLimit(1)
-                    Spacer()
-                    SIBadge(text: status.label, tone: status.tone)
+    private func certRow(_ cert: SICertificate) -> some View {
+        let tone = expiryTone(cert.expiry)
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(tone.color.opacity(0.14))
+                Image(systemName: cert.isExpired ? "xmark" : "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(tone.color)
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(cert.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(daysText(cert.expiry)) · \(cert.teamID)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(SIPalette.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Circle().fill(tone.color).frame(width: 10, height: 10)
+
+            Menu {
+                Button {
+                    renameText = cert.name
+                    renameCert = cert
+                } label: {
+                    Label("重命名", systemImage: "pencil")
                 }
-                Divider().background(SIPalette.hairline)
-                siInfoRow("团队 ID", cert.teamID)
-                siInfoRow("序列号", String(cert.serial.prefix(20)))
-                siInfoRow("到期", SICertificate.dateText(cert.expiry))
-                siInfoRow("剩余", status.detail)
+                Button { exportCertificate(cert) } label: {
+                    Label("导出", systemImage: "square.and.arrow.up")
+                }
+                Divider()
+                Button(role: .destructive) { deleteCert = cert } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SIPalette.secondary)
+                    .frame(width: 26, height: 30)
+                    .contentShape(Rectangle())
             }
         }
+        .padding(13)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SIPalette.hairline, lineWidth: 0.8)
+        )
+        .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
     }
 
-    // MARK: - 描述文件
+    // MARK: - 描述文件列表
 
     private var profileSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 SISection(title: "描述文件", subtitle: "\(workspace.index.profiles.count)")
                 Spacer()
-                addButton { showProfilePicker = true }
+                Button { showProfilePicker = true } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(SIPalette.celadon)
+                }
+                .buttonStyle(.plain)
             }
-
             if workspace.index.profiles.isEmpty {
-                hintCard(icon: "doc.badge.gearshape.fill",
-                         title: "还没有描述文件",
-                         text: "导入 .mobileprovision。企业 In-House 不绑定设备 UDID，适合批量安装；通配 App ID 可适配任意包名。")
+                emptyHint("还没有描述文件", "可导入 .mobileprovision，zip 包内的描述文件会自动识别。")
             } else {
                 ForEach(workspace.index.profiles) { profile in
-                    profileCard(profile)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) { deleteProfile = profile } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
+                    profileRow(profile)
                 }
             }
         }
     }
 
-    private func profileCard(_ profile: SIProfile) -> some View {
-        let status = expiryStatus(profile.expiry)
-        return SICard {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle().fill(status.tone.color.opacity(0.13))
-                        Image(systemName: "doc.badge.gearshape.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(status.tone.color)
-                    }
-                    .frame(width: 30, height: 30)
-                    Text(profile.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(SIPalette.ink)
-                        .lineLimit(1)
-                    Spacer()
-                    SIBadge(text: status.label, tone: status.tone)
-                }
-                Divider().background(SIPalette.hairline)
-                siInfoRow("Bundle ID", profile.bundleIdentifier, mono: true)
-                siInfoRow("团队", profile.teamIdentifier)
-                siInfoRow("到期", SICertificate.dateText(profile.expiry))
-                siInfoRow("剩余", status.detail)
-                siInfoRow("设备数", profile.deviceCount == 0 ? "不限制（In-House）" : "\(profile.deviceCount)")
-                if profile.isWildcard {
-                    SIBadge(text: "通配 App ID", tone: .celadon)
-                }
+    private func profileRow(_ profile: SIProfile) -> some View {
+        let tone = expiryTone(profile.expiry)
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(tone.color.opacity(0.12))
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tone.color)
             }
-        }
-    }
+            .frame(width: 28, height: 28)
 
-    private func addButton(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: "plus.circle.fill")
-                .font(.system(size: 19))
-                .foregroundStyle(SIPalette.celadon)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func hintCard(icon: String, title: String, text: String) -> some View {
-        SICard(padding: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(SIPalette.celadon)
-                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(SIPalette.ink)
-                Text(text)
-                    .font(.system(size: 11.5))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profile.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(daysText(profile.expiry)) · \(profile.bundleIdentifier)")
+                    .font(.system(size: 11))
                     .foregroundStyle(SIPalette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Circle().fill(tone.color).frame(width: 10, height: 10)
+
+            Menu {
+                Button {
+                    renameText = profile.name
+                    renameProfile = profile
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
+                Divider()
+                Button(role: .destructive) { deleteProfile = profile } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SIPalette.secondary)
+                    .frame(width: 26, height: 30)
+                    .contentShape(Rectangle())
+            }
+        }
+        .padding(13)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SIPalette.hairline, lineWidth: 0.8)
+        )
+        .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
+    }
+
+    private func emptyHint(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(SIPalette.secondary)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(SIPalette.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SIPalette.hairline, lineWidth: 0.8)
+        )
+    }
+
+    // MARK: - 操作
+
+    private func startImport(_ urls: [URL], context: String) {
+        guard !urls.isEmpty else { return }
+        errorText = nil
+        pendingURLs = urls
+        importContext = context
+        password = ""
+        showPasswordSheet = true
+    }
+
+    private func startImportPrompt(context: String) {
+        errorText = nil
+        pendingURLs = []
+        importContext = context
+        password = ""
+        showPasswordSheet = true
+    }
+
+    private func runImport() {
+        let urls = pendingURLs
+        let pw = password
+        let context = importContext
+        showPasswordSheet = false
+        guard !urls.isEmpty else {
+            // 「使用存取码恢复」未选文件时，这里再打开文件选择器。
+            showFilePicker = true
+            return
+        }
+        Task { @MainActor in
+            importing = true
+            defer { importing = false }
+            do {
+                let result = try await workspace.importCertificateSources(from: urls, password: pw)
+                pendingURLs = []
+                var parts: [String] = []
+                if !result.certificates.isEmpty { parts.append("证书 \(result.certificates.count)") }
+                if !result.profiles.isEmpty { parts.append("描述文件 \(result.profiles.count)") }
+                var message = "已导入 " + parts.joined(separator: " · ")
+                if !result.messages.isEmpty {
+                    errorText = result.messages.joined(separator: "\n")
+                    message += "（部分文件失败）"
+                }
+                withAnimation { toast = message }
+                _ = context
+            } catch {
+                errorText = error.localizedDescription
             }
         }
     }
 
-    private func siInfoRow(_ title: String, _ value: String, mono: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(SIPalette.secondary)
-                .frame(width: 58, alignment: .leading)
-            Text(value)
-                .font(.system(size: 11.5, design: mono ? .monospaced : .default))
-                .foregroundStyle(SIPalette.ink)
-                .lineLimit(1)
-                .textSelection(.enabled)
-            Spacer(minLength: 0)
+    private func importProfileDirect(_ url: URL) async {
+        errorText = nil
+        do {
+            let profile = try await workspace.importProfile(from: url)
+            withAnimation { toast = "已导入 \(profile.name)" }
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 
-    // MARK: - 到期状态
+    private func prepareBackup() {
+        let certs = workspace.index.certificates
+        if certs.isEmpty {
+            withAnimation { toast = "还没有可备份的证书" }
+        } else if certs.count == 1 {
+            exportCertificate(certs[0])
+        } else {
+            showExportPicker = true
+        }
+    }
 
-    private func expiryStatus(_ expiry: Date) -> (label: String, detail: String, tone: SIPalette.Tone) {
+    private func exportCertificate(_ cert: SICertificate) {
+        guard let url = workspace.certificateShareURL(cert) else {
+            errorText = "导出失败：无法复制证书文件"
+            return
+        }
+        SLSharePresenter.present(SLShareItem([url], cleanup: {
+            try? FileManager.default.removeItem(at: url)
+        }))
+        withAnimation { toast = "已打开分享面板" }
+    }
+
+    private func refreshAll() async {
+        let ids = workspace.index.certificates.map(\.id)
+        var ok = 0
+        for id in ids {
+            do {
+                try await workspace.refreshCertificate(id: id)
+                ok += 1
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+        withAnimation { toast = "已刷新 \(ok) 张证书信息" }
+    }
+
+    // MARK: - 状态文案
+
+    private func daysText(_ expiry: Date) -> String {
         let days = Calendar.current.dateComponents([.day], from: Date(), to: expiry).day ?? 0
-        if days < 0 {
-            return ("已过期", "过期 \(abs(days)) 天", .danger)
-        }
-        if days <= 30 {
-            return ("即将过期", "剩 \(days) 天", .warning)
-        }
-        return ("有效", "剩 \(days) 天", .success)
+        if days < 0 { return "已过期 \(abs(days)) 天" }
+        return "还剩 \(days) 天过期"
     }
 
-    // MARK: - 密码输入
+    private func expiryTone(_ expiry: Date) -> SIPalette.Tone {
+        let days = Calendar.current.dateComponents([.day], from: Date(), to: expiry).day ?? 0
+        if days < 0 { return .danger }
+        if days <= 30 { return .warning }
+        return .success
+    }
+
+    // MARK: - 弹层
 
     private var passwordSheet: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            Text("输入 .p12 密码")
+        VStack(alignment: .leading, spacing: 14) {
+            Text(importContext)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(SIPalette.ink)
-            Text(pendingP12?.lastPathComponent ?? "")
+            Text(pendingURLs.first?.lastPathComponent ?? "选择 .p12 或包含 p12 的 zip / 文件夹")
                 .font(.system(size: 11.5))
                 .foregroundStyle(SIPalette.secondary)
                 .lineLimit(1).truncationMode(.middle)
-            SecureField("密码（没有就留空）", text: $password)
+            SecureField("p12 密码（没有就留空）", text: $password)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.system(size: 14))
                 .padding(.horizontal, 12).padding(.vertical, 11)
                 .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            if let error {
-                Text(error).font(.system(size: 11.5)).foregroundStyle(SIPalette.danger)
+            Text("zip 包会自动解包并识别里面的 .p12 / .mobileprovision；文件夹会递归查找。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(SIPalette.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let errorText {
+                Text(errorText).font(.system(size: 11)).foregroundStyle(SIPalette.danger)
             }
             HStack(spacing: 10) {
                 Button {
-                    showPasswordSheet = false; pendingP12 = nil; error = nil
+                    showPasswordSheet = false
+                    pendingURLs = []
+                    errorText = nil
                 } label: {
                     Text("取消")
                         .font(.system(size: 13, weight: .semibold))
@@ -283,16 +447,15 @@ struct SICertificateView: View {
                         .foregroundStyle(SIPalette.ink)
                 }
                 .buttonStyle(.plain)
-                Button {
-                    guard let url = pendingP12 else { return }
-                    showPasswordSheet = false
-                    Task { await importP12(url, password: password) }
-                } label: {
-                    Text(importing ? "导入中…" : "导入")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity).padding(.vertical, 11)
-                        .background(SIPalette.celadon, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .foregroundStyle(.white)
+                Button { runImport() } label: {
+                    HStack(spacing: 6) {
+                        if importing { ProgressView().controlSize(.small).tint(.white) }
+                        Text(importing ? "导入中…" : "导入")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                    .background(SIPalette.celadon, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
                 .disabled(importing)
@@ -301,6 +464,75 @@ struct SICertificateView: View {
         }
         .padding(20)
         .background(SIPalette.card)
+    }
+
+    private var exportPickerSheet: some View {
+        NavigationStack {
+            List(workspace.index.certificates) { cert in
+                Button {
+                    showExportPicker = false
+                    exportCertificate(cert)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "key.fill").foregroundStyle(SIPalette.celadon)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(cert.name).font(.system(size: 13)).foregroundStyle(SIPalette.ink)
+                            Text(cert.teamID).font(.system(size: 10.5)).foregroundStyle(SIPalette.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("备份证书")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showExportPicker = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func renameSheet(title: String,
+                             text: Binding<String>,
+                             detail: String,
+                             commit: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(SIPalette.ink)
+            Text(detail)
+                .font(.system(size: 11))
+                .foregroundStyle(SIPalette.secondary)
+            TextField("名称", text: text)
+                .font(.system(size: 14))
+                .padding(.horizontal, 12).padding(.vertical, 11)
+                .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            HStack(spacing: 10) {
+                Button { renameCert = nil; renameProfile = nil } label: {
+                    Text("取消")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 11)
+                        .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .foregroundStyle(SIPalette.ink)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    if !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { commit() }
+                } label: {
+                    Text("保存")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 11)
+                        .background(SIPalette.celadon, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .background(SIPalette.card)
+        .presentationDetents([.height(250)])
     }
 
     @ViewBuilder
@@ -335,28 +567,6 @@ struct SICertificateView: View {
                         withAnimation { self.toast = nil }
                     }
             }
-        }
-    }
-
-    private func importP12(_ url: URL, password: String) async {
-        importing = true; error = nil
-        defer { importing = false }
-        do {
-            let cert = try await workspace.importCertificate(from: url, password: password)
-            pendingP12 = nil
-            withAnimation { toast = "已导入证书 \(cert.teamID)" }
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func importProfile(_ url: URL) async {
-        error = nil
-        do {
-            let profile = try await workspace.importProfile(from: url)
-            withAnimation { toast = "已导入 \(profile.name)" }
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 }
