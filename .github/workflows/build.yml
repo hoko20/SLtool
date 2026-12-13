@@ -171,6 +171,26 @@ jobs:
             exit 1
           fi
 
+      # LoadControl loader：xcodegen 不支持 dynamicLibrary target type，
+      # 直接用 clang 编译成 dylib。只依赖 Foundation + libSystem，无需额外 framework。
+      # 产物固定放到 SILoader.dylib，下面 Package 步骤会拷进 SLtool.app/Frameworks。
+      - name: Build SILoader dylib
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p build/loader
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -fobjc-arc \
+            -dynamiclib \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=16.0 \
+            -framework Foundation \
+            -o build/loader/SILoader.dylib \
+            SLtool/Tools/SignInject/Loader/SILoader.m
+          echo "已编译 LoadControl loader: $(du -h build/loader/SILoader.dylib | cut -f1)"
+          file build/loader/SILoader.dylib
+
       # 确认 scheme 里到底有哪些 target、产物里有没有 LiveProcess 可执行文件。
       # log 被上面的 grep 过滤过，看不到编译明细，这一步把关键信息打全。
       - name: Verify build targets
@@ -284,11 +304,7 @@ jobs:
           # 签名注入工具的 LoadControl loader：作为随包资源放进 Frameworks，
           # 用户签名 IPA 时由 SISigner 复制进目标 .app 并注入 LC_LOAD_DYLIB。
           # 它是独立 target（不入 SLtool.dependencies），这里单独拷入并在 codesign 一起签。
-          LOADER_BIN="build/Build/Products/Release-iphoneos/SILoader.dylib"
-          if [ ! -f "$LOADER_BIN" ]; then
-            # 某些 Xcode 版本给 dylib target 加 lib 前缀
-            LOADER_BIN="build/Build/Products/Release-iphoneos/libSILoader.dylib"
-          fi
+          LOADER_BIN="build/loader/SILoader.dylib"
           if [ -f "$LOADER_BIN" ]; then
             mkdir -p "Payload/SLtool.app/Frameworks"
             cp "$LOADER_BIN" "Payload/SLtool.app/Frameworks/SILoader.dylib"
@@ -308,6 +324,13 @@ jobs:
               "$APPEX_DIR" || true
             echo "已单独签名 appex:"
             codesign -dv "$APPEX_DIR" 2>&1 | head -5 || true
+
+            # 续签自愈备份：把 appex 压缩放到 app 根目录（不是 PlugIns），
+            # 这样系统不会把它当第二个扩展扫描，stripExtensions 也删不到。
+            # 老版本曾因 stripExtensions 剥掉自身 appex，且续签从当前 bundle
+            # 复制导致再也补不回来；新包自带备份后，续签时可解压恢复。
+            (cd "Payload/SLtool.app/PlugIns" && zip -q -r -y "../LiveProcessBackup.zip" "LiveProcess.appex")
+            echo "已生成 LiveProcess.appex 备份: $(du -h Payload/SLtool.app/LiveProcessBackup.zip | cut -f1)"
           fi
 
           codesign --force --deep --sign - --timestamp=none \
