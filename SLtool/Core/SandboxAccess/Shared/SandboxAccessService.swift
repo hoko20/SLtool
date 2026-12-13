@@ -26,6 +26,32 @@ enum SandboxAccessService {
         SLCrossAppAccess.appGroupIdentifier()
     }
 
+    /// 当前沙盒 token 来源：hotd0g（不需要 App Group）。
+    static var accessBackend: String { "hotd0g" }
+
+    /// hotd0g 服务是否可用。
+    static var hotdogAvailable: Bool { SLCrossAppAccess.hotdogAvailable() }
+    /// hotd0g 一句话状态。
+    static var hotdogStatus: String { SLCrossAppAccess.hotdogStatus() }
+    /// 是否已有 FileProvider carrier（iOS 18/27 需要）。
+    static var hotdogHasCarrier: Bool { SLCrossAppAccess.hotdogHasCarrier() }
+
+    /// 探测 Siri Shortcuts 服务（阻塞数秒，调用方放后台线程）。
+    static func probeHotdogService() -> (state: Int, seconds: TimeInterval, detail: String?) {
+        var seconds: TimeInterval = 0
+        var detail: String?
+        let state = SLCrossAppAccess.probeHotdogService(&seconds, detail: &detail)
+        return (state, seconds, detail)
+    }
+
+    static func setHotdogCarrier(url: URL) -> Bool {
+        SLCrossAppAccess.setHotdogCarrierURL(url)
+    }
+
+    static func resetHotdog() {
+        SLCrossAppAccess.resetHotdog()
+    }
+
     /// 扫描设备上已安装的 App。
     /// iOS 26 上 LaunchServices 列表接口不可用，必须走 WQAccess 的
     /// LaunchServices 数据库 / inode 扫描（首次较慢，之后增量）。
@@ -131,24 +157,14 @@ enum SandboxAccessService {
     }
 
     /// 首次进入的访问检查：抽样真实的 App 容器，能打开才算通过。
+    /// token 来源为 hotd0g，不需要 App Group；只有 Siri Shortcuts 服务可用性是硬前提。
     static func healthCheck(using apps: [SandboxApp]? = nil, sampleLimit: Int = 8) -> SandboxHealth {
-        let group = groupIdentifier
-        guard let group else {
-            SandboxAccessLog.add("检查：缺少 App Group")
-            return SandboxHealth(level: .failed,
-                                 title: "缺少 App Group",
-                                 detail: "当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。",
-                                 groupID: nil,
-                                 appCount: 0,
-                                 opened: 0,
-                                 sampled: 0)
-        }
         if let reason = unavailableReason() {
-            SandboxAccessLog.add("检查失败：\(reason) · group=\(group)")
+            SandboxAccessLog.add("检查失败：\(reason)")
             return SandboxHealth(level: .failed,
-                                 title: "访问检查失败",
+                                 title: "hotd0g 不可用",
                                  detail: reason,
-                                 groupID: group,
+                                 groupID: accessBackend,
                                  appCount: 0,
                                  opened: 0,
                                  sampled: 0)
@@ -157,11 +173,14 @@ enum SandboxAccessService {
         let list = apps ?? scanInstalledApps()
         let containers = list.compactMap { dataPath(for: $0) }.filter { !$0.isEmpty }
         guard !containers.isEmpty else {
-            SandboxAccessLog.add("检查失败：没有可访问的 App 容器 · group=\(group)")
+            SandboxAccessLog.add("检查失败：没有可访问的 App 容器")
+            let hint = hotdogHasCarrier
+                ? "LaunchServices 与容器管理器都没有返回可访问的 App。可以点「重置访问缓存」后重新检查。"
+                : "还没设置 FileProvider carrier。请到「hotd0g 本地设置」里在「文件」App 选一个「我的 iPhone」下的文件夹。"
             return SandboxHealth(level: .failed,
                                  title: "没有找到其他 App 的容器",
-                                 detail: "LaunchServices 与容器管理器都没有返回可访问的 App。可以点「重置访问缓存」后重新检查。",
-                                 groupID: group,
+                                 detail: hint,
+                                 groupID: accessBackend,
                                  appCount: list.count,
                                  opened: 0,
                                  sampled: 0)
@@ -175,13 +194,13 @@ enum SandboxAccessService {
                 opened += 1
             }
         }
-        SandboxAccessLog.add("检查：应用 \(list.count) 个 · 抽样 \(sample.count) · 成功 \(opened) · group=\(group)")
+        SandboxAccessLog.add("检查：应用 \(list.count) 个 · 抽样 \(sample.count) · 成功 \(opened) · 后端=\(accessBackend)")
 
         if opened == 0 {
             return SandboxHealth(level: .failed,
                                  title: "访问检查失败",
-                                 detail: "抽样的 \(sample.count) 个 App 容器全部打不开。请先点「重置访问缓存」重试；如果仍然失败，确认签名保留了 App Group。",
-                                 groupID: group,
+                                 detail: "抽样的 \(sample.count) 个 App 容器全部打不开。\(hotdogStatus)。请到「hotd0g 本地设置」检查 carrier 与服务状态。",
+                                 groupID: accessBackend,
                                  appCount: list.count,
                                  opened: opened,
                                  sampled: sample.count)
@@ -190,15 +209,15 @@ enum SandboxAccessService {
             return SandboxHealth(level: .warning,
                                  title: "访问部分可用",
                                  detail: "\(sample.count) 个抽样容器中只有 \(opened) 个能打开，部分 App 可能无法访问。",
-                                 groupID: group,
+                                 groupID: accessBackend,
                                  appCount: list.count,
                                  opened: opened,
                                  sampled: sample.count)
         }
         return SandboxHealth(level: .ok,
                              title: "访问检查通过",
-                             detail: "共发现 \(list.count) 个 App，抽样 \(sample.count) 个容器中 \(opened) 个可读写。",
-                             groupID: group,
+                             detail: "共发现 \(list.count) 个 App，抽样 \(sample.count) 个容器中 \(opened) 个可读写。后端：hotd0g。",
+                             groupID: accessBackend,
                              appCount: list.count,
                              opened: opened,
                              sampled: sample.count)
@@ -215,9 +234,11 @@ enum SandboxAccessService {
         return picked
     }
 
-    /// WQFiles 同款系统容器入口。System Data 只在 iOS 27 上可达。
+    /// hotd0g 只能到 /private/var/mobile 及其 Containers/Media/Library。
+    /// 应用包（Bundle/Application）与系统数据（Data/System）不在其覆盖范围内，
+    /// 故不再列出——避免点了却拿不到 token 的假入口。
     static var systemRoots: [SandboxSystemRoot] {
-        var roots: [SandboxSystemRoot] = [
+        [
             SandboxSystemRoot(title: "应用数据",
                               subtitle: "Containers/Data/Application",
                               path: "/private/var/mobile/Containers/Data/Application",
@@ -233,18 +254,7 @@ enum SandboxAccessService {
             SandboxSystemRoot(title: "内部守护进程",
                               subtitle: "Data/InternalDaemon",
                               path: "/private/var/mobile/Containers/Data/InternalDaemon",
-                              icon: "gearshape.2"),
-            SandboxSystemRoot(title: "应用包",
-                              subtitle: "Bundle/Application",
-                              path: "/private/var/containers/Bundle/Application",
-                              icon: "app.badge")
+                              icon: "gearshape.2")
         ]
-        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
-            roots.append(SandboxSystemRoot(title: "系统数据",
-                                           subtitle: "Containers/Data/System",
-                                           path: "/private/var/containers/Data/System",
-                                           icon: "cpu"))
-        }
-        return roots
     }
 }

@@ -2,16 +2,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// 跨 App 容器访问：基于 WQ Files 0.9.5 的 WQAccess（worse_query，GPL-3.0-or-later）。
+/// 跨 App 容器访问：基于 WQ Files 0.9.63 的 WQAccess + hotd0g（GPL-3.0-or-later）。
 ///
-/// 原理：把自己的 App Group 里 `Library/Caches` 临时换成指向目标目录的符号链接，
-/// 再让 containermanager 为「App Group 的 Library/Caches」签发 sandbox token。
-/// token 覆盖的是链接解析后的目标目录，consume 之后本进程就能直接读写它。
+/// 原理：连接 Siri Shortcuts 的 XPC 服务，用伪造的 FileProvider bookmark 让它
+/// 签发一个 sandbox extension token；consume 之后本进程就能直接读写目标目录。
+/// 不需要 App Group、不需要特殊 entitlement，免费签名即可。
 ///
-/// 限制：
-///   - 必须由保留 App Group 的签名工具安装（SideStore / AltStore 等）；
-///   - iOS 26 只能访问单个 App / 插件 / 守护进程 / App Group 容器，不能访问系统父目录；
-///   - iOS 27.3 beta 2 起 Apple 已修复 worse_query，届时会返回失败原因。
+/// 限制（hotd0g 相对 worse_query 覆盖更窄）：
+///   - 只能到 /private/var/mobile 及其 Containers / Media / Library 子树；
+///   - 到不了 App 包（Bundle/Application）、系统数据（Data/System）、SystemGroup；
+///   - iOS 18 / 27 需要用户在「文件」App 里选一个文件夹作为 FileProvider carrier。
 @interface SLCrossAppAccess : NSObject
 
 /// 冷启动时调用：恢复上一次被中断的 Caches 交换。没有残留时几乎零开销。
@@ -86,6 +86,30 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 修复被弄乱的访问缓存（不删除文件，冲突项改名保留）。
 + (BOOL)resetAccessCache;
+
+#pragma mark - hotd0g 路由与状态
+
+/// hotd0g 服务当前是否可用（会不会连上 Siri Shortcuts XPC）。
++ (BOOL)hotdogAvailable;
+
+/// 一句话描述 hotd0g 最近的状态（含失败原因），供界面展示。
++ (nonnull NSString *)hotdogStatus;
+
+/// 探测 Siri Shortcuts 服务。阻塞最多数秒，勿在主线程调用。
+/// 返回状态枚举：0=应答 1=未运行 2=无应答 3=拒绝 4=未知。
++ (NSInteger)probeHotdogService:(NSTimeInterval *)seconds detail:(NSString *_Nullable *_Nullable)detail;
+
+/// 是否已有可用的 FileProvider carrier。
++ (BOOL)hotdogHasCarrier;
+
+/// 用 UIDocumentPicker 选出的文件夹 URL 设置 carrier。
++ (BOOL)setHotdogCarrierURL:(nonnull NSURL *)url;
+
+/// 重置 hotd0g 的连接与 carrier 缓存。
++ (void)resetHotdog;
+
+/// 当前签名是否带 Siri / get-task-allow entitlement（仅日志参考）。
++ (BOOL)hotdogEntitled;
 
 @end
 

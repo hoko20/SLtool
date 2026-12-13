@@ -47,16 +47,16 @@ struct SandboxHealthCard: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
 
-                    if let group = health.groupID, !group.isEmpty {
-                        Text(group)
+                    if let backend = health.groupID, !backend.isEmpty {
+                        Text("token 后端：\(backend)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     } else {
-                        Text("无 App Group")
+                        Text("token 后端：hotd0g")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(SLTheme.danger)
+                            .foregroundStyle(.secondary)
                     }
 
                     // 扫描统计常驻显示：App 数 / 可访问应用 / 已发现容器路径数。

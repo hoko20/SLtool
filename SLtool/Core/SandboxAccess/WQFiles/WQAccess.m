@@ -16,6 +16,7 @@
 #import "WQCore.h"
 #import "WQAccessSafety.h"
 #import "WQLocalization.h"
+#import "WQHotdog.h"
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <dirent.h>
@@ -312,48 +313,20 @@ BOOL wq_grant(NSString *path)
         [gGrants removeObjectForKey:oldest];
         [gGrantOrder removeObjectAtIndex:0];
     }
-    struct stat st;
-    if (lstat(key.fileSystemRepresentation, &st) != 0) {
-        [gGrantLock unlock];
-        return NO;  // worse_query needs an existing target
-    }
-    // iOS 26 needs the alternative query flags; try the likely ones first so
-    // a grant costs one query, and the other set only when that fails. A
-    // token can also be issued and consumed yet not open the target (seen on
-    // 27.0.1 with an AltStore app group): check, and then try the other flags.
-    // The set that works is remembered for the rest of the run.
-    static int preferAlt = -1;
-    BOOL altFirst = preferAlt >= 0 ? (BOOL)preferAlt : !wq_system_areas_reachable();
-    int64_t handle = wq_query(key, altFirst);
-    BOOL usedAlt = altFirst;
+    // SLtool: token source is hotd0g (Siri Shortcuts XPC), not worse_query.
+    // wq_hotdog_token already does its own connection retry, fast-fail and
+    // route fallback (Photos traversal / LocalStorage inode / plain bookmark),
+    // and returns an already-consumed sandbox extension handle, exactly like
+    // the old wq_query, so the grant cache and wq_release_handle stay the same.
+    int64_t handle = wq_hotdog_token(key);
     if (handle >= 0 && !wq_grant_opens(key)) {
         static BOOL logged;
         if (!logged) {
             logged = YES;
-            wq_log(@"grant: the token for %@ doesn't open it (%@ query flags); trying the other flags", key,
-                   altFirst ? @"alternative" : @"standard");
+            wq_log(@"grant: hotd0g token for %@ didn't open it (%@)", key, wq_hotdog_status());
         }
         wq_release_handle(handle);
-        handle = -8;
-    }
-    if (handle < 0 && handle != -1 && handle != -2) {
-        int64_t alt = wq_query(key, !altFirst);
-        if (alt >= 0 && !wq_grant_opens(key)) {
-            wq_release_handle(alt);
-            alt = -8;
-        }
-        if (alt >= 0) {
-            handle = alt;
-            usedAlt = !altFirst;
-        }
-    }
-    // Decided once, by the first grant that works: some targets refuse to
-    // open for their own reasons, and a per-target fallback already covers
-    // the rest, so flipping the preference back and forth only costs queries.
-    if (handle >= 0 && preferAlt < 0) {
-        preferAlt = usedAlt;
-        if (usedAlt != !wq_system_areas_reachable())
-            wq_log(@"grant: the %@ query flags work on this device", usedAlt ? @"alternative" : @"standard");
+        handle = -5;
     }
     if (handle >= 0) {  // failures are retried next time
         gGrants[key] = @(handle);

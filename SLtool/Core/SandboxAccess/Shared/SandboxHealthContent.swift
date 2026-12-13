@@ -29,18 +29,31 @@ struct SandboxHealthContent: View {
             } header: {
                 Text("沙盒容器")
             } footer: {
-                Text("沙盒容器访问基于 worse_query（Taj C / forcequitOS，GPL-3.0）实现，支持 iOS 26.0–27.2。iOS 27.3 beta 2 起 Apple 已修复该漏洞，跨 App 容器访问将不可用。")
+                Text("沙盒容器访问基于 hotd0g（lost_fnm，GPL-3.0），不需要 App Group 或特殊权限，免费签名即可，支持 iOS 15–27。")
                     .font(.system(size: 11))
             }
 
+            Section("hotd0g") {
+                NavigationLink {
+                    HotdogSetupView()
+                } label: {
+                    Label("本地设置与服务状态", systemImage: "shield.checkered")
+                }
+
+                Label("iOS 18 / 27 需要先在「文件」App 选一个「我的 iPhone」下的文件夹作为 carrier；iOS 15–17 不需要。",
+                      systemImage: "folder.badge.questionmark")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
             Section("说明") {
-                Label("签名必须保留 App Group，否则无法跨 App 读取容器；失败时先在这里看检查结果与日志。",
+                Label("hotd0g 只能访问 /private/var/mobile 及其 Containers / Media / Library；App 包与系统数据不在范围内。",
                       systemImage: "exclamationmark.shield.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
-                Label("iOS 26 不能直接授权系统容器的父目录，进入子容器时再逐个授权即可。",
-                      systemImage: "lock.shield.fill")
+                Label("Siri Shortcuts 服务若卡死或重启，按本地设置里的提示重启设备即可恢复。",
+                      systemImage: "arrow.triangle.2.circlepath")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 

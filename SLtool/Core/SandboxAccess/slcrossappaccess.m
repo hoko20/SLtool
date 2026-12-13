@@ -2,15 +2,17 @@
 //  SLCrossAppAccess.m
 //  SLtool
 //
-//  WQ Files 0.9.5 的薄适配层。底层实现位于 ./WQFiles/：
-//  WQAccess（worse_query，Taj C / forcequitOS，GPL-3.0-or-later）。
+//  WQ Files 0.9.63 的薄适配层。底层实现位于 ./WQFiles/：
+//  WQAccess（枚举/扫描/读写）+ WQHotdog（sandbox token，hotd0g by lost_fnm，GPL-3.0-or-later）。
 //
-//  这样做的原因：iOS 26 上系统容器父目录无法直接授权，App 列表必须依靠
-//  WQAccess 的 LaunchServices 数据库枚举 / inode 扫描，自己实现很难对齐。
+//  token 来源已从 worse_query 切到 hotd0g：不需要 App Group、不需要特殊
+//  entitlement，免费签名即可跨 App 读写。App 列表仍依靠 WQAccess 的
+//  LaunchServices 数据库枚举 / inode 扫描（fsgetpath，不受沙盒限制）。
 //
 
 #import "SLCrossAppAccess.h"
 #import "WQFiles/WQAccess.h"
+#import "WQFiles/WQHotdog.h"
 #import "WQFiles/WQLaunchServices.h"
 #import "ContainerAccess/XCTAppMetadata.h"
 #import <Foundation/Foundation.h>
@@ -492,11 +494,13 @@ static void SLCrossAppAccessBootstrap(void) {
 }
 
 + (nullable NSString *)unavailableReason {
-    if (!wq_app_group()) {
-        return @"当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。";
-    }
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26) {
-        return @"跨 App 容器访问需要 iOS 26 或更新版本。";
+    // hotd0g 不依赖 App Group，也不需要 iOS 26+。真正的前置条件是
+    // Siri Shortcuts 的 XPC 服务可用，且（iOS 18/27）有 FileProvider carrier。
+    if (!wq_hotdog_available()) {
+        if (wq_hotdog_service_refused()) {
+            return @"Siri Shortcuts 服务被拒绝（EPERM）。请重启设备后重试。";
+        }
+        return [NSString stringWithFormat:@"hotd0g 当前不可用：%@", wq_hotdog_status()];
     }
     return nil;
 }
@@ -535,13 +539,10 @@ static void SLCrossAppAccessBootstrap(void) {
 
     atomic_store(&gScanning, 1);
     @try {
-        NSString *group = wq_app_group();
-        if (!group) {
-            SLSetLastError(@"当前签名没有 App Group。请用 SideStore / AltStore 等保留 App Group 的工具安装 SLtool。");
-            return @[];
-        }
-        if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26) {
-            SLSetLastError(@"跨 App 容器访问需要 iOS 26 或更新版本。");
+        // hotd0g 扫描不依赖 App Group / iOS 26+。若服务不可用，给出明确原因，
+        // 但仍返回空列表由界面展示（SandboxHealthStore 会带上 unavailableReason）。
+        if (!wq_hotdog_available()) {
+            SLSetLastError([NSString stringWithFormat:@"hotd0g 不可用：%@", wq_hotdog_status()]);
             return @[];
         }
 
@@ -820,13 +821,16 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
         SLSetLastError(@"目标路径为空");
         return NO;
     }
-    if (!wq_app_group()) {
-        SLSetLastError(@"当前签名没有 App Group");
+    NSString *normalized = SLNormalizePath(path);
+    // hotd0g 只能覆盖 /private/var/mobile 及其 Containers / Media / Library。
+    // 提前挡掉到不了的路径，避免每次都走一轮注定失败的 XPC。
+    if (!wq_hotdog_supports(normalized)) {
+        SLSetLastError(@"hotd0g 无法到达该路径（仅限 /private/var/mobile 及其 Containers/Media/Library）");
         return NO;
     }
-    BOOL ok = wq_grant(SLNormalizePath(path));
+    BOOL ok = wq_grant(normalized);
     if (!ok) {
-        SLSetLastError(@"申请访问权限失败：当前容器没有签发可用的 sandbox token");
+        SLSetLastError([NSString stringWithFormat:@"hotd0g 申请访问权限失败：%@", wq_hotdog_status()]);
     }
     return ok;
 }
@@ -855,6 +859,38 @@ static NSArray<NSString *> *SLPathsUnderRoot(NSString *root) {
     }
     SLSetLastError(reason ?: @"重置访问缓存失败");
     return NO;
+}
+
+#pragma mark - hotd0g 路由与状态
+
++ (BOOL)hotdogAvailable {
+    return wq_hotdog_available();
+}
+
++ (nonnull NSString *)hotdogStatus {
+    return wq_hotdog_status() ?: @"未知";
+}
+
++ (NSInteger)probeHotdogService:(NSTimeInterval *)seconds detail:(NSString *_Nullable *_Nullable)detail {
+    return (NSInteger)wq_hotdog_probe_service(seconds, detail);
+}
+
++ (BOOL)hotdogHasCarrier {
+    return wq_hotdog_has_carrier();
+}
+
++ (BOOL)setHotdogCarrierURL:(NSURL *)url {
+    BOOL ok = wq_hotdog_set_carrier_url(url);
+    if (!ok) SLSetLastError(@"该文件夹不能作为 FileProvider carrier，请换一个「我的 iPhone」下的文件夹");
+    return ok;
+}
+
++ (void)resetHotdog {
+    wq_hotdog_reset();
+}
+
++ (BOOL)hotdogEntitled {
+    return wq_hotdog_entitled();
 }
 
 @end
