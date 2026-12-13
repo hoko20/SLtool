@@ -41,6 +41,33 @@ enum SIInjectTarget: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// dylib 的加载方式（对齐 LCSign 的两种模式）。
+/// - classic：写 LC_LOAD_DYLIB，App 启动即加载，改开关必须重签。
+/// - loadcontrol：只放进 Frameworks，由注入的 SILoader 在运行时按配置 dlopen；
+///   开关状态写在 IPA 内的配置里，切换后需重新签名生效（独立工具不碰目标 App 沙盒）。
+enum SILoadMode: String, Codable, CaseIterable, Identifiable {
+    case classic
+    case loadcontrol
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic: return "经典注入"
+        case .loadcontrol: return "LoadControl"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .classic:
+            return "写入 Mach-O 的 LC_LOAD_DYLIB，启动即加载。兼容性最好。"
+        case .loadcontrol:
+            return "由内置 Loader 运行时按配置加载插件，支持开关、排序与崩溃自愈；切换后需重新签名。"
+        }
+    }
+}
+
 // MARK: - 项目内 dylib 配置
 
 /// 一个待注入的 dylib。文件实体放在 Dylibs/ 下，各项目只存引用。
@@ -53,11 +80,47 @@ struct SIDylibRef: Codable, Identifiable, Hashable {
     /// LC_LOAD_WEAK_DYLIB：加载失败不崩溃，适合可选插件
     var weak: Bool = false
     var target: SIInjectTarget = .main
+    /// 加载方式：经典静态注入 / LoadControl 运行时加载
+    var loadMode: SILoadMode = .classic
+    /// 加载顺序（越小越先）。loadcontrol 模式下由 Loader 依此顺序 dlopen。
+    var order: Int = 0
 
     /// 注入到 Mach-O 里的加载路径。主程序与扩展的深度不同，签名阶段按目标推导。
     var loadPath: String {
         "@executable_path/Frameworks/\(fileName)"
     }
+}
+
+/// 一次运行崩溃的记录（由 LoadControl CrashGuard 写入 IPA 内配置，签名注入工具读回展示）。
+struct SICrashRecord: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var at: Date = Date()
+    var dylibName: String = ""
+    var reason: String = ""
+}
+
+/// LoadControl 注入到 IPA 内的运行时配置。Loader 在 App 启动时读取它决定加载行为。
+struct SILoaderConfig: Codable {
+    var version: Int = 1
+    /// 崩溃自愈：窗口内累计达到阈值自动禁用嫌疑插件
+    var crashSelfHeal: Bool = true
+    /// 崩溃窗口（秒）
+    var crashWindow: TimeInterval = 120
+    /// 触发全禁用的崩溃次数
+    var crashThreshold: Int = 3
+    /// 按加载顺序排列的插件配置
+    var plugins: [SILoaderPlugin] = []
+}
+
+struct SILoaderPlugin: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var fileName: String
+    var enabled: Bool = true
+    var order: Int = 0
+    /// 目标：主程序 / 扩展（LoadControl 目前统一注到主程序，扩展保留字段以便后续）
+    var target: String = "main"
+    /// 被 CrashGuard 自动禁用
+    var autoDisabled: Bool = false
 }
 
 // MARK: - 项目
@@ -75,9 +138,15 @@ struct SIProject: Codable, Identifiable, Hashable {
     var displayName: String = ""
     var version: String = ""
     var build: String = ""
-    /// Projects/<id>/icon.png
+    /// Projects/<id>/icon.png（可由用户可视化替换）
     var iconFile: String?
     var dylibs: [SIDylibRef] = []
+    /// 是否启用 LoadControl（运行时加载插件 + 崩溃自愈）
+    var useLoadControl: Bool = false
+    /// 崩溃自愈开关
+    var crashSelfHeal: Bool = true
+    /// 上次从已签 IPA 读回的崩溃记录
+    var crashRecords: [SICrashRecord] = []
     var signingSource: SISigningSource = .imported
     /// 指定证书 ID；nil = 由签名引擎按描述文件自动匹配
     var certificateID: UUID?
@@ -195,6 +264,13 @@ enum SIPaths {
     }
     static func icon(_ id: UUID) -> URL {
         projectDir(id).appendingPathComponent("icon.png")
+    }
+    /// 内置 LoadControl loader（随 SLtool.app 一起发布，注入目标 IPA 用）
+    static var bundledLoader: URL? {
+        Bundle.main.url(forResource: "SILoader", withExtension: "dylib")
+    }
+    static var loaderTemplate: URL? {
+        Bundle.main.url(forResource: "SILoaderConfig", withExtension: "json")
     }
     static func dylib(_ fileName: String) -> URL {
         dylibs.appendingPathComponent(fileName)

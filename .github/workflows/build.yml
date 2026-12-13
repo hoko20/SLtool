@@ -281,6 +281,22 @@ jobs:
               -iname "CHANGELOG*" -o -iname "NOTICE*" \) -delete 2>/dev/null || true
           echo "已清理包内文档/元数据文件"
 
+          # 签名注入工具的 LoadControl loader：作为随包资源放进 Frameworks，
+          # 用户签名 IPA 时由 SISigner 复制进目标 .app 并注入 LC_LOAD_DYLIB。
+          # 它是独立 target（不入 SLtool.dependencies），这里单独拷入并在 codesign 一起签。
+          LOADER_BIN="build/Build/Products/Release-iphoneos/SILoader.dylib"
+          if [ ! -f "$LOADER_BIN" ]; then
+            # 某些 Xcode 版本给 dylib target 加 lib 前缀
+            LOADER_BIN="build/Build/Products/Release-iphoneos/libSILoader.dylib"
+          fi
+          if [ -f "$LOADER_BIN" ]; then
+            mkdir -p "Payload/SLtool.app/Frameworks"
+            cp "$LOADER_BIN" "Payload/SLtool.app/Frameworks/SILoader.dylib"
+            echo "已嵌入 LoadControl loader: $(du -h "$LOADER_BIN" | cut -f1)"
+          else
+            echo "WARN: 未找到 SILoader.dylib，LoadControl 模式将不可用（经典注入不受影响）"
+          fi
+
           # 必须先把 PlugIns 里的 appex 单独签一遍。
           # codesign --deep 在我们的包上并没有递归签进 LiveProcess.appex
           # （对比 LiveContainer 官方 IPA，它的 appex 内有 _CodeSignature，

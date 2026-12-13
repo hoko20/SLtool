@@ -165,6 +165,24 @@ targets:
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Dependencies/LiveContainerRuntime/Core $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/litehook $(SRCROOT)/Dependencies/LiveContainerRuntime/Hooks/fishhook $(SRCROOT)/Dependencies/LiveContainerRuntime/Support $(SRCROOT)/Dependencies/LiveContainerRuntime/Tweaks $(SRCROOT)/Dependencies/LiveContainerRuntime/LiveProcess"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 
+  # LoadControl 运行时 loader：独立的动态库，签名注入工具把它复制进目标 IPA 的
+  # Frameworks 并注入 LC_LOAD_DYLIB。不嵌入 SLtool 自己（SKIP_INSTALL + 不入 dependencies），
+  # 由 build.yml 单独编译后拷进 SLtool.app/Frameworks 作为随包资源发布。
+  SILoader:
+    type: dynamicLibrary
+    platform: iOS
+    sources:
+      - path: SLtool/Tools/SignInject/Loader
+    settings:
+      base:
+        PRODUCT_NAME: SILoader
+        MACH_O_TYPE: mh_dylib
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        DEPLOYMENT_POSTPROCESSING: NO
+        STRIP_INSTALLED_PRODUCT: NO
+        TARGETED_DEVICE_FAMILY: "1"
+
 schemes:
   SLtool:
     # LiveProcessExtension 参与编译验证；它不在 SLtool.dependencies 里，
@@ -173,6 +191,7 @@ schemes:
       targets:
         SLtool: all
         LiveProcessExtension: all
+        SILoader: all
     run:
       config: Debug
     archive:

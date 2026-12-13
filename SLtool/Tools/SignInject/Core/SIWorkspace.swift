@@ -150,6 +150,71 @@ final class SIWorkspace: ObservableObject {
         return refs
     }
 
+    /// 从 zip / deb 压缩包批量提取内部 .dylib 到公共库，返回引用。
+    /// deb 是 ar 归档（内含 data.tar.gz），zip 直接遍历；两者都只挑 .dylib。
+    func importDylibsFromArchives(from urls: [URL]) async throws -> [SIDylibRef] {
+        let fm = FileManager.default
+        let tmp = SIPaths.work.appendingPathComponent("arch-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        var extracted: [URL] = []
+        for url in urls {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let ext = url.pathExtension.lowercased()
+            let dest = tmp.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
+            try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+            if ext == "zip" {
+                try await Task.detached(priority: .userInitiated) {
+                    try fm.unzipItem(at: url, to: dest)
+                }.value
+            } else if ext == "deb" {
+                try SIArchive.extractDeb(url, to: dest)
+            } else {
+                continue
+            }
+            let found = (try? fm.subpathsOfDirectory(atPath: dest.path)) ?? []
+            for sub in found where sub.lowercased().hasSuffix(".dylib") {
+                extracted.append(dest.appendingPathComponent(sub))
+            }
+        }
+
+        guard !extracted.isEmpty else {
+            throw SIError.message("压缩包里没有找到 .dylib（支持 zip / deb）")
+        }
+
+        var refs: [SIDylibRef] = []
+        for src in extracted {
+            let name = src.lastPathComponent
+            let dst = SIPaths.dylib(name)
+            if !fm.fileExists(atPath: dst.path) {
+                try? fm.removeItem(at: dst)
+                try fm.copyItem(at: src, to: dst)
+            }
+            if !refs.contains(where: { $0.fileName == name }) {
+                refs.append(SIDylibRef(fileName: name, displayName: name))
+            }
+        }
+        return refs
+    }
+
+    /// 用用户选的图片替换项目图标。
+    func replaceIcon(projectID: UUID, from url: URL) async throws {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        guard let img = UIImage(data: data), img.size.width > 0 else {
+            throw SIError.message("不是有效的图片")
+        }
+        // 统一转 PNG，保证签名阶段识别一致
+        guard let png = img.pngData() else {
+            throw SIError.message("图片转换 PNG 失败")
+        }
+        try png.write(to: SIPaths.icon(projectID), options: .atomic)
+        updateProject({ $0.iconFile = "icon.png" }, id: projectID)
+    }
+
     func deleteDylibFile(_ fileName: String) {
         try? FileManager.default.removeItem(at: SIPaths.dylib(fileName))
         // 清掉所有项目里指向它的引用

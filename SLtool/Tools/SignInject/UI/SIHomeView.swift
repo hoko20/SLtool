@@ -1,7 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 签名注入工具主页面：独立的 IPA 项目工作区。
+/// 签名注入工具主页面（Workspace）：独立的 IPA 项目工作区。
+/// 视觉：参考 LCSign 的「安静如纸」单色青瓷风。
 struct SIHomeView: View {
     @StateObject private var workspace = SIWorkspace.shared
     @StateObject private var signer = SISigner.shared
@@ -13,23 +14,26 @@ struct SIHomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                headerCard
-                toolsRow
+            VStack(alignment: .leading, spacing: 22) {
+                brandHeader
+                pipelineOverview
+                libraryRow
                 projectSection
             }
-            .padding(16)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 28)
         }
-        .background(SLTheme.background)
+        .background(SIPalette.paper.ignoresSafeArea())
         .navigationTitle("签名注入")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showIPAImport = true
-                } label: {
+                Button { showIPAImport = true } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(SIPalette.celadonDeep)
                 }
             }
         }
@@ -50,116 +54,125 @@ struct SIHomeView: View {
         .onAppear { SIWorkspace.cleanWork() }
     }
 
-    // MARK: - 顶部说明
+    // MARK: - 品牌头
 
-    private var headerCard: some View {
-        SLCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SLTheme.accent.opacity(0.14))
-                        Image(systemName: "signature")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(SLTheme.accent)
-                    }
-                    .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("独立签名工作区")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("自己的 IPA / 证书 / dylib，与 SLtool 互不干扰")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Text("主用导入的企业证书签名，绕开个人账号 3 台设备限制；需要时可用 SLtool 自身证书重签作为备用。静态注入会写入 LC_LOAD_DYLIB，签名后生效。")
+    private var brandHeader: some View {
+        HStack(spacing: 13) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(SIPalette.celadon)
+                Image(systemName: "signature")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 50, height: 50)
+            .shadow(color: SIPalette.celadon.opacity(0.28), radius: 8, y: 4)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("LCSign 工作台")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                Text("导入 · 配置 · 注入 · 签名安装，一步到位")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(SIPalette.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: - 四步概览
+
+    private var pipelineOverview: some View {
+        SICard(padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
+                SISection(title: "工作流程", subtitle: "Workspace → Pipeline")
+                HStack(alignment: .top, spacing: 8) {
+                    overviewStep("1", "导入", "IPA / dylib / 证书", "square.and.arrow.down")
+                    overviewStep("2", "配置", "名称 / 包名 / 图标", "slider.horizontal.3")
+                    overviewStep("3", "注入", "插件 / LoadControl", "circlebadge.2")
+                    overviewStep("4", "签名", "打包 / 安装", "signature")
+                }
             }
         }
     }
 
-    // MARK: - 全局入口
+    private func overviewStep(_ n: String, _ title: String, _ sub: String, _ icon: String) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                Circle().fill(SIPalette.celadonSoft)
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SIPalette.celadonDeep)
+            }
+            .frame(width: 38, height: 38)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(SIPalette.ink)
+            Text(sub)
+                .font(.system(size: 9.5))
+                .foregroundStyle(SIPalette.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+    }
 
-    private var toolsRow: some View {
+    // MARK: - 库入口
+
+    private var libraryRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SLSectionTitle(text: "库管理")
+            SISection(title: "签名资产")
             NavigationLink {
                 SICertificateView()
             } label: {
-                toolRow(icon: "key.fill",
-                        title: "证书与描述文件",
-                        subtitle: "\(workspace.index.certificates.count) 张证书 · \(workspace.index.profiles.count) 份描述文件",
-                        color: SLTheme.warning)
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(SIPalette.celadonSoft)
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadonDeep)
+                    }
+                    .frame(width: 42, height: 42)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("证书与描述文件")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                        Text("\(workspace.index.certificates.count) 张证书 · \(workspace.index.profiles.count) 份描述文件")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SIPalette.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SIPalette.tertiary)
+                }
+                .padding(14)
+                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(SIPalette.hairline, lineWidth: 0.8)
+                )
             }
             .buttonStyle(.plain)
         }
     }
 
-    private func toolRow(icon: String, title: String, subtitle: String, color: Color) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(color.opacity(0.14))
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(color)
-            }
-            .frame(width: 40, height: 40)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 13.5, weight: .semibold))
-                Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(14)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
     // MARK: - 项目列表
 
     private var projectSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                SLSectionTitle(text: "IPA 项目（\(workspace.index.projects.count)）")
+                SISection(title: "IPA 项目", subtitle: "\(workspace.index.projects.count)")
                 Spacer()
             }
 
             if workspace.index.projects.isEmpty {
-                SLCard {
-                    VStack(spacing: 10) {
-                        Image(systemName: "square.and.arrow.down.on.square")
-                            .font(.system(size: 32, weight: .light))
-                            .foregroundStyle(SLTheme.accent)
-                        Text("还没有项目")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("点右上角 + 导入一个 IPA，或从「文件」App 分享进来")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Button {
-                            showIPAImport = true
-                        } label: {
-                            Text("导入 IPA")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
+                emptyProjects
             } else {
                 ForEach(workspace.index.projects) { project in
-                    NavigationLink {
-                        SIProjectView(projectID: project.id)
-                    } label: {
+                    NavigationLink { SIProjectView(projectID: project.id) } label: {
                         projectCard(project)
                     }
                     .buttonStyle(.plain)
@@ -167,13 +180,9 @@ struct SIHomeView: View {
                         Button {
                             renameTarget = project
                             renameText = project.name
-                        } label: {
-                            Label("重命名", systemImage: "pencil")
-                        }
-                        .tint(SLTheme.accent)
-                        Button(role: .destructive) {
-                            deleteTarget = project
-                        } label: {
+                        } label: { Label("重命名", systemImage: "pencil") }
+                        .tint(SIPalette.celadon)
+                        Button(role: .destructive) { deleteTarget = project } label: {
                             Label("删除", systemImage: "trash")
                         }
                     }
@@ -182,38 +191,83 @@ struct SIHomeView: View {
         }
     }
 
+    private var emptyProjects: some View {
+        SICard(padding: 22) {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(SIPalette.celadonSoft)
+                    Image(systemName: "app.badge.plus")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(SIPalette.celadon)
+                }
+                .frame(width: 66, height: 66)
+                Text("还没有项目")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                Text("点右上角 + 导入 IPA，或从「文件」App 分享进来")
+                    .font(.system(size: 12))
+                    .foregroundStyle(SIPalette.secondary)
+                    .multilineTextAlignment(.center)
+                Button { showIPAImport = true } label: {
+                    Text("导入 IPA")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SIPalette.celadon, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
     private func projectCard(_ project: SIProject) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 13) {
             SLAppIcon(data: project.iconFile.flatMap {
                 try? Data(contentsOf: SIPaths.projectDir(project.id).appendingPathComponent($0))
-            }, size: 50)
-            VStack(alignment: .leading, spacing: 4) {
+            }, size: 54)
+
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(project.name)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(SIPalette.ink)
                         .lineLimit(1)
                     if project.isSigned {
-                        SLBadge(text: "已签名", color: SLTheme.success)
+                        SIBadge(text: "已签名", tone: .success)
                     } else if project.lastError != nil {
-                        SLBadge(text: "失败", color: SLTheme.danger)
+                        SIBadge(text: "失败", tone: .danger)
                     }
                 }
                 Text(project.effectiveBundleID)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SIPalette.secondary)
                     .lineLimit(1)
-                Text("\(project.version.isEmpty ? "—" : project.version) · \(project.dylibs.filter { $0.enabled }.count) 个注入 · \(project.signingSource.title)")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if !project.version.isEmpty {
+                        Text("v\(project.version)").font(.system(size: 10.5))
+                    }
+                    Text("\(project.dylibs.filter { $0.enabled }.count) 个插件")
+                        .font(.system(size: 10.5))
+                    if project.useLoadControl {
+                        SIBadge(text: "LoadControl", tone: .celadon)
+                    }
+                }
+                .foregroundStyle(SIPalette.tertiary)
             }
             Spacer(minLength: 2)
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(SIPalette.tertiary)
         }
-        .padding(13)
-        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(14)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SIPalette.hairline, lineWidth: 0.8)
+        )
     }
 
     // MARK: - 弹层
@@ -228,9 +282,7 @@ struct SIHomeView: View {
                 workspace.deleteProject(id: target.id)
                 deleteTarget = nil
                 withAnimation { toast = "已删除" }
-            } onCancel: {
-                deleteTarget = nil
-            }
+            } onCancel: { deleteTarget = nil }
         }
     }
 
@@ -238,14 +290,15 @@ struct SIHomeView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("重命名项目")
                 .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(SIPalette.ink)
             Text("只改工作区显示名称，不影响 IPA 内的 Bundle ID。")
                 .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SIPalette.secondary)
             TextField("名称", text: $renameText)
                 .font(.system(size: 14))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             HStack(spacing: 10) {
                 Button {
                     renameTarget = nil
@@ -254,15 +307,13 @@ struct SIHomeView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
-                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .foregroundStyle(.primary)
+                        .background(SIPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .foregroundStyle(SIPalette.ink)
                 }
                 .buttonStyle(.plain)
                 Button {
                     let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !name.isEmpty {
-                        workspace.renameProject(id: target.id, to: name)
-                    }
+                    if !name.isEmpty { workspace.renameProject(id: target.id, to: name) }
                     renameTarget = nil
                     withAnimation { toast = "已重命名" }
                 } label: {
@@ -270,7 +321,7 @@ struct SIHomeView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
-                        .background(SLTheme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .background(SIPalette.celadon, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
@@ -278,7 +329,7 @@ struct SIHomeView: View {
             Spacer(minLength: 0)
         }
         .padding(20)
-        .background(SLTheme.card)
+        .background(SIPalette.card)
     }
 
     private var toastView: some View {

@@ -92,7 +92,11 @@ final class SISigner: ObservableObject {
 
         // 3. 注入 dylib
         let activeDylibs = project.dylibs.filter { $0.enabled && workspace.dylibExists($0) }
-        if !activeDylibs.isEmpty {
+        if project.useLoadControl {
+            // LoadControl：只把 SILoader 注入主程序 Mach-O，插件放进 Frameworks 由 Loader 运行时加载。
+            advance(.inject, "装配 LoadControl（\(activeDylibs.count) 个插件）…")
+            try await Self.installLoadControl(project, dylibs: activeDylibs, appURL: appURL)
+        } else if !activeDylibs.isEmpty {
             advance(.inject, "注入 \(activeDylibs.count) 个 dylib…")
             try await Self.inject(activeDylibs, appURL: appURL)
         }
@@ -292,6 +296,67 @@ final class SISigner: ObservableObject {
                     let msg = String(cString: errBuf)
                     throw SIError.message("注入 \(URL(fileURLWithPath: loadPath).lastPathComponent) 到 \(url.lastPathComponent) 失败：\(msg.isEmpty ? "代码 \(rc)" : msg)")
                 }
+            }
+        }.value
+    }
+
+    // MARK: - LoadControl 装配
+
+    /// 复制 loader + 插件进 Frameworks，写运行时配置，只把 loader 注入主程序 Mach-O。
+    private static func installLoadControl(_ project: SIProject,
+                                           dylibs: [SIDylibRef],
+                                           appURL: URL) async throws {
+        guard let loader = SIPaths.bundledLoader,
+              FileManager.default.fileExists(atPath: loader.path) else {
+            throw SIError.message("当前安装包不含 LoadControl loader。请用带 loader 的最新版签名注入工具重新签名，或关闭 LoadControl 用经典注入。")
+        }
+
+        let fm = FileManager.default
+        let frameworks = appURL.appendingPathComponent("Frameworks", isDirectory: true)
+        try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
+
+        // 1. loader 本体
+        let loaderDst = frameworks.appendingPathComponent("SILoader.dylib")
+        if fm.fileExists(atPath: loaderDst.path) { try fm.removeItem(at: loaderDst) }
+        try fm.copyItem(at: loader, to: loaderDst)
+
+        // 2. 插件（按 order 排序写配置）
+        let ordered = dylibs.sorted { $0.order < $1.order }
+        for ref in ordered {
+            let src = SIPaths.dylib(ref.fileName)
+            let dst = frameworks.appendingPathComponent(ref.fileName)
+            if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+            try fm.copyItem(at: src, to: dst)
+        }
+
+        // 3. 运行时配置
+        var config = SILoaderConfig()
+        config.crashSelfHeal = project.crashSelfHeal
+        config.plugins = ordered.map {
+            SILoaderPlugin(fileName: $0.fileName,
+                           enabled: $0.enabled,
+                           order: $0.order,
+                           target: $0.target.rawValue,
+                           autoDisabled: false)
+        }
+        let encoder = JSONEncoder()
+        let data = (try? encoder.encode(config)) ?? Data("{\"plugins\":[]}".utf8)
+        try data.write(to: appURL.appendingPathComponent("SILoaderConfig.json"), options: .atomic)
+
+        // 4. 只注入 loader 到主程序
+        guard let exec = mainExecutable(appURL: appURL) else {
+            throw SIError.message("找不到主程序可执行文件，无法装配 LoadControl")
+        }
+        try await Task.detached(priority: .userInitiated) {
+            var errBuf = [CChar](repeating: 0, count: 512)
+            let rc = "@executable_path/Frameworks/SILoader.dylib".withCString { lp in
+                exec.path.withCString { p in
+                    si_inject_dylib(p, lp, 0, &errBuf, Int32(errBuf.count))
+                }
+            }
+            if rc < 0 {
+                let msg = String(cString: errBuf)
+                throw SIError.message("注入 LoadControl loader 失败：\(msg.isEmpty ? "代码 \(rc)" : msg)")
             }
         }.value
     }
