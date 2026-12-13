@@ -164,9 +164,8 @@ static void SISignalHandler(int sig, siginfo_t *info, void *context) {
     if (context) {
         ucontext_t *uc = (ucontext_t *)context;
 #if defined(__arm64__) || defined(__aarch64__)
-        addr = (void *)(uintptr_t)uc->uc_mcontext.pc;
-#elif defined(__arm__)
-        addr = (void *)(uintptr_t)uc->uc_mcontext.arm_pc;
+        // arm64 的 uc_mcontext 是 __darwin_mcontext64*，PC 在 __ss.__pc。
+        addr = (void *)(uintptr_t)uc->uc_mcontext->__ss.__pc;
 #else
         addr = NULL;
 #endif
@@ -185,6 +184,21 @@ static void SISignalHandler(int sig, siginfo_t *info, void *context) {
     }
 }
 
+/// NSSetUncaughtExceptionHandler 需要 C 函数指针（不是 block）。
+static void SIUncaughtExceptionHandler(NSException *exception) {
+    NSArray *frames = [exception callStackSymbols];
+    for (NSString *frame in frames) {
+        NSRange br = [frame rangeOfString:@"0x"];
+        if (br.location == NSNotFound) continue;
+        NSString *hex = [[frame substringFromIndex:br.location]
+                         componentsSeparatedByString:@" "].firstObject;
+        if (!hex) continue;
+        void *addr = (void *)(uintptr_t)strtoull([hex UTF8String], NULL, 16);
+        NSString *plugin = SIPluginForAddress(addr);
+        if (plugin) { SIRecordCrash(addr); break; }
+    }
+}
+
 static void SIInstallCrashGuard(void) {
     if (gHandlersInstalled) return;
     gHandlersInstalled = YES;
@@ -200,20 +214,7 @@ static void SIInstallCrashGuard(void) {
     }
 
     // Also catch Objective-C exceptions (the common tweak crash source).
-    NSSetUncaughtExceptionHandler(^(NSException *exception) {
-        NSArray *frames = [exception callStackSymbols];
-        for (NSString *frame in frames) {
-            // Extract hex addresses and ask dladdr which plugin owns them.
-            NSRange br = [frame rangeOfString:@"0x"];
-            if (br.location == NSNotFound) continue;
-            NSString *hex = [[frame substringFromIndex:br.location]
-                             componentsSeparatedByString:@" "].firstObject;
-            if (!hex) continue;
-            void *addr = (void *)(uintptr_t)strtoull([hex UTF8String], NULL, 16);
-            NSString *plugin = SIPluginForAddress(addr);
-            if (plugin) { SIRecordCrash(addr); break; }
-        }
-    });
+    NSSetUncaughtExceptionHandler(SIUncaughtExceptionHandler);
 }
 
 #pragma mark - Plugin loading
