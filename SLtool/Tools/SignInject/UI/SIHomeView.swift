@@ -18,7 +18,16 @@ struct SIHomeView: View {
     @State private var selectionMode = false
     @State private var selectedProjects: Set<UUID> = []
     @State private var reorderMode = false
+    @State private var showStorage = false
+    @State private var storageTotal: Int64 = 0
+    @State private var storageCleanable: Int64 = 0
     @State private var toast: String?
+
+    private func refreshStorageSummary() {
+        let items = workspace.storageBreakdown()
+        storageTotal = items.reduce(0) { $0 + $1.bytes }
+        storageCleanable = items.filter { $0.cleanable }.reduce(0) { $0 + $1.bytes }
+    }
 
     private var signedOutputs: [SIProject] {
         workspace.index.projects
@@ -75,11 +84,8 @@ struct SIHomeView: View {
                         Button { showHelp = true } label: {
                             Label("使用说明", systemImage: "questionmark.circle")
                         }
-                        Button {
-                            SIWorkspace.cleanWork()
-                            withAnimation { toast = "已清理临时文件" }
-                        } label: {
-                            Label("清理临时文件", systemImage: "broom")
+                        Button { showStorage = true } label: {
+                            Label("存储与缓存", systemImage: "internaldrive")
                         }
                     } label: {
                         circleIcon("line.3.horizontal", filled: false)
@@ -125,10 +131,14 @@ struct SIHomeView: View {
                 .presentationDetents([.height(250)])
                 .presentationDragIndicator(.visible)
         }
+        .navigationDestination(isPresented: $showStorage) { SIStorageView() }
         .overlay(alignment: .top) { toastView }
         .overlay(alignment: .bottom) { selectionBar }
         .overlay { confirmOverlay }
-        .onAppear { SIWorkspace.cleanWork() }
+        .onAppear {
+            SIWorkspace.cleanWork()
+            refreshStorageSummary()
+        }
     }
 
     // MARK: - 圆形按钮
@@ -194,7 +204,46 @@ struct SIHomeView: View {
                 .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                SIStorageView()
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(SIPalette.celadonSoft)
+                        Image(systemName: "internaldrive")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
+                    }
+                    .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("存储与缓存")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                        Text("总占用 \(formatBytes(storageTotal)) · 可清理 \(formatBytes(storageCleanable))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SIPalette.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SIPalette.tertiary)
+                }
+                .padding(14)
+                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(SIPalette.hairline, lineWidth: 0.8)
+                )
+                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
+            }
+            .buttonStyle(.plain)
         }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     // MARK: - 项目列表

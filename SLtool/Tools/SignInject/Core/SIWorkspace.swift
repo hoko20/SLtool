@@ -9,6 +9,22 @@ struct SICertificateImportResult {
     var messages: [String] = []
 }
 
+/// 存储与缓存页的一类数据。cleanable=true 的项可安全清理，detail 说清清理后果。
+struct SIStorageCategory: Identifiable {
+    enum Kind: String {
+        case temp, output, source, dylib, certificate, profile
+    }
+
+    let kind: Kind
+    var id: String { kind.rawValue }
+    let title: String
+    let detail: String
+    let icon: String
+    let bytes: Int64
+    let fileCount: Int
+    let cleanable: Bool
+}
+
 /// 签名注入工具的工作区：索引持久化 + IPA/dylib/证书/描述文件的导入与 CRUD。
 /// 完全独立于 SLtool 的 AppModel / 账号 / 证书库，只碰 SIPaths 下的目录。
 @MainActor
@@ -575,5 +591,88 @@ final class SIWorkspace: ObservableObject {
     static func cleanWork() {
         try? FileManager.default.removeItem(at: SIPaths.work)
         try? FileManager.default.createDirectory(at: SIPaths.work, withIntermediateDirectories: true)
+    }
+
+    // MARK: - 存储与缓存
+
+    /// 统计一类目录：字节数 + 文件个数（不含目录本身）。
+    private static func storageSize(of url: URL) -> (bytes: Int64, count: Int) {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else {
+            return (0, 0)
+        }
+        var bytes: Int64 = 0
+        var count = 0
+        for case let fileURL as URL in enumerator {
+            let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            bytes += Int64(values?.fileSize ?? 0)
+            count += 1
+        }
+        return (bytes, count)
+    }
+
+    /// 各分类占用，供「存储与缓存」页一目了然地展示。
+    /// 只有临时文件与签名产物可清理：前者随时重建，后者删了可重新打包。
+    /// 源 IPA / 插件 / 证书 / 描述文件删了要重新导入，标为不可清理，只展示占用。
+    func storageBreakdown() -> [SIStorageCategory] {
+        let temp = Self.storageSize(of: SIPaths.work)
+
+        // 签名产物：各项目 output(for:) 指向的产物文件（自定义名 / signed.ipa / signed.tipa 兼容）
+        var outputBytes: Int64 = 0
+        var outputCount = 0
+        for p in index.projects {
+            for url in [SIPaths.output(for: p), SIPaths.signedIPA(p.id), SIPaths.signedTIPA(p.id)] {
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                      values.isRegularFile == true else { continue }
+                outputBytes += Int64(values.fileSize ?? 0)
+                outputCount += 1
+            }
+        }
+
+        let source = Self.storageSize(of: SIPaths.projects)  // 项目目录：源 IPA / 图标 / 配置
+        let dylib = Self.storageSize(of: SIPaths.dylibs)
+        let cert = Self.storageSize(of: SIPaths.certificates)
+        let profile = Self.storageSize(of: SIPaths.profiles)
+
+        // 项目目录里已把产物算进去了，source 展示需要扣掉产物，避免重复计
+        let sourceOnly = (bytes: max(0, source.bytes - outputBytes), count: max(0, source.count - outputCount))
+
+        return [
+            SIStorageCategory(kind: .temp, title: "临时文件", detail: "解包 / 签名过程的中间产物，随时可清理，不影响任何项目。",
+                              icon: "clock.arrow.circlepath", bytes: temp.bytes, fileCount: temp.count, cleanable: true),
+            SIStorageCategory(kind: .output, title: "签名 / 打包产物", detail: "已生成的 IPA / TIPA。清理后可随时重新打包，源 IPA 与配置都保留。",
+                              icon: "shippingbox", bytes: outputBytes, fileCount: outputCount, cleanable: true),
+            SIStorageCategory(kind: .source, title: "源 IPA 与图标", detail: "导入的原始安装包与图标。删除后项目无法重新签名，需重新导入。",
+                              icon: "doc.zipper", bytes: sourceOnly.bytes, fileCount: sourceOnly.count, cleanable: false),
+            SIStorageCategory(kind: .dylib, title: "插件库", detail: "已导入的 dylib / zip / deb 插件。",
+                              icon: "circlebadge.2", bytes: dylib.bytes, fileCount: dylib.count, cleanable: false),
+            SIStorageCategory(kind: .certificate, title: "证书 P12", detail: "已导入的签名证书。",
+                              icon: "key.fill", bytes: cert.bytes, fileCount: cert.count, cleanable: false),
+            SIStorageCategory(kind: .profile, title: "描述文件", detail: "已导入的 mobileprovision。",
+                              icon: "doc.text", bytes: profile.bytes, fileCount: profile.count, cleanable: false),
+        ]
+    }
+
+    /// 清理指定分类，返回释放的字节数。只接受 cleanable 的分类，避免误删用户资产。
+    @discardableResult
+    func cleanStorage(kinds: Set<SIStorageCategory.Kind>) -> Int64 {
+        var freed: Int64 = 0
+        if kinds.contains(.temp) {
+            let before = Self.storageSize(of: SIPaths.work).bytes
+            Self.cleanWork()
+            freed += before
+        }
+        if kinds.contains(.output) {
+            for p in index.projects {
+                for url in [SIPaths.output(for: p), SIPaths.signedIPA(p.id), SIPaths.signedTIPA(p.id)] {
+                    guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                          values.isRegularFile == true else { continue }
+                    freed += Int64(values.fileSize ?? 0)
+                }
+                removeOutput(projectID: p.id)
+            }
+        }
+        return freed
     }
 }
