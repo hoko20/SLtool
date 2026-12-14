@@ -10,7 +10,7 @@ enum SIPalette {
     static var celadonSoft: Color { AppTheme.shared.accentSoft }
     static var celadonLine: Color { AppTheme.shared.accentLine }
     /// 更深一档，用于阴影与强调。
-    static var pineShadow: Color { AppTheme.shared.shade(AppTheme.shared.accent, amount: -0.32) }
+    static var pineShadow: Color { AppTheme.shade(AppTheme.shared.accent, amount: -0.32) }
 
     /// 纸感底色与卡片（暖白，LCSign 的纸感），跟随全局主题底色。
     static var paper: Color { AppTheme.shared.background }
