@@ -34,9 +34,16 @@ enum HDPalette {
 }
 
 extension Color {
-    /// "#RRGGBB" / "RRGGBB" → Color。解析失败时回退到 accent，
+    /// "#RRGGBB" / "RRGGBB" → Color。解析失败时回退到松绿字面色，
     /// 避免旧记录里的脏值把整张卡片画成透明。
-    init(hex: String, fallback: Color = SLTheme.accent) {
+    ///
+    /// 注意：默认 fallback 绝不能引用 SLTheme.accent / AppTheme.shared.accent。
+    /// 因为 AppTheme.accent 本身是 Color(hex: accentHex)（不传 fallback），
+    /// 一旦默认值指回 SLTheme.accent 就会形成
+    ///   Color(hex:) → SLTheme.accent → AppTheme.accent → Color(hex:)
+    /// 的无限递归，启动时 .tint(theme.accent) 立即栈溢出闪退（0.6.393 事故）。
+    /// 这里用字面构造，彻底断开环。
+    init(hex: String, fallback: Color = Color(red: 0.18, green: 0.42, blue: 0.33)) {
         var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("#") { text.removeFirst() }
         guard text.count == 6, let value = UInt32(text, radix: 16) else {
