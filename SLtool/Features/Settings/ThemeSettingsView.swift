@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 软件主题设置（对齐图1）：强调色可自定义（色盘），应用图标可切换。
-/// 强调色 / 底色一处修改，通过 AppTheme.revision 重建整棵树，全局生效。
+/// 强调色 / 底色一处修改，AppTheme 的 @Published 刷新整条视图链，全局生效。
 struct ThemeSettingsView: View {
     @EnvironmentObject private var theme: AppTheme
     @State private var showAccentPicker = false
