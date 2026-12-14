@@ -635,12 +635,9 @@ final class SIWorkspace: ObservableObject {
     func workFolders() -> [SIWorkFolder] {
         let fm = FileManager.default
         let defs: [(String, String, String, URL, Bool)] = [
-            ("projects", "Projects", "IPA 项目（源文件 / 配置 / 产物）", SIPaths.projects, true),
-            ("dylibs", "Dylibs", "插件库（dylib / zip / deb）", SIPaths.dylibs, true),
-            ("certificates", "Certificates", "签名证书 P12", SIPaths.certificates, true),
-            ("profiles", "Profiles", "描述文件 mobileprovision", SIPaths.profiles, true),
-            ("output", "Output", "输出目录", SIPaths.output, true),
-            ("index", "index.json", "工作区索引", SIPaths.indexURL, false),
+            ("projects", "IPA 项目", "Projects · 源文件 / 配置 / 产物", SIPaths.projects, true),
+            ("dylibs", "插件库", "Dylibs · dylib / zip / deb", SIPaths.dylibs, true),
+            ("output", "输出目录", "Output · 已导出的 IPA / TIPA", SIPaths.output, true),
         ]
         return defs.compactMap { id, title, subtitle, url, isDir in
             guard fm.fileExists(atPath: url.path) else { return nil }

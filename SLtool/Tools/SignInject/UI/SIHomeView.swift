@@ -2,10 +2,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// 签名注入工具主页面（Workspace）：独立的 IPA 项目工作区。
-/// 视觉：参考 LCSign「项目」页——纸感底 + 圆形悬浮按钮 + 圆角项目卡片。
+/// 视觉：参考 LCSign「项目」页——纸感底 + 松绿分段 Tab + 圆角项目卡片。
+/// 顶部三个 Tab（项目 / 工作区 / 已打包）各自承载一类内容，不再全部堆在一页。
 struct SIHomeView: View {
     @StateObject private var workspace = SIWorkspace.shared
     @StateObject private var signer = SISigner.shared
+
+    /// 当前分类。
+    @State private var activeTab: HomeTab = .projects
+    /// 统一导航路由：存储页 / 工作文件浏览（push，不弹 sheet）。
+    @State private var navRoute: NavRoute?
+
     @State private var showIPAImport = false
     @State private var showIPAFileManager = false
     @State private var showHelp = false
@@ -18,13 +25,40 @@ struct SIHomeView: View {
     @State private var selectionMode = false
     @State private var selectedProjects: Set<UUID> = []
     @State private var reorderMode = false
-    @State private var showStorage = false
-    @State private var showWorkBrowser = false
-    @State private var workBrowserURL: URL = SIPaths.root
     @State private var workFolders: [SIWorkFolder] = []
     @State private var storageTotal: Int64 = 0
     @State private var storageCleanable: Int64 = 0
     @State private var toast: String?
+
+    // MARK: - 路由与分类
+
+    private enum HomeTab: String, CaseIterable, Identifiable {
+        case projects = "项目"
+        case workspace = "工作区"
+        case packed = "已打包"
+
+        var id: String { rawValue }
+
+        var icon: String {
+            switch self {
+            case .projects: return "square.grid.2x2"
+            case .workspace: return "folder"
+            case .packed: return "shippingbox"
+            }
+        }
+    }
+
+    private enum NavRoute: Identifiable, Hashable {
+        case storage
+        case browse(URL, String)
+
+        var id: String {
+            switch self {
+            case .storage: return "storage"
+            case .browse(let url, _): return "browse-" + url.path
+            }
+        }
+    }
 
     private func refreshStorageSummary() {
         let items = workspace.storageBreakdown()
@@ -39,16 +73,24 @@ struct SIHomeView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                libraryRow
-                workFilesSection
-                projectSection
-                signedSection
+        VStack(spacing: 0) {
+            tabBar
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+
+            List {
+                switch activeTab {
+                case .projects:
+                    projectsTab
+                case .workspace:
+                    workspaceTab
+                case .packed:
+                    packedTab
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 32)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
         }
         .background(SIPalette.paper.ignoresSafeArea())
         .navigationTitle("项目")
@@ -88,7 +130,7 @@ struct SIHomeView: View {
                         Button { showHelp = true } label: {
                             Label("使用说明", systemImage: "questionmark.circle")
                         }
-                        Button { showStorage = true } label: {
+                        Button { navRoute = .storage } label: {
                             Label("存储与缓存", systemImage: "internaldrive")
                         }
                     } label: {
@@ -129,22 +171,20 @@ struct SIHomeView: View {
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showWorkBrowser) {
-            NavigationStack {
-                SLFileBrowserView(root: SIPaths.root,
-                                  title: "工作文件",
-                                  initialURL: workBrowserURL,
-                                  onClose: { showWorkBrowser = false })
-            }
-            .ignoresSafeArea()
-        }
         .sheet(isPresented: $showHelp) { helpSheet }
         .sheet(item: $renameTarget) { target in
             renameSheet(target)
                 .presentationDetents([.height(250)])
                 .presentationDragIndicator(.visible)
         }
-        .navigationDestination(isPresented: $showStorage) { SIStorageView() }
+        .navigationDestination(item: $navRoute) { route in
+            switch route {
+            case .storage:
+                SIStorageView()
+            case .browse(let url, let title):
+                SLFileBrowserView(root: SIPaths.root, title: title, initialURL: url)
+            }
+        }
         .overlay(alignment: .top) { toastView }
         .overlay(alignment: .bottom) { selectionBar }
         .overlay { confirmOverlay }
@@ -153,6 +193,39 @@ struct SIHomeView: View {
             refreshStorageSummary()
             workFolders = workspace.workFolders()
         }
+    }
+
+    // MARK: - 顶部松绿分段 Tab
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(HomeTab.allCases) { tab in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { activeTab = tab }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(tab.title)
+                            .font(.system(size: 12.5, weight: activeTab == tab ? .semibold : .regular))
+                    }
+                    .foregroundStyle(activeTab == tab ? .white : SIPalette.celadonDeep)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(activeTab == tab ? SIPalette.celadon : SIPalette.card)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(SIPalette.celadonSoft, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(SIPalette.celadonLine, lineWidth: 0.8)
+        )
     }
 
     // MARK: - 圆形按钮
@@ -179,182 +252,59 @@ struct SIHomeView: View {
         }
     }
 
-    // MARK: - 库入口
+    // MARK: - Tab 1：项目
 
-    private var libraryRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SISection(title: "签名资产")
-            NavigationLink {
-                SICertificateView()
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SIPalette.celadonSoft)
-                        Image(systemName: "key.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadon)
-                    }
-                    .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("证书与描述文件")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(SIPalette.ink)
-                        Text("\(workspace.index.certificates.count) 张证书 · \(workspace.index.profiles.count) 份描述文件")
-                            .font(.system(size: 11))
-                            .foregroundStyle(SIPalette.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SIPalette.tertiary)
-                }
-                .padding(14)
-                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(SIPalette.hairline, lineWidth: 0.8)
-                )
-                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                SIStorageView()
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SIPalette.celadonSoft)
-                        Image(systemName: "internaldrive")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadon)
-                    }
-                    .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("存储与缓存")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(SIPalette.ink)
-                        Text("总占用 \(formatBytes(storageTotal)) · 可清理 \(formatBytes(storageCleanable))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(SIPalette.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SIPalette.tertiary)
-                }
-                .padding(14)
-                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(SIPalette.hairline, lineWidth: 0.8)
-                )
-                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
-            }
-            .buttonStyle(.plain)
+    @ViewBuilder
+    private var projectsTab: some View {
+        Section {
+            libraryRow
+                .modifier(SIRowInset())
         }
-    }
 
-    private func formatBytes(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
-    // MARK: - 工作文件区
-
-    /// 展示签名注入自己的目录（Documents/SignInject）下的文件夹与索引文件。
-    /// 点整行进入文件浏览器并定位到该目录；左滑可打开 / 分享 / 复制路径。
-    private var workFilesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                SISection(title: "工作文件区", subtitle: "\(workFolders.count)")
-                Spacer()
-                Button { openWorkBrowser(SIPaths.root) } label: {
-                    Text("打开目录").font(.system(size: 12, weight: .medium)).foregroundStyle(SIPalette.celadon)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if workFolders.isEmpty {
-                SICard(padding: 14) {
-                    Text("还没有工作目录。导入一个 IPA 后会自动创建。")
-                        .font(.system(size: 11.5)).foregroundStyle(SIPalette.secondary)
-                }
+        Section {
+            if workspace.index.projects.isEmpty {
+                emptyProjects
+                    .modifier(SIRowInset())
             } else {
-                ForEach(workFolders) { item in
-                    workFolderRow(item)
-                }
-            }
-        }
-    }
-
-    private func workFolderRow(_ item: SIWorkFolder) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous).fill(SIPalette.celadonSoft)
-                Image(systemName: item.icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SIPalette.celadon)
-            }
-            .frame(width: 40, height: 40)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(SIPalette.ink)
-                Text(item.subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(SIPalette.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    Text("\(item.fileCount) 个文件").font(.system(size: 10)).foregroundStyle(SIPalette.tertiary)
-                    Text(formatBytes(item.byteCount)).font(.system(size: 10, design: .monospaced)).foregroundStyle(SIPalette.tertiary)
-                    if let at = item.modifiedAt {
-                        Text(dateText(at)).font(.system(size: 10)).foregroundStyle(SIPalette.tertiary)
+                ForEach(Array(workspace.index.projects.enumerated()), id: \.element.id) { index, project in
+                    if selectionMode {
+                        selectableRow(project)
+                            .modifier(SIRowInset())
+                    } else if reorderMode {
+                        reorderRow(project, index: index)
+                            .modifier(SIRowInset())
+                    } else {
+                        NavigationLink {
+                            SIProjectView(projectID: project.id)
+                        } label: {
+                            projectCard(project)
+                        }
+                        .buttonStyle(.plain)
+                        .modifier(SIRowInset())
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button {
+                                renameTarget = project
+                                renameText = project.name
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            .tint(SIPalette.celadon)
+                            Button {
+                                copyPath(SIPaths.projectDir(project.id))
+                            } label: {
+                                Label("复制路径", systemImage: "doc.on.doc")
+                            }
+                            .tint(SIPalette.info)
+                            Button(role: .destructive) {
+                                deleteTarget = project
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             }
-            Spacer(minLength: 2)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(SIPalette.tertiary)
-        }
-        .padding(13)
-        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
-        .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
-        .contentShape(Rectangle())
-        .onTapGesture { openWorkBrowser(item.url) }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button { shareWorkItem(item) } label: {
-                Label("分享", systemImage: "square.and.arrow.up")
-            }.tint(SIPalette.celadon)
-            Button { copyPath(item.url) } label: {
-                Label("复制路径", systemImage: "doc.on.doc")
-            }.tint(SIPalette.info)
-        }
-    }
-
-    private func openWorkBrowser(_ url: URL) {
-        workBrowserURL = url
-        showWorkBrowser = true
-    }
-
-    private func shareWorkItem(_ item: SIWorkFolder) {
-        guard item.isDirectory || FileManager.default.fileExists(atPath: item.url.path) else { return }
-        let copies = SLShareExport.prepare([item.url])
-        SLSharePresenter.present(SLShareItem(copies, cleanup: { SLShareExport.clean(copies) }))
-    }
-
-    private func copyPath(_ url: URL) {
-        UIPasteboard.general.string = url.path
-        withAnimation { toast = "已复制路径" }
-    }
-
-    // MARK: - 项目列表
-
-    private var projectSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        } header: {
             HStack {
                 SISection(title: "IPA 项目", subtitle: "\(workspace.index.projects.count)")
                 Spacer()
@@ -371,33 +321,6 @@ struct SIHomeView: View {
                             .foregroundStyle(SIPalette.celadon)
                     }
                     .buttonStyle(.plain)
-                }
-            }
-
-            if workspace.index.projects.isEmpty {
-                emptyProjects
-            } else {
-                ForEach(Array(workspace.index.projects.enumerated()), id: \.element.id) { index, project in
-                    if selectionMode {
-                        selectableRow(project)
-                    } else if reorderMode {
-                        reorderRow(project, index: index)
-                    } else {
-                        NavigationLink { SIProjectView(projectID: project.id) } label: {
-                            projectCard(project)
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button {
-                                renameTarget = project
-                                renameText = project.name
-                            } label: { Label("重命名", systemImage: "pencil") }
-                            .tint(SIPalette.celadon)
-                            Button(role: .destructive) { deleteTarget = project } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -449,11 +372,109 @@ struct SIHomeView: View {
         }
     }
 
-    // MARK: - 已打包 / 已签名产物
+    // MARK: - Tab 2：工作区
 
-    private var signedSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SISection(title: "已打包 / 已签名", subtitle: "\(signedOutputs.count)")
+    @ViewBuilder
+    private var workspaceTab: some View {
+        Section {
+            if workFolders.isEmpty {
+                SICard(padding: 14) {
+                    Text("还没有工作目录。导入一个 IPA 后会自动创建。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SIPalette.secondary)
+                }
+                .modifier(SIRowInset())
+            } else {
+                ForEach(workFolders) { item in
+                    workFolderRow(item)
+                        .modifier(SIRowInset())
+                }
+            }
+        } header: {
+            SISection(title: "工作文件区", subtitle: "\(workFolders.count)")
+        }
+
+        Section {
+            SICard(padding: 13) {
+                Text("点目录进入文件列表（页面内打开，可返回）。左滑目录可分享或复制路径；进入后文件支持重命名、压缩、删除、分享等操作。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(SIPalette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .modifier(SIRowInset())
+        } header: {
+            SISection(title: "说明")
+        }
+    }
+
+    /// 工作区目录行：整行点击进入对应目录（push），左滑 分享 / 复制路径。
+    private func workFolderRow(_ item: SIWorkFolder) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous).fill(SIPalette.celadonSoft)
+                Image(systemName: item.icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SIPalette.celadon)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                Text(item.subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(SIPalette.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text("\(item.fileCount) 个文件").font(.system(size: 10)).foregroundStyle(SIPalette.tertiary)
+                    Text(formatBytes(item.byteCount)).font(.system(size: 10, design: .monospaced)).foregroundStyle(SIPalette.tertiary)
+                    if let at = item.modifiedAt {
+                        Text(dateText(at)).font(.system(size: 10)).foregroundStyle(SIPalette.tertiary)
+                    }
+                }
+            }
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(SIPalette.tertiary)
+        }
+        .padding(13)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
+        .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
+        .contentShape(Rectangle())
+        .onTapGesture { openWorkBrowser(item) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button { shareWorkItem(item) } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }.tint(SIPalette.celadon)
+            Button { copyPath(item.url) } label: {
+                Label("复制路径", systemImage: "doc.on.doc")
+            }.tint(SIPalette.info)
+        }
+    }
+
+    private func openWorkBrowser(_ item: SIWorkFolder) {
+        navRoute = .browse(item.url, item.title)
+    }
+
+    private func shareWorkItem(_ item: SIWorkFolder) {
+        guard item.isDirectory || FileManager.default.fileExists(atPath: item.url.path) else { return }
+        let copies = SLShareExport.prepare([item.url])
+        SLSharePresenter.present(SLShareItem(copies, cleanup: { SLShareExport.clean(copies) }))
+    }
+
+    private func copyPath(_ url: URL) {
+        UIPasteboard.general.string = url.path
+        withAnimation { toast = "已复制路径" }
+    }
+
+    // MARK: - Tab 3：已打包
+
+    @ViewBuilder
+    private var packedTab: some View {
+        Section {
             if signedOutputs.isEmpty {
                 SICard(padding: 16) {
                     HStack(spacing: 10) {
@@ -465,6 +486,7 @@ struct SIHomeView: View {
                             .foregroundStyle(SIPalette.secondary)
                     }
                 }
+                .modifier(SIRowInset())
             } else {
                 ForEach(signedOutputs) { project in
                     NavigationLink {
@@ -473,13 +495,18 @@ struct SIHomeView: View {
                         signedRow(project)
                     }
                     .buttonStyle(.plain)
+                    .modifier(SIRowInset())
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
-                            shareOutput(project)
-                        } label: {
+                        Button { shareOutput(project) } label: {
                             Label("分享", systemImage: "square.and.arrow.up")
                         }
                         .tint(SIPalette.celadon)
+                        Button {
+                            copyPath(workspace.outputURL(project) ?? SIPaths.projectDir(project.id))
+                        } label: {
+                            Label("复制路径", systemImage: "doc.on.doc")
+                        }
+                        .tint(SIPalette.info)
                         Button(role: .destructive) {
                             deleteOutputTarget = project
                         } label: {
@@ -488,6 +515,8 @@ struct SIHomeView: View {
                     }
                 }
             }
+        } header: {
+            SISection(title: "已打包 / 已签名", subtitle: "\(signedOutputs.count)")
         }
     }
 
@@ -549,6 +578,85 @@ struct SIHomeView: View {
         guard let url = workspace.outputURL(project) else { return }
         let copies = SLShareExport.prepare([url])
         SLSharePresenter.present(SLShareItem(copies, cleanup: { SLShareExport.clean(copies) }))
+    }
+
+    // MARK: - 库入口
+
+    private var libraryRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SISection(title: "签名资产")
+            NavigationLink {
+                SICertificateView()
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(SIPalette.celadonSoft)
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
+                    }
+                    .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("证书与描述文件")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                        Text("\(workspace.index.certificates.count) 张证书 · \(workspace.index.profiles.count) 份描述文件")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SIPalette.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SIPalette.tertiary)
+                }
+                .padding(14)
+                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(SIPalette.hairline, lineWidth: 0.8)
+                )
+                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
+            }
+            .buttonStyle(.plain)
+
+            Button { navRoute = .storage } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(SIPalette.celadonSoft)
+                        Image(systemName: "internaldrive")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadon)
+                    }
+                    .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("存储与缓存")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                        Text("总占用 \(formatBytes(storageTotal)) · 可清理 \(formatBytes(storageCleanable))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SIPalette.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SIPalette.tertiary)
+                }
+                .padding(14)
+                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(SIPalette.hairline, lineWidth: 0.8)
+                )
+                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private var emptyProjects: some View {
@@ -827,5 +935,15 @@ struct SIHomeView: View {
         } catch {
             withAnimation { signer.errorText = error.localizedDescription }
         }
+    }
+}
+
+/// List 行的统一样式：去内边距 / 去背景 / 去分隔线，让自定义卡片铺满整行。
+private struct SIRowInset: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
     }
 }
