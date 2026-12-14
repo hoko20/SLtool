@@ -586,9 +586,12 @@ final class SLWiFiServer: ObservableObject {
             let out: FileHandle?
             if let filename = Self.uploadFilename(from: headerText) {
                 let destination = SLFileEntry.uniqueURL(for: filename, in: directory)
-                out = FileManager.default.createFile(atPath: destination.path, contents: nil)
-                    ? try? FileHandle(forWritingTo: destination)
-                    : nil
+                if FileManager.default.createFile(atPath: destination.path, contents: nil),
+                   let handle = try? FileHandle(forWritingTo: destination) {
+                    out = handle
+                } else {
+                    out = nil
+                }
             } else {
                 out = nil   // 普通字段（如 path）我们不需要，直接丢弃字节
             }
