@@ -231,8 +231,10 @@ final class SLWiFiServer: ObservableObject {
     // MARK: - 路径安全
 
     /// 前端传来的 path 形如 "/Sub/Dir"，映射为 root 下安全 URL。
+    /// path 来自已解码的 queryItems 或原始表单字段，此处不得再次 percent 解码，
+    /// 否则文件名里的字面 "%2F" 会被误当成编码斜杠。
     private func safeURL(_ path: String) -> URL {
-        var relative = path.removingPercentEncoding ?? path
+        var relative = path
         while relative.hasPrefix("/") { relative.removeFirst() }
         guard !relative.isEmpty else { return root }
         let candidate = root.appendingPathComponent(relative).standardizedFileURL
