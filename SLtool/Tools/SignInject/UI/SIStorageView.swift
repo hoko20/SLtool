@@ -58,8 +58,10 @@ struct SIStorageView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .padding(.bottom, 110)
+            .padding(.bottom, 24)
         }
+        // 清理条用 safeAreaInset 占据底部安全区，避免被 iOS26 悬浮 TabView 盖住导致点不到。
+        .safeAreaInset(edge: .bottom, spacing: 0) { cleanBar }
         .slPageBackground()
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
@@ -67,14 +69,18 @@ struct SIStorageView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { refresh() } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(SIPalette.ink)
+                    ZStack {
+                        Circle().fill(SIPalette.celadonSoft)
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(SIPalette.celadonDeep)
+                    }
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
                 }
             }
         }
         .onAppear(perform: refresh)
-        .overlay(alignment: .bottom) { cleanBar }
         .overlay(alignment: .top) { toastView }
         .overlay { confirmOverlay }
         .animation(.easeOut(duration: 0.2), value: toast)

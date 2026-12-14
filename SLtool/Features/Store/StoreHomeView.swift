@@ -190,7 +190,7 @@ struct StoreHomeView: View {
                     actionTile(icon: "key.fill", title: "砸壳解密", detail: "导入 IPA / 产物复用", tint: SLTheme.accentDeep)
                 }
                 Button { path.append(StoreRoute.delisted) } label: {
-                    actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
+                    actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.accentDeep)
                 }
                 Button { path.append(StoreRoute.installedApps) } label: {
                     actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: SLTheme.success)

@@ -72,12 +72,16 @@ struct SICertificateView: View {
                         Label("刷新证书信息", systemImage: "arrow.triangle.2.circlepath")
                     }
                 } label: {
-                    // 纯描边图标，与「项目」页工具栏一致，不套白色圆底
-                    Image(systemName: "plus")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(SIPalette.ink)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
+                    // 实心主题圆底 + 白色加号，跟随全局主题色，与「项目」页工具栏一致。
+                    ZStack {
+                        Circle().fill(SIPalette.celadon)
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+                    .shadow(color: SIPalette.celadon.opacity(0.28), radius: 7, x: 0, y: 3)
                 }
                 .menuStyle(.borderlessButton)
             }

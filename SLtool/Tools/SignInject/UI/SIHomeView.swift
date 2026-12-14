@@ -98,6 +98,8 @@ struct SIHomeView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            // 统一行与分区标题的左右内边距，和工具页卡片（padding 18）对齐，避免贴到屏幕边。
+            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
         }
         .slPageBackground()
         .tint(theme.accent)
@@ -261,11 +263,15 @@ struct SIHomeView: View {
                 .frame(width: 34, height: 34)
                 .shadow(color: SIPalette.celadon.opacity(0.28), radius: 7, x: 0, y: 3)
             } else {
-                Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(SIPalette.ink)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+                // 描边款也用主题色系：浅主题底 + 深主题图标，跟随全局主题色。
+                ZStack {
+                    Circle().fill(SIPalette.celadonSoft)
+                    Image(systemName: symbol)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(SIPalette.celadonDeep)
+                }
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
             }
         }
     }
@@ -975,11 +981,12 @@ struct SIHomeView: View {
     }
 }
 
-/// List 行的统一样式：去内边距 / 去背景 / 去分隔线，让自定义卡片铺满整行。
+/// List 行的统一样式：左右留 16pt 与工具页卡片对齐（iOS26 适配，避免卡片贴到屏幕边），
+/// 去背景 / 去分隔线，让自定义卡片在留白内铺满。
 private struct SIRowInset: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
     }
