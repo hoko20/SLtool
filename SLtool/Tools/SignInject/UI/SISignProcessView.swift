@@ -31,8 +31,14 @@ struct SISignProcessView: View {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    private var finished: Bool { if case .success = runResult { return true } return false }
-    private var failed: Bool { if case .failure = runResult { return true } return false }
+    private var finished: Bool {
+        if case .success = runResult { return true }
+        return false
+    }
+    private var failed: Bool {
+        if case .failure = runResult { return true }
+        return false
+    }
     private var failureMessage: String {
         if case .failure(let msg) = runResult { return msg }
         return ""
