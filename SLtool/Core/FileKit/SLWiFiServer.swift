@@ -20,6 +20,13 @@ final class SLWiFiServer: ObservableObject {
 
     static let firstPort: UInt16 = 8088
     static let lastPort: UInt16 = 8098
+    /// 单次上传请求上限（500MB）。超出直接拒绝，不落盘。
+    static let maxUploadSize = 500 << 20
+    static let uploadChunkSize = 1 << 20
+
+    static func queryValue(_ name: String, from items: [URLQueryItem]?) -> String? {
+        items?.first(where: { $0.name == name })?.value
+    }
 
     var address: String? {
         guard running, port > 0, let ip = Self.localIPv4() else { return nil }
@@ -164,16 +171,14 @@ final class SLWiFiServer: ObservableObject {
 
             let bodyStart = headerEnd.upperBound
             let contentLength = Int(headers["content-length"] ?? "0") ?? 0
-            if buffer.count - bodyStart < contentLength && !isComplete {
-                self.receive(connection, buffer: buffer)
+            guard contentLength >= 0 else {
+                self.respondText(connection, status: "400 Bad Request", text: "Bad Request")
                 return
             }
-            if contentLength > 500 << 20 {
+            guard contentLength <= Self.maxUploadSize else {
                 self.respondText(connection, status: "413 Payload Too Large", text: "文件超过 500MB")
                 return
             }
-            let body = buffer.subdata(in: bodyStart..<min(bodyStart + contentLength, buffer.count))
-
             guard self.authorized(headers) else {
                 let extra = ["WWW-Authenticate": "Basic realm=\"SLtool\""]
                 self.respond(connection, status: "401 Unauthorized", headers: extra,
@@ -181,8 +186,31 @@ final class SLWiFiServer: ObservableObject {
                 return
             }
 
-            self.route(connection, method: String(pieces[0]), target: String(pieces[1]),
-                       headers: headers, body: body)
+            let method = String(pieces[0])
+            let target = String(pieces[1])
+            let components = URLComponents(string: "http://localhost\(target)")
+            // 上传走独立流式通道：边收边落盘，避免把整个 IPA 缓存在内存里。
+            if method == "POST", components?.path == "/upload" {
+                let uploadPath = Self.queryValue("path", from: components?.queryItems) ?? "/"
+                let directory = self.safeURL(uploadPath)
+                guard self.isDirectory(directory) else {
+                    self.respondJSONError(connection, status: "400 Bad Request", message: "目标目录不存在")
+                    return
+                }
+                let available = max(0, buffer.count - bodyStart)
+                let initialCount = min(contentLength, available)
+                let initialBody = Data(buffer[bodyStart..<(bodyStart + initialCount)])
+                self.beginUpload(connection, headers: headers, directory: directory,
+                                 initialBody: initialBody, remaining: contentLength - initialCount)
+                return
+            }
+
+            if buffer.count - bodyStart < contentLength && !isComplete {
+                self.receive(connection, buffer: buffer)
+                return
+            }
+            let body = buffer.subdata(in: bodyStart..<min(bodyStart + contentLength, buffer.count))
+            self.route(connection, method: method, target: target, headers: headers, body: body)
         }
     }
 
@@ -216,9 +244,6 @@ final class SLWiFiServer: ObservableObject {
 
         case ("GET", "/download"):
             respondFile(connection, path: query["path"] ?? "/")
-
-        case ("POST", "/upload"):
-            handleUpload(connection, fields: fields, headers: headers, body: body)
 
         case ("POST", "/create"):
             handleCreate(connection, path: query["path"] ?? fields["path"] ?? "")
@@ -405,55 +430,208 @@ final class SLWiFiServer: ObservableObject {
         }
     }
 
-    // MARK: - 上传
+    // MARK: - 上传（流式落盘）
 
-    private func handleUpload(_ connection: NWConnection, fields: [String: String],
-                              headers: [String: String], body: Data) {
-        let directory = safeURL(fields["path"] ?? "")
-        if !isDirectory(directory) {
-            respondJSONError(connection, status: "400 Bad Request", message: "目标目录不存在")
+    /// 先把请求体写到临时文件，再从临时文件逐 part 读出来写目标文件。
+    /// 整条链路的内存占用只有一个读缓冲（64KB）+ 一个网络收包缓冲（1MB），
+    /// 不再随上传文件大小线性增长。
+    private func beginUpload(_ connection: NWConnection, headers: [String: String],
+                             directory: URL, initialBody: Data, remaining: Int) {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sl-upload-\(UUID().uuidString).part")
+        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
+            respondJSONError(connection, status: "500 Internal Server Error", message: "无法创建临时文件")
             return
         }
-        let count = saveUploads(body: body, contentType: headers["content-type"] ?? "", to: directory)
-        guard count > 0 else {
+        if !initialBody.isEmpty && !appendToFile(tempURL, chunk: initialBody) {
+            Self.removeTempFile(tempURL)
+            respondJSONError(connection, status: "500 Internal Server Error", message: "写入临时文件失败")
+            return
+        }
+        receiveUploadBody(connection, tempURL: tempURL, headers: headers,
+                          directory: directory, remaining: remaining)
+    }
+
+    private func receiveUploadBody(_ connection: NWConnection, tempURL: URL,
+                                   headers: [String: String], directory: URL, remaining: Int) {
+        if remaining <= 0 {
+            finishUpload(connection, tempURL: tempURL, headers: headers, directory: directory)
+            return
+        }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: Self.uploadChunkSize) { [weak self] data, _, isComplete, error in
+            guard let self else {
+                Self.removeTempFile(tempURL)
+                return
+            }
+            var left = remaining
+            if let data, !data.isEmpty {
+                let count = min(left, data.count)
+                if count > 0 {
+                    guard self.appendToFile(tempURL, chunk: Data(data.prefix(count))) else {
+                        Self.removeTempFile(tempURL)
+                        self.remove(connection)
+                        return
+                    }
+                    left -= count
+                }
+            }
+            if error != nil || (isComplete && left > 0) {
+                Self.removeTempFile(tempURL)
+                self.remove(connection)
+                return
+            }
+            if left == 0 {
+                self.finishUpload(connection, tempURL: tempURL, headers: headers, directory: directory)
+            } else {
+                self.receiveUploadBody(connection, tempURL: tempURL, headers: headers,
+                                       directory: directory, remaining: left)
+            }
+        }
+    }
+
+    private func appendToFile(_ url: URL, chunk: Data) -> Bool {
+        guard let handle = try? FileHandle(forWritingTo: url) else { return false }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: chunk)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func removeTempFile(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func finishUpload(_ connection: NWConnection, tempURL: URL,
+                              headers: [String: String], directory: URL) {
+        defer { Self.removeTempFile(tempURL) }
+        guard let boundary = Self.multipartBoundary(headers["content-type"] ?? "") else {
+            respondJSONError(connection, status: "400 Bad Request", message: "上传格式无效")
+            return
+        }
+        let saved = saveUploads(from: tempURL, boundary: boundary, to: directory)
+        guard saved > 0 else {
             respondJSONError(connection, status: "400 Bad Request", message: "没有解析到文件")
             return
         }
         respondJSONOK(connection)
     }
 
-    private func saveUploads(body: Data, contentType: String, to directory: URL) -> Int {
-        guard let marker = contentType.range(of: "boundary=") else { return 0 }
+    private static func multipartBoundary(_ contentType: String) -> String? {
+        guard let marker = contentType.range(of: "boundary=") else { return nil }
         var boundary = String(contentType[marker.upperBound...]).trimmingCharacters(in: .whitespaces)
         if boundary.hasPrefix("\"") && boundary.hasSuffix("\"") {
             boundary = String(boundary.dropFirst().dropLast())
         }
-        guard !boundary.isEmpty else { return 0 }
+        return boundary.isEmpty ? nil : boundary
+    }
+
+    private static func uploadFilename(from headers: String) -> String? {
+        guard headers.lowercased().contains("filename="),
+              let nameStart = headers.range(of: "filename=\"") else { return nil }
+        let rest = headers[nameStart.upperBound...]
+        guard let nameEnd = rest.firstIndex(of: "\"") else { return nil }
+        let filename = (String(rest[..<nameEnd]) as NSString).lastPathComponent
+        return filename.isEmpty ? nil : filename
+    }
+
+    /// 从落盘的请求体中逐 part 解析并写出文件：读 64KB、写 64KB，
+    /// 只在缓冲区里保留"可能跨包的 boundary 前缀"，不缓存文件内容。
+    private func saveUploads(from tempURL: URL, boundary: String, to directory: URL) -> Int {
+        guard let handle = try? FileHandle(forReadingFrom: tempURL) else { return 0 }
+        defer { try? handle.close() }
+
         let delimiter = Data("--\(boundary)".utf8)
-        let fm = FileManager.default
+        let partSeparator = Data("\r\n--\(boundary)".utf8)
+        let headerSeparator = Data("\r\n\r\n".utf8)
+        var buffer = Data()
+        var eof = false
+
+        func fill(_ minCount: Int) {
+            while !eof && buffer.count < minCount {
+                guard let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty else {
+                    eof = true
+                    break
+                }
+                buffer.append(chunk)
+            }
+        }
+
+        // 第一个 boundary 必须从请求体开头开始
+        fill(delimiter.count)
+        guard buffer.starts(with: delimiter) else { return 0 }
+        buffer.removeSubrange(..<delimiter.count)
 
         var saved = 0
-        for part in split(body, separator: delimiter) {
-            guard let headerEnd = part.range(of: Data("\r\n\r\n".utf8)) else { continue }
-            let headerText = String(decoding: part[..<headerEnd.lowerBound], as: UTF8.self)
-            guard headerText.lowercased().contains("filename=") else { continue }
-            guard let nameStart = headerText.range(of: "filename=\"") else { continue }
-            let rest = headerText[nameStart.upperBound...]
-            guard let nameEnd = rest.firstIndex(of: "\"") else { continue }
-            let filename = (String(rest[..<nameEnd]) as NSString).lastPathComponent
-            guard !filename.isEmpty else { continue }
-
-            var content = part[headerEnd.upperBound...]
-            // 每 part 末尾的 \r\n 属于分隔符，去掉
-            if content.count >= 2, Data(content.suffix(2)) == Data("\r\n".utf8) {
-                content = content.dropLast(2)
+        while true {
+            fill(2)
+            if buffer.count < 2 { break }
+            let lead = Data(buffer.prefix(2))
+            if lead == Data("--".utf8) { break }          // 结束标记 --boundary--
+            if lead == Data("\r\n".utf8) {
+                buffer.removeSubrange(..<2)
             }
-            let destination = SLFileEntry.uniqueURL(for: filename, in: directory)
-            do {
-                try Data(content).write(to: destination, options: .atomic)
-                saved += 1
-            } catch {
-                // 单个文件失败不影响其它文件
+
+            // 读 part 头，限制 64KB，避免畸形请求把内存吃满
+            while !eof && buffer.range(of: headerSeparator) == nil && buffer.count < 64 * 1024 {
+                fill(buffer.count + 1)
+            }
+            guard let headerRange = buffer.range(of: headerSeparator) else { break }
+            let headerText = String(decoding: buffer[..<headerRange.lowerBound], as: UTF8.self)
+            buffer.removeSubrange(..<headerRange.upperBound)
+
+            let out: FileHandle?
+            if let filename = Self.uploadFilename(from: headerText) {
+                let destination = SLFileEntry.uniqueURL(for: filename, in: directory)
+                out = FileManager.default.createFile(atPath: destination.path, contents: nil)
+                    ? try? FileHandle(forWritingTo: destination)
+                    : nil
+            } else {
+                out = nil   // 普通字段（如 path）我们不需要，直接丢弃字节
+            }
+            defer { if let out { try? out.close() } }
+
+            func emit(_ bytes: Data) {
+                guard !bytes.isEmpty, let out else { return }
+                try? out.write(contentsOf: bytes)
+            }
+
+            // 流式写出 part 内容，直到遇到 \r\n--boundary
+            var contentDone = false
+            while !contentDone {
+                if let range = buffer.range(of: partSeparator) {
+                    emit(Data(buffer[..<range.lowerBound]))
+                    buffer.removeSubrange(..<range.upperBound)
+                    contentDone = true
+                    continue
+                }
+                let keep = partSeparator.count - 1
+                if buffer.count > keep {
+                    let end = buffer.index(buffer.endIndex, offsetBy: -keep)
+                    emit(Data(buffer[..<end]))
+                    buffer.removeSubrange(..<end)
+                } else if eof {
+                    emit(Data(buffer))
+                    buffer.removeAll(keepingCapacity: true)
+                    contentDone = true
+                } else {
+                    fill(partSeparator.count)
+                }
+            }
+            if out != nil { saved += 1 }
+
+            // 分隔符后是 \r\n（下一个 part）或 --（全部结束）
+            fill(2)
+            if buffer.count < 2 { break }
+            let tail = Data(buffer.prefix(2))
+            if tail == Data("--".utf8) { break }
+            if tail == Data("\r\n".utf8) {
+                buffer.removeSubrange(..<2)
+            } else {
+                break
             }
         }
         return saved

@@ -342,7 +342,7 @@ enum SLWiFiWebUI {
           const fd = new FormData();
           fd.append('path', currentPath);
           fd.append('files[]', file);
-          xhr.open('POST','upload');
+          xhr.open('POST','upload?path=' + encodeURIComponent(currentPath));
           xhr.send(fd);
         }).catch(err => showToast('上传 ' + file.name + ' 失败：' + err.message, true));
       }
