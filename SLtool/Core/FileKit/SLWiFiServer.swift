@@ -61,10 +61,16 @@ final class SLWiFiServer: ObservableObject {
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
-            let endpoint = NWEndpoint.Port(rawValue: requested)
-            let listener = try NWListener(using: parameters, on: endpoint)
+            // Port(rawValue:) 返回可选；0（随机端口）等取值会返回 nil，
+            // 此时走不带 on: 的初始化让系统自动分配端口。
+            let listener: NWListener
+            if let endpoint = NWEndpoint.Port(rawValue: requested) {
+                listener = try NWListener(using: parameters, on: endpoint)
+            } else {
+                listener = try NWListener(using: parameters)
+            }
 
-            listener.stateUpdateHandler = { [weak self, weak listener] state in
+            listener.stateUpdateHandler = { [weak self, weak listener] (state: NWListener.State) in
                 guard let self else { return }
                 switch state {
                 case .ready:
@@ -318,8 +324,8 @@ final class SLWiFiServer: ObservableObject {
         head += "Content-Type: application/octet-stream\r\n"
         head += "Content-Disposition: attachment; filename=\"\(filename)\"\r\n"
         head += "Connection: close\r\n\r\n"
-        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self, weak connection] result in
-            guard result.isSuccess, let connection else {
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self, weak connection] error in
+            guard error == nil, let connection else {
                 try? file.close()
                 return
             }
@@ -334,8 +340,8 @@ final class SLWiFiServer: ObservableObject {
             remove(connection)
             return
         }
-        connection.send(content: chunk, completion: .contentProcessed { [weak self, weak connection] result in
-            guard result.isSuccess, let connection else {
+        connection.send(content: chunk, completion: .contentProcessed { [weak self, weak connection] error in
+            guard error == nil, let connection else {
                 try? handle.close()
                 return
             }
