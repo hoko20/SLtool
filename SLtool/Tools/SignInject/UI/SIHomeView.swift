@@ -38,6 +38,7 @@ struct SIHomeView: View {
         case packed = "已打包"
 
         var id: String { rawValue }
+        var title: String { rawValue }
 
         var icon: String {
             switch self {
