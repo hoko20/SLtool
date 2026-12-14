@@ -200,24 +200,7 @@ struct SIHomeView: View {
     private var tabBar: some View {
         HStack(spacing: 4) {
             ForEach(HomeTab.allCases) { tab in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { activeTab = tab }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(tab.title)
-                            .font(.system(size: 12.5, weight: activeTab == tab ? .semibold : .regular))
-                    }
-                    .foregroundStyle(activeTab == tab ? .white : SIPalette.celadonDeep)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(activeTab == tab ? SIPalette.celadon : SIPalette.card)
-                    )
-                }
-                .buttonStyle(.plain)
+                tabButton(tab)
             }
         }
         .padding(4)
@@ -226,6 +209,29 @@ struct SIHomeView: View {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .stroke(SIPalette.celadonLine, lineWidth: 0.8)
         )
+    }
+
+    /// 单个 Tab 按钮：拆成独立方法，避免编译器对嵌套三元表达式类型推断超时。
+    private func tabButton(_ tab: HomeTab) -> some View {
+        let selected = activeTab == tab
+        let fg: Color = selected ? .white : SIPalette.celadonDeep
+        let bg: Color = selected ? SIPalette.celadon : SIPalette.card
+        let weight: Font.Weight = selected ? .semibold : .regular
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) { activeTab = tab }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(tab.title)
+                    .font(.system(size: 12.5, weight: weight))
+            }
+            .foregroundStyle(fg)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(bg))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 圆形按钮
@@ -267,41 +273,7 @@ struct SIHomeView: View {
                     .modifier(SIRowInset())
             } else {
                 ForEach(Array(workspace.index.projects.enumerated()), id: \.element.id) { index, project in
-                    if selectionMode {
-                        selectableRow(project)
-                            .modifier(SIRowInset())
-                    } else if reorderMode {
-                        reorderRow(project, index: index)
-                            .modifier(SIRowInset())
-                    } else {
-                        NavigationLink {
-                            SIProjectView(projectID: project.id)
-                        } label: {
-                            projectCard(project)
-                        }
-                        .buttonStyle(.plain)
-                        .modifier(SIRowInset())
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button {
-                                renameTarget = project
-                                renameText = project.name
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
-                            }
-                            .tint(SIPalette.celadon)
-                            Button {
-                                copyPath(SIPaths.projectDir(project.id))
-                            } label: {
-                                Label("复制路径", systemImage: "doc.on.doc")
-                            }
-                            .tint(SIPalette.info)
-                            Button(role: .destructive) {
-                                deleteTarget = project
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                    }
+                    projectListRow(index: index, project: project)
                 }
             }
         } header: {
@@ -322,6 +294,51 @@ struct SIHomeView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+        }
+    }
+
+    /// 项目列表单行：按当前模式分派。抽成函数避免编译器对深层嵌套表达式类型推断超时。
+    @ViewBuilder
+    private func projectListRow(index: Int, project: SIProject) -> some View {
+        if selectionMode {
+            selectableRow(project)
+                .modifier(SIRowInset())
+        } else if reorderMode {
+            reorderRow(project, index: index)
+                .modifier(SIRowInset())
+        } else {
+            projectNavRow(project)
+        }
+    }
+
+    /// 普通模式下的项目行：点击进入详情，左滑 重命名 / 复制路径 / 删除。
+    private func projectNavRow(_ project: SIProject) -> some View {
+        NavigationLink {
+            SIProjectView(projectID: project.id)
+        } label: {
+            projectCard(project)
+        }
+        .buttonStyle(.plain)
+        .modifier(SIRowInset())
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                renameTarget = project
+                renameText = project.name
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(SIPalette.celadon)
+            Button {
+                copyPath(SIPaths.projectDir(project.id))
+            } label: {
+                Label("复制路径", systemImage: "doc.on.doc")
+            }
+            .tint(SIPalette.info)
+            Button(role: .destructive) {
+                deleteTarget = project
+            } label: {
+                Label("删除", systemImage: "trash")
             }
         }
     }
@@ -489,34 +506,39 @@ struct SIHomeView: View {
                 .modifier(SIRowInset())
             } else {
                 ForEach(signedOutputs) { project in
-                    NavigationLink {
-                        SIProjectView(projectID: project.id)
-                    } label: {
-                        signedRow(project)
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(SIRowInset())
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button { shareOutput(project) } label: {
-                            Label("分享", systemImage: "square.and.arrow.up")
-                        }
-                        .tint(SIPalette.celadon)
-                        Button {
-                            copyPath(workspace.outputURL(project) ?? SIPaths.projectDir(project.id))
-                        } label: {
-                            Label("复制路径", systemImage: "doc.on.doc")
-                        }
-                        .tint(SIPalette.info)
-                        Button(role: .destructive) {
-                            deleteOutputTarget = project
-                        } label: {
-                            Label("删除产物", systemImage: "trash")
-                        }
-                    }
+                    packedNavRow(project)
                 }
             }
         } header: {
             SISection(title: "已打包 / 已签名", subtitle: "\(signedOutputs.count)")
+        }
+    }
+
+    /// 已打包单行：点击进入详情，左滑 分享 / 复制路径 / 删除产物。
+    private func packedNavRow(_ project: SIProject) -> some View {
+        NavigationLink {
+            SIProjectView(projectID: project.id)
+        } label: {
+            signedRow(project)
+        }
+        .buttonStyle(.plain)
+        .modifier(SIRowInset())
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button { shareOutput(project) } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+            .tint(SIPalette.celadon)
+            Button {
+                copyPath(workspace.outputURL(project) ?? SIPaths.projectDir(project.id))
+            } label: {
+                Label("复制路径", systemImage: "doc.on.doc")
+            }
+            .tint(SIPalette.info)
+            Button(role: .destructive) {
+                deleteOutputTarget = project
+            } label: {
+                Label("删除产物", systemImage: "trash")
+            }
         }
     }
 
