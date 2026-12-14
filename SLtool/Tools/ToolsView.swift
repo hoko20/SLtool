@@ -126,7 +126,7 @@ private struct AppToolCard: View {
                         .fill(LinearGradient(colors: [SLTheme.accent, SLTheme.accentDeep],
                                              startPoint: .topLeading,
                                              endPoint: .bottomTrailing))
-                    Image(systemName: "app.badge.checkmark")
+                    Image(systemName: "shield.checkered")
                         .font(.system(size: 27, weight: .semibold))
                         .foregroundStyle(.white)
                 }
@@ -182,7 +182,7 @@ private struct VoiceForwardToolCard: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(tint.opacity(0.14))
-                    Image(systemName: "waveform.circle.fill")
+                    Image(systemName: "arrowshape.turn.up.right.circle.fill")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(tint)
                 }
@@ -238,7 +238,7 @@ private struct AudioConvertToolCard: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(tint.opacity(0.14))
-                    Image(systemName: "waveform.circle.fill")
+                    Image(systemName: "music.note.circle.fill")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(tint)
                 }

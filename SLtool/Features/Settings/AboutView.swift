@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 
 struct AboutView: View {
+    /// 订阅主题：static SLTheme 不构成 SwiftUI 依赖，读一次 theme.accent 让图标随主题重绘。
+    @EnvironmentObject private var theme: AppTheme
+
     private let features: [(String, String)] = [
         ("Apple ID 登录", "邮箱 + 双重验证，多团队切换，凭据只存本机"),
         ("证书与描述文件", "自动申请、跨团队复用，到期前自动续签"),
@@ -47,7 +50,7 @@ struct AboutView: View {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "checkmark.seal.fill")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(SLTheme.success)
+                                    .foregroundStyle(theme.accent)
                                     .padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.0).font(.system(size: 13, weight: .medium))
@@ -117,7 +120,7 @@ struct AboutView: View {
         HStack(spacing: 12) {
             Image(systemName: "arrow.up.right.square.fill")
                 .font(.system(size: 17))
-                .foregroundStyle(SLTheme.accent)
+                .foregroundStyle(theme.accent)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)

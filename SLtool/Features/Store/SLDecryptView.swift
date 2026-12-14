@@ -123,7 +123,7 @@ struct SLDecryptView: View {
                 fileAction(icon: "square.and.arrow.up", label: "分享", tint: .secondary) {
                     SLSharePresenter.present(SLShareItem([url]))
                 }
-                fileAction(icon: "app.badge.checkmark", label: "安装", tint: SLTheme.success) {
+                fileAction(icon: "app.badge.checkmark", label: "安装", tint: SLTheme.accentDeep) {
                     Task { await install(item) }
                 }
                 // 已砸壳产物可用当前证书重签，走「我的应用 → +」同一套 InstallPipeline。

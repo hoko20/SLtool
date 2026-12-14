@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 
 struct PairingView: View {
     @EnvironmentObject private var model: AppModel
+    /// 订阅主题：下面自助配对入口用主题色绘制，改色后即时生效。
+    @EnvironmentObject private var theme: AppTheme
 
     @State private var showImporter = false
     @State private var pasted = ""
@@ -26,7 +28,7 @@ struct PairingView: View {
             }
             .padding(18)
         }
-        .background(SLTheme.background)
+        .slPageBackground()
         .navigationTitle("配对文件")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showImporter) {
@@ -94,19 +96,38 @@ struct PairingView: View {
                 showImporter = true
             }
 
+            // iOS 27 上旧的浅灰整条按钮与卡片/主按钮风格割裂，
+            // 改成与功能入口一致的卡片行：主题色图标块 + 标题副标题 + 主题色箭头。
             NavigationLink {
                 OnDevicePairingView().environmentObject(model)
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
                     Image(systemName: "iphone.and.computer")
-                    Text("在设备上自助配对（iOS 27+）")
-                    Spacer()
-                    Image(systemName: "chevron.forward").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 38, height: 38)
+                        .background(theme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("在设备上自助配对")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text("iOS 27+ · 无需电脑，直接生成配对文件")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.accent.opacity(0.75))
                 }
-                .font(.system(size: 13))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(SLTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(theme.accent.opacity(0.18), lineWidth: 1)
+                )
             }
             .buttonStyle(.plain)
 

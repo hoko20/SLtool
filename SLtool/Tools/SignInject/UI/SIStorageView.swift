@@ -5,6 +5,11 @@ import SwiftUI
 /// 风险分级标签提示清理后果，底部显示已选重要数据警告与批量清理。
 struct SIStorageView: View {
     @StateObject private var workspace = SIWorkspace.shared
+    /// 订阅主题：SIPalette 派生自 AppTheme，读一次 theme.accent 建立刷新链，
+    /// 让右上角刷新按钮等静态派生色在改主题后立即重绘。
+    @EnvironmentObject private var theme: AppTheme
+    /// 默认安全选项：进入时自动勾选「可重新获取」的缓存，避免误删证书 / 项目 / 插件。
+    @AppStorage("si.storage.safeDefaults") private var useSafeDefaults = true
     @State private var categories: [SIStorageCategory] = []
     /// 已勾选待清理的文件（id = url.path）
     @State private var selectedFiles: Set<String> = []
@@ -39,6 +44,7 @@ struct SIStorageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
+                safeOptionRow
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         SISection(title: "清理项目", subtitle: "按占用从大到小 · 展开可单独勾选")
@@ -63,6 +69,7 @@ struct SIStorageView: View {
         // 清理条用 safeAreaInset 占据底部安全区，避免被 iOS26 悬浮 TabView 盖住导致点不到。
         .safeAreaInset(edge: .bottom, spacing: 0) { cleanBar }
         .slPageBackground()
+        .tint(theme.accent) // 读取 theme 建立刷新链：改主题后本页所有 SIPalette 派生色立即重绘
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
@@ -70,10 +77,10 @@ struct SIStorageView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { refresh() } label: {
                     ZStack {
-                        Circle().fill(SIPalette.celadonSoft)
+                        Circle().fill(theme.accent.opacity(0.12))
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadonDeep)
+                            .foregroundStyle(theme.accentDeep)
                     }
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
@@ -107,6 +114,39 @@ struct SIStorageView: View {
         .padding(16)
         .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
+    }
+
+    // MARK: - 默认安全选项
+
+    private var safeOptionRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(theme.accent.opacity(0.12))
+                    Image(systemName: "shield.checkered")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.accentDeep)
+                }
+                .frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("默认安全清理")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(SIPalette.ink)
+                    Text("进入时自动勾选「可重新获取」的缓存与临时文件，不误删证书 / 项目 / 插件。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(SIPalette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                Toggle("", isOn: $useSafeDefaults)
+                    .labelsHidden()
+                    .tint(theme.accent)
+                    .onChange(of: useSafeDefaults) { _, _ in applySafeDefaultsIfNeeded() }
+            }
+        }
+        .padding(12)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
     }
 
     // MARK: - 分类卡（可展开）
@@ -309,6 +349,25 @@ struct SIStorageView: View {
         // 清掉已不存在的文件勾选
         let valid = Set(categories.flatMap(\.files).map(\.id))
         selectedFiles = selectedFiles.intersection(valid)
+        // 默认安全选项开启时，每次扫描补齐「可重新获取」项；关闭时尊重用户当前勾选。
+        if useSafeDefaults { selectedFiles.formUnion(safeFileIDs()) }
+    }
+
+    private func safeFileIDs() -> Set<String> {
+        Set(categories
+            .filter { $0.risk == .reobtainable && $0.cleanable }
+            .flatMap(\.files)
+            .map(\.id))
+    }
+
+    /// 开关切换时调用：开启则批量勾选安全项，关闭只撤销安全项、保留用户手动勾选的其它项。
+    /// 只动「可重新获取」这一类，绝不碰证书 / 项目 / 插件 / 描述文件等高风险数据。
+    private func applySafeDefaultsIfNeeded() {
+        if useSafeDefaults {
+            selectedFiles.formUnion(safeFileIDs())
+        } else {
+            selectedFiles.subtract(safeFileIDs())
+        }
     }
 
     private func toggleExpand(_ kind: SIStorageCategory.Kind) {
@@ -330,10 +389,18 @@ struct SIStorageView: View {
     private func clean() {
         guard !selectedItems.isEmpty else { return }
         let urls = selectedItems.map(\.url)
+        let before = workspace.storageBreakdown().flatMap(\.files).map(\.id)
         let freed = workspace.cleanStorageFiles(urls: urls)
+        // 以「实际消失的文件数」判定清理是否真的生效，避免删除失败仍提示成功。
+        let after = Set(workspace.storageBreakdown().flatMap(\.files).map(\.id))
+        let removed = before.filter { !after.contains($0) }.count
         selectedFiles.removeAll()
         refresh()
-        withAnimation { toast = "已清理，释放 \(Self.fmt(freed))" }
+        if removed == 0 {
+            withAnimation { toast = "清理失败，文件可能被占用，请重试" }
+        } else {
+            withAnimation { toast = "已清理 \(removed) 个文件，释放 \(Self.fmt(freed))" }
+        }
     }
 
     private static func fmt(_ bytes: Int64) -> String {

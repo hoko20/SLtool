@@ -114,7 +114,7 @@ struct SettingsView: View {
                 Task { await model.connectDevice() }
             } label: {
                 SLRow(icon: "iphone.gen3",
-                      tint: model.deviceState == .ready ? SLTheme.success : SLTheme.warning,
+                      tint: model.deviceState == .ready ? theme.accent : theme.accent.opacity(0.45),
                       title: "设备连接",
                       subtitle: model.deviceState.text,
                       value: model.deviceUDID.map { String($0.prefix(8)) })
@@ -125,7 +125,7 @@ struct SettingsView: View {
                 PairingView()
             } label: {
                 SLRow(icon: "doc.text.fill",
-                      tint: model.pairing == nil ? SLTheme.warning : SLTheme.success,
+                      tint: model.pairing == nil ? theme.accent.opacity(0.45) : theme.accent,
                       title: "配对文件",
                       subtitle: model.pairing == nil
                           ? "未导入 · 安装/刷新前必须导入"
@@ -158,7 +158,7 @@ struct SettingsView: View {
                 CertificateView()
             } label: {
                 SLRow(icon: "checkmark.seal.fill",
-                      tint: ImportedCertificateStore.load() == nil ? SLTheme.warning : SLTheme.success,
+                      tint: ImportedCertificateStore.load() == nil ? theme.accent.opacity(0.45) : theme.accent,
                       title: "证书与容器",
                       subtitle: "创建、导出与身份对齐")
             }
@@ -359,17 +359,17 @@ struct SettingsView: View {
     /// 因为检查的是进程级共享能力，Hotdog / 替换文件都复用这一份结果。
     private var sharedCapabilitiesSection: some View {
         Section {
-            // 统一到主题色系：强调色 + 三档同调辅助色，避免五颜六色与主题割裂。
+            // 统一到主题色系：强调色 + 深浅同调辅助色，避免五颜六色与主题割裂。
             capabilityRow(icon: "folder.fill",
-                          tint: SLTheme.accent,
+                          tint: theme.accent,
                           title: "文件管理器",
                           detail: "浏览、导入、重命名、压缩、回收站")
             capabilityRow(icon: "doc.text.magnifyingglass",
-                          tint: SLTheme.success,
+                          tint: theme.accentDeep,
                           title: "查看器 / 编辑器",
                           detail: "文本编辑、图片、音频、视频、plist、SQLite")
             capabilityRow(icon: "wifi",
-                          tint: SLTheme.warning,
+                          tint: theme.accent.opacity(0.72),
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
             // 只保留这一行展示「沙盒容器访问」这项共享能力；
@@ -429,7 +429,7 @@ struct SettingsView: View {
                 CacheView()
             } label: {
                 SLRow(icon: "trash",
-                      tint: SLTheme.warning,
+                      tint: theme.accentDeep,
                       title: "缓存管理",
                       subtitle: "逐项查看并清理缓存、日志与凭据",
                       value: model.cacheSizeText)

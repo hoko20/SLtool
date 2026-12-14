@@ -193,7 +193,7 @@ struct StoreHomeView: View {
                     actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.accentDeep)
                 }
                 Button { path.append(StoreRoute.installedApps) } label: {
-                    actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: SLTheme.success)
+                    actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: theme.accentDeep)
                 }
                 Button { path.append(StoreRoute.purchased) } label: {
                     actionTile(icon: "bag.fill", title: "已购项目", detail: "含已下架 App", tint: SLTheme.accent)

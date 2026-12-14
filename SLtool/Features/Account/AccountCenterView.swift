@@ -193,7 +193,7 @@ struct AccountCenterView: View {
                         if CredentialVault.hasSavedCredential(for: account.account.appleID) {
                             HStack(spacing: 12) {
                                 SLRow(icon: "key.slash",
-                                      tint: SLTheme.warning,
+                                      tint: SLTheme.accent,
                                       title: "自动续期密码",
                                       subtitle: "已保存，令牌过期会自动续期",
                                       showsChevron: false)
@@ -201,7 +201,7 @@ struct AccountCenterView: View {
                                     pending = .clearPassword(account.account.appleID)
                                 }
                                 .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(SLTheme.warning)
+                                .foregroundStyle(SLTheme.accentDeep)
                                 .buttonStyle(.plain)
                             }
                         } else {

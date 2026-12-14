@@ -354,7 +354,7 @@ struct SIHomeView: View {
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
-            .tint(SIPalette.info)
+            .tint(theme.accentDeep)
             Button(role: .destructive) {
                 deleteTarget = project
             } label: {
@@ -488,7 +488,7 @@ struct SIHomeView: View {
             }.tint(SIPalette.celadon)
             Button { copyPath(item.url) } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
-            }.tint(SIPalette.info)
+            }.tint(theme.accentDeep)
         }
     }
 
@@ -554,7 +554,7 @@ struct SIHomeView: View {
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
-            .tint(SIPalette.info)
+            .tint(theme.accentDeep)
             Button(role: .destructive) {
                 deleteOutputTarget = project
             } label: {

@@ -738,14 +738,28 @@ final class SIWorkspace: ObservableObject {
     func cleanStorageFiles(urls: [URL]) -> Int64 {
         let fm = FileManager.default
         // 允许两个根：持久数据 Documents/SignInject 与临时 work/SignInject
-        let roots = [SIPaths.root.path + "/", SIPaths.work.path + "/"]
+        // 统一用 standardizedFileURL 比较，避免 /var 与 /private/var、.. 等路径差异导致校验失败。
+        let roots = [SIPaths.root.standardizedFileURL.path, SIPaths.work.standardizedFileURL.path]
         var freed: Int64 = 0
         for url in urls {
-            guard roots.contains(where: { url.path.hasPrefix($0) }),
-                  let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+            let standardized = url.standardizedFileURL
+            // 仅删除本工具两个根目录「之内」的文件：逐级向上比对父目录，防止符号链接 / 前缀绕过。
+            guard roots.contains(where: { root in
+                var parent = standardized.deletingLastPathComponent().standardizedFileURL
+                while parent.path != "/" && parent.path != parent.deletingLastPathComponent().path {
+                    if parent.path == root { return true }
+                    parent = parent.deletingLastPathComponent().standardizedFileURL
+                }
+                return false
+            }), let values = try? standardized.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
                   values.isRegularFile == true else { continue }
-            freed += Int64(values.fileSize ?? 0)
-            try? fm.removeItem(at: url)
+            // 删除成功后才累计释放量，避免删除失败却虚报「已释放」。
+            do {
+                try fm.removeItem(at: standardized)
+                freed += Int64(values.fileSize ?? 0)
+            } catch {
+                // 单个文件删除失败不影响其它文件，交给前端按实际消失数量反馈。
+            }
         }
         // 产物删除后同步清掉项目的产物标记，避免界面显示「已签名」但文件不在。
         // 以 lastOutputIPA 记录的文件名为准（兼容旧命名产物），只在该文件确实消失时才清。

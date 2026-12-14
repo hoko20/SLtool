@@ -302,7 +302,7 @@ struct SLModulesView: View {
                                         } label: {
                                             Label("取消勾选", systemImage: "minus.circle")
                                         }
-                                        .tint(.orange)
+                                        .tint(SLTheme.accent)
                                     }
                                 } else {
                                     Button {

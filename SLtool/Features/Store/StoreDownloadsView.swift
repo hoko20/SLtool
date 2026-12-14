@@ -205,7 +205,7 @@ struct StoreDownloadsView: View {
 
             // 功能一排图标（商店下载的是未砸壳正版包，固定走原生直装，不提供重签）
             HStack(spacing: 0) {
-                fileAction(icon: "app.badge.checkmark", label: "安装", tint: SLTheme.success) {
+                fileAction(icon: "app.badge.checkmark", label: "安装", tint: SLTheme.accentDeep) {
                     Task { await nativeInstall(file) }
                 }
                 fileAction(icon: "key.fill", label: "解密", tint: SLTheme.accent) {
@@ -215,7 +215,7 @@ struct StoreDownloadsView: View {
                 }
                 // OTA 备用安装：仅在配置了 https manifest 网关时显示，避免放出不可用的假入口。
                 if settingsStore.settings.otaManifestGateway.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("https") {
-                    fileAction(icon: "antenna.radiowaves.left.and.right", label: "OTA", tint: SLTheme.warning) {
+                    fileAction(icon: "antenna.radiowaves.left.and.right", label: "OTA", tint: SLTheme.accent.opacity(0.72)) {
                         otaTarget = file
                     }
                 }

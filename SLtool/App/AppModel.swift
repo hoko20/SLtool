@@ -2333,6 +2333,60 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 列举某个缓存项「将要被清理」的具体文件，供缓存管理页展开展示（只读，不删）。
+    /// 路径与 `measure` 一一对应，保证列出的文件与分类显示的大小一致。
+    /// 目录递归枚举、单文件直取；按大小降序，最多返回 200 个，避免容器副本这类
+    /// 上万文件的目录把展开列表卡死。放到后台线程调用。
+    nonisolated static func cacheFiles(of item: CacheItem) -> [CacheFile] {
+        let fm = FileManager.default
+        let maxCount = 200
+
+        func files(in root: URL) -> [CacheFile] {
+            guard let enumerator = fm.enumerator(at: root,
+                                                 includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else {
+                return []
+            }
+            var result: [CacheFile] = []
+            for case let url as URL in enumerator {
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                      values.isRegularFile == true else { continue }
+                let sub = url.path.replacingOccurrences(of: root.path + "/", with: "")
+                result.append(CacheFile(id: url.path, url: url, name: url.lastPathComponent,
+                                        subPath: sub, bytes: Int64(values.fileSize ?? 0)))
+            }
+            return Array(result.sorted { $0.bytes > $1.bytes }.prefix(maxCount))
+        }
+
+        func singleFile(_ url: URL) -> [CacheFile] {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { return [] }
+            return [CacheFile(id: url.path, url: url, name: url.lastPathComponent,
+                              subPath: "", bytes: Int64(values.fileSize ?? 0))]
+        }
+
+        switch item {
+        case .ipa: return files(in: AppPaths.ipaCache)
+        case .container: return files(in: AppPaths.container)
+        case .staging: return files(in: AppPaths.staging)
+        case .work: return files(in: AppPaths.work)
+        case .logs:
+            return LogStore.diskLogFiles().map {
+                CacheFile(id: $0.id, url: $0.url, name: $0.url.lastPathComponent,
+                          subPath: $0.context, bytes: $0.size)
+            }
+        case .anisette: return singleFile(Store.shared.url(for: "anisette"))
+        case .anisetteServers: return singleFile(Store.shared.url(for: "anisette.servers"))
+        case .certificate: return singleFile(Store.shared.url(for: "certificate"))
+        case .pairing: return singleFile(Store.shared.url(for: "pairing"))
+        case .audioConvert: return files(in: SLMediaConverter.cacheDirectory)
+        case .voiceCache: return files(in: SLVoiceConverter.cacheDirectory)
+        case .storeIPAs: return files(in: AppPaths.storeIPAs)
+        case .storeMetadata: return files(in: AppPaths.storeMetadata)
+        case .storeOwned: return singleFile(Store.shared.url(for: "store-owned-apps"))
+        case .storeDecrypt: return files(in: AppPaths.storeDecrypt)
+        }
+    }
+
     /// 只删除商店类缓存的纯文件，不碰任何 @MainActor 状态，可在后台线程调用。
     /// storeIPAs / storeDecrypt 可能是几 GB 目录，放后台删避免卡住主线程。
     /// 返回该项是否属于商店缓存（非商店项不处理）。
@@ -2349,6 +2403,15 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - 缓存明细（供「缓存管理」页逐项清理）
+
+    /// 缓存管理页展开时展示的一个具体文件（只读列举；清理仍按整类 CacheItem 进行）。
+    struct CacheFile: Identifiable, Hashable, Sendable {
+        let id: String          // url.path
+        let url: URL
+        let name: String
+        let subPath: String     // 相对该类缓存根的路径；单文件时为空
+        let bytes: Int64
+    }
 
     /// 可清理项。凭据类清理后需要重新登录/配对，页面会标注影响。
     enum CacheItem: String, CaseIterable, Identifiable {

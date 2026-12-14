@@ -15,6 +15,8 @@ final class SLWiFiServer: ObservableObject {
     private var listener: NWListener?
     private var root: URL = FileManager.default.temporaryDirectory
     private var password = ""
+    /// 用户指定的端口（0 = 自动回退）。供 UI 展示与重启复用。
+    @Published private(set) var preferredPort: UInt16 = 0
     private let queue = DispatchQueue(label: "sl.wifi.server")
     private var connections: [ObjectIdentifier: NWConnection] = [:]
 
@@ -35,12 +37,24 @@ final class SLWiFiServer: ObservableObject {
 
     // MARK: - 生命周期
 
+    /// 自动模式：从 8088 顺序回退到 8098，再退随机端口（兼容旧调用）。
     func start(root: URL, password: String) {
+        start(root: root, password: password, port: 0)
+    }
+
+    /// 指定端口启动：port 为 0 表示自动回退；非 0 时只监听该端口，
+    /// 被占用则直接报错（用户已明确指定，静默换端口会让地址与预期不符）。
+    func start(root: URL, password: String, port: UInt16) {
         stop()
         self.root = root.standardizedFileURL
         self.password = password
+        self.preferredPort = port
         errorText = nil
-        startListener(on: Self.firstPort, isRandom: false)
+        if port == 0 {
+            startListener(on: Self.firstPort, isRandom: false, autoFallback: true)
+        } else {
+            startListener(on: port, isRandom: false, autoFallback: false)
+        }
     }
 
     func stop() {
@@ -64,7 +78,12 @@ final class SLWiFiServer: ObservableObject {
         }
     }
 
-    private func startListener(on requested: UInt16, isRandom: Bool) {
+    /// 供调用方（如端口输入校验）在启动前展示错误。
+    func setExternalError(_ message: String) {
+        setError(message)
+    }
+
+    private func startListener(on requested: UInt16, isRandom: Bool, autoFallback: Bool = true) {
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
@@ -88,16 +107,19 @@ final class SLWiFiServer: ObservableObject {
                     }
                 case .failed(let error):
                     listener?.cancel()
-                    if !isRandom {
-                        // 8088 被占用则顺序试到 8098，再退随机端口
+                    if !isRandom && autoFallback {
+                        // 自动模式：8088 被占用则顺序试到 8098，再退随机端口
                         let next = requested + 1
                         if next <= Self.lastPort {
-                            self.startListener(on: next, isRandom: false)
+                            self.startListener(on: next, isRandom: false, autoFallback: true)
                         } else {
-                            self.startListener(on: 0, isRandom: true)
+                            self.startListener(on: 0, isRandom: true, autoFallback: true)
                         }
                     } else {
-                        self.setError("无法启动服务：\(error.localizedDescription)")
+                        // 指定端口被占用：直接告知用户换端口，不静默改变地址
+                        self.setError(isRandom
+                            ? "无法启动服务：\(error.localizedDescription)"
+                            : "端口 \(requested) 被占用或不可用，请在设置中换一个端口")
                     }
                 default:
                     break
@@ -107,12 +129,16 @@ final class SLWiFiServer: ObservableObject {
             listener.start(queue: queue)
             self.listener = listener
         } catch {
-            if !isRandom && requested < Self.lastPort {
-                startListener(on: requested + 1, isRandom: false)
-            } else if !isRandom {
-                startListener(on: 0, isRandom: true)
+            if !isRandom && autoFallback {
+                if requested < Self.lastPort {
+                    startListener(on: requested + 1, isRandom: false, autoFallback: true)
+                } else {
+                    startListener(on: 0, isRandom: true, autoFallback: true)
+                }
             } else {
-                setError("无法启动服务：\(error.localizedDescription)")
+                setError(isRandom
+                    ? "无法启动服务：\(error.localizedDescription)"
+                    : "端口 \(requested) 不可用，请在设置中换一个端口")
             }
         }
     }

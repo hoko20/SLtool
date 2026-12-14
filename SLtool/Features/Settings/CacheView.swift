@@ -10,6 +10,10 @@ struct CacheView: View {
     @State private var confirmItems: Set<AppModel.CacheItem> = []
     @State private var showConfirm = false
     @State private var toast: String?
+    /// 展开后展示具体文件的分类
+    @State private var expanded: Set<AppModel.CacheItem> = []
+    /// 后台枚举好的文件列表（展开才加载，避免进页面就扫几 GB 的容器副本）
+    @State private var files: [AppModel.CacheItem: [AppModel.CacheFile]] = [:]
 
     private var totalBytes: Int64 {
         AppModel.CacheItem.allCases.reduce(0) { $0 + model.cacheSize(of: $1) }
@@ -92,65 +96,19 @@ struct CacheView: View {
                     .font(.system(size: 11))
             }
 
-            Section("缓存明细") {
+            Section {
                 ForEach(AppModel.CacheItem.allCases) { item in
-                    HStack(spacing: 10) {
-                        Button {
-                            if selected.contains(item) {
-                                selected.remove(item)
-                            } else {
-                                selected.insert(item)
+                    cacheRow(item)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                requestClean([item])
+                            } label: {
+                                Label("清理", systemImage: "trash")
                             }
-                        } label: {
-                            Image(systemName: selected.contains(item) ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 20))
-                                .foregroundStyle(selected.contains(item) ? SLTheme.accent : Color.secondary.opacity(0.5))
                         }
-                        .buttonStyle(.plain)
-
-                        SLIcon.image(item.icon)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(item.isDangerous ? SLTheme.danger : SLTheme.accent)
-                            .frame(width: 28, height: 28)
-                            .background((item.isDangerous ? SLTheme.danger : SLTheme.accent).opacity(0.12),
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(item.title)
-                                    .font(.system(size: 13, weight: .medium))
-                                if item.isDangerous {
-                                    Label("高风险", systemImage: "exclamationmark.triangle.fill")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(SLTheme.danger)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(SLTheme.danger.opacity(0.12), in: Capsule())
-                                }
-                            }
-                            Text(item.detail)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        Text(ByteCountFormatter.string(fromByteCount: model.cacheSize(of: item), countStyle: .file))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                    .onTapGesture { selected.toggle(item) }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            requestClean([item])
-                        } label: {
-                            Label("清理", systemImage: "trash")
-                        }
-                    }
                 }
+            } header: {
+                Text("缓存明细 · 点行展开查看文件")
             }
 
             Section {
@@ -198,6 +156,161 @@ struct CacheView: View {
         .animation(.easeOut(duration: 0.2), value: toast)
     }
 
+    // MARK: - 可展开的缓存分类行
+
+    /// 与 IPA签名缓存清理一致：整行点按展开/收起，展开后列出该项将要清理的文件；
+    /// 左侧勾选圆钮独立于展开，负责整类勾选（清理底层仍按整类处理）。
+    private func cacheRow(_ item: AppModel.CacheItem) -> some View {
+        let isExpanded = expanded.contains(item)
+        let isSelected = selected.contains(item)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    selected.toggle(item)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(isSelected ? SLTheme.accent : Color.secondary.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+
+                SLIcon.image(item.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(item.isDangerous ? SLTheme.danger : SLTheme.accent)
+                    .frame(width: 28, height: 28)
+                    .background((item.isDangerous ? SLTheme.danger : SLTheme.accent).opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.title)
+                            .font(.system(size: 13, weight: .medium))
+                        if item.isDangerous {
+                            Label("高风险", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(SLTheme.danger)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(SLTheme.danger.opacity(0.12), in: Capsule())
+                        }
+                    }
+                    Text(item.detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { toggleExpand(item) }
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(ByteCountFormatter.string(fromByteCount: model.cacheSize(of: item), countStyle: .file))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Button { toggleExpand(item) } label: {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(SLTheme.accent)
+                            .frame(width: 22, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+
+            if isExpanded {
+                fileList(for: item)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    /// 展开区：按需后台枚举文件；未加载显示占位，空目录给出说明。
+    @ViewBuilder
+    private func fileList(for item: AppModel.CacheItem) -> some View {
+        Divider().padding(.vertical, 4)
+        if let list = files[item] {
+            if list.isEmpty {
+                Text("当前没有可列出的文件")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+                    .padding(.leading, 38)
+            } else {
+                ForEach(list) { file in fileRow(file) }
+                if list.count >= 200 {
+                    Text("仅列出占用最大的 200 个文件")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .padding(.vertical, 4)
+                        .padding(.leading, 38)
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在读取文件列表…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
+            .padding(.leading, 38)
+            .task { await loadFiles(for: item) }
+        }
+    }
+
+    private func fileRow(_ file: AppModel.CacheFile) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 12))
+                .foregroundStyle(SLTheme.accent.opacity(0.7))
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(file.name)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if !file.subPath.isEmpty && file.subPath != file.name {
+                    Text(file.subPath)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 4)
+            Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 5)
+        .padding(.leading, 30)
+        .contentShape(Rectangle())
+    }
+
+    private func toggleExpand(_ item: AppModel.CacheItem) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            if expanded.contains(item) {
+                expanded.remove(item)
+            } else {
+                expanded.insert(item)
+            }
+        }
+    }
+
+    /// 后台枚举，避免容器副本这类上万文件目录卡住主线程。
+    private func loadFiles(for item: AppModel.CacheItem) async {
+        let list = await Task.detached(priority: .utility) {
+            AppModel.cacheFiles(of: item)
+        }.value
+        await MainActor.run {
+            files[item] = list
+        }
+    }
+
     private func requestClean(_ items: Set<AppModel.CacheItem>) {
         guard !items.isEmpty else { return }
         if items.contains(where: \.needsConfirm) {
@@ -212,6 +325,8 @@ struct CacheView: View {
         for item in items {
             model.cleanCache(item)
             selected.remove(item)
+            // 清理后文件已变，丢弃旧的展开枚举结果，下次展开重新读取
+            files.removeValue(forKey: item)
         }
         withAnimation {
             toast = items.count == 1 ? "\(items.first!.title)已清理" : "已清理 \(items.count) 项缓存"

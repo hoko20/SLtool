@@ -15,6 +15,8 @@ struct SLWiFiShareView: View {
     @State private var usePassword = false
     @State private var password = ""
     @State private var copied = false
+    /// 自定义监听端口（默认 8088；0 = 自动回退）。持久化，下次进入沿用。
+    @AppStorage("sl.wifi.port") private var portText = "8088"
 
     var body: some View {
         ScrollView {
@@ -73,9 +75,7 @@ struct SLWiFiShareView: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(theme.ink)
                         }
-                        Text(server.running
-                             ? "监听端口 \(server.port)"
-                             : "监听端口 \(SLWiFiServer.firstPort)~\(SLWiFiServer.lastPort)")
+                        Text(portStatusText)
                             .font(.system(size: 11))
                             .foregroundStyle(theme.secondary)
                     }
@@ -105,7 +105,7 @@ struct SLWiFiShareView: View {
 
                 Divider().background(theme.hairline)
 
-                infoRow(title: "端口", value: server.running ? "\(server.port)" : "自动回退")
+                portRow
 
                 if server.running, let address = server.address {
                     Divider().background(theme.hairline)
@@ -135,6 +135,44 @@ struct SLWiFiShareView: View {
                 .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
+    }
+
+    /// 端口设置：未运行时可编辑（0 或留空 = 自动回退 8088~8098），运行时只读展示实际端口。
+    private var portRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("监听端口")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 8)
+                if server.running {
+                    Text("\(server.port)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.accent)
+                } else {
+                    TextField("8088", text: $portText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(theme.ink)
+                        .frame(width: 80)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: portText) { _, newValue in
+                            // 只允许数字，最多 5 位；非法字符即时剔除。
+                            let digits = newValue.filter { $0.isNumber }
+                            let capped = String(digits.prefix(5))
+                            if capped != newValue { portText = capped }
+                        }
+                }
+            }
+            Text(server.running
+                 ? "共享中不可修改端口，停止后可重新设置。"
+                 : "1~65535 自定义端口；填 0 或留空则自动回退 8088~8098。修改后开启共享生效。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         .padding(.vertical, 12)
     }
 
@@ -219,7 +257,7 @@ struct SLWiFiShareView: View {
     }
 
     private var httpFooter: some View {
-        Text("浏览器直接访问，支持上传 / 下载 / 重命名 / 删除 / 移动。端口被占用时会自动回退到 8088~8098 段。")
+        Text("浏览器直接访问，支持上传 / 下载 / 重命名 / 删除 / 移动。可自定义监听端口；端口填 0 时自动回退到 8088~8098 段。")
             .font(.system(size: 11))
             .foregroundStyle(theme.secondary)
             .padding(.horizontal, 4)
@@ -247,9 +285,25 @@ struct SLWiFiShareView: View {
         return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
     }
 
+    private var portStatusText: String {
+        if server.running { return "监听端口 \(server.port)" }
+        return portText.isEmpty ? "监听端口 自动" : "监听端口 \(portText)"
+    }
+
+    /// 解析端口输入：0 / 留空 / 非法（>65535）都回退到自动模式 0。
+    private var resolvedPort: UInt16 {
+        guard let value = Int(portText), value > 0, value <= 65535 else { return 0 }
+        return UInt16(value)
+    }
+
     private func startServer() {
         guard !usePassword || !password.isEmpty else { return }
-        server.start(root: root, password: usePassword ? password : "")
+        // 填了数字但超出范围时，明确提示而不是静默回退。
+        if let value = Int(portText), !portText.isEmpty, value > 65535 {
+            server.setExternalError("端口需在 1~65535 之间")
+            return
+        }
+        server.start(root: root, password: usePassword ? password : "", port: resolvedPort)
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
