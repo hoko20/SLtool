@@ -8,6 +8,10 @@ enum AppIconManager {
         case blue = "Blue"
         case gold = "Gold"
         case rose = "Rose"
+        case cyan = "Cyan"
+        case peach = "Peach"
+        case violet = "Violet"
+        case star = "Star"
 
         var id: String { rawValue }
 
@@ -17,6 +21,10 @@ enum AppIconManager {
             case .blue: return "海蓝"
             case .gold: return "暖金"
             case .rose: return "玫红"
+            case .cyan: return "赛博青"
+            case .peach: return "蜜桃粉"
+            case .violet: return "罗兰紫"
+            case .star: return "星蓝"
             }
         }
 

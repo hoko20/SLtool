@@ -49,6 +49,42 @@
 				<key>UIPrerenderedIcon</key>
 				<false/>
 			</dict>
+			<key>Cyan</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon-cyan</string>
+				</array>
+				<key>UIPrerenderedIcon</key>
+				<false/>
+			</dict>
+			<key>Peach</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon-peach</string>
+				</array>
+				<key>UIPrerenderedIcon</key>
+				<false/>
+			</dict>
+			<key>Violet</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon-violet</string>
+				</array>
+				<key>UIPrerenderedIcon</key>
+				<false/>
+			</dict>
+			<key>Star</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon-star</string>
+				</array>
+				<key>UIPrerenderedIcon</key>
+				<false/>
+			</dict>
 		</dict>
 	</dict>
 	<key>CFBundleURLTypes</key>

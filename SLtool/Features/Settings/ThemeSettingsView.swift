@@ -274,6 +274,10 @@ struct ThemeSettingsView: View {
         case .blue: return Color(hex: "2F6FDB")
         case .gold: return Color(hex: "E8A82C")
         case .rose: return Color(hex: "D95A7A")
+        case .cyan: return Color(hex: "4FBFC4")
+        case .peach: return Color(hex: "E8A48C")
+        case .violet: return Color(hex: "A87BD8")
+        case .star: return Color(hex: "7B95E0")
         }
     }
 
