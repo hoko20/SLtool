@@ -28,6 +28,7 @@ enum RootTab: String, CaseIterable, Identifiable {
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var theme: AppTheme
     @Environment(\.scenePhase) private var scenePhase
     /// 记住上次停留的页签。容器启动必然会让进程重启一次，若不记住，
     /// 用户点完「运行」再回来会莫名其妙落在「我的应用」页 —— 看起来就像
@@ -53,7 +54,8 @@ struct RootView: View {
                 SettingsView()
             }
         }
-        .tint(SLTheme.accent)
+        // 读 theme.accentHex 建立依赖，主题色变化时重绘整棵树刷新所有 static 配色。
+        .tint(theme.accent)
         .onAppear {
             // 恢复上次页签（进程被容器启动重启过也一样），再处理启动失败
             tab = RootTab(rawValue: tabRaw) ?? .apps

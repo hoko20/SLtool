@@ -111,14 +111,15 @@ private struct SignInjectToolCard: View {
 
 /// 沙盒APP应用（原 Hotdog）工具入口卡片。
 private struct AppToolCard: View {
-    private let tint = Color(red: 0.18, green: 0.72, blue: 0.62)
+    /// 与全局主题同步：卡片渐变改用主题强调色 → 深色，避免蓝绿撞色。
+    private var tint: Color { SLTheme.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 13) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(colors: [tint, Color(red: 0.16, green: 0.52, blue: 0.86)],
+                        .fill(LinearGradient(colors: [SLTheme.accent, SLTheme.accentDeep],
                                              startPoint: .topLeading,
                                              endPoint: .bottomTrailing))
                     Image(systemName: "app.badge.checkmark")

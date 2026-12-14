@@ -4,21 +4,21 @@ import SwiftUI
 /// 只作用于 SignInject 模块，不改全局 SLTheme，避免影响 SLtool 其它页面。
 /// 2026-12：由浅青瓷升级为更接近 LCSign 的深松绿，卡片更圆润、层次更丰富。
 enum SIPalette {
-    /// 主色：松绿（pine）。比旧版青瓷更深，接近 LCSign 的按钮绿。
-    static let celadon = Color(hex: "#2E6B54")
-    static let celadonDeep = Color(hex: "#1F4E3B")
-    static let celadonSoft = Color(hex: "#E4EFE9")
-    static let celadonLine = Color(hex: "#C4D9CE")
+    /// 主色：松绿（pine）。默认即全局主题强调色，主题设置里一处修改、全局生效。
+    static var celadon: Color { AppTheme.shared.accent }
+    static var celadonDeep: Color { AppTheme.shared.accentDeep }
+    static var celadonSoft: Color { AppTheme.shared.accentSoft }
+    static var celadonLine: Color { AppTheme.shared.accentLine }
     /// 更深一档，用于阴影与强调。
-    static let pineShadow = Color(hex: "#1B4636")
+    static var pineShadow: Color { AppTheme.shared.shade(AppTheme.shared.accent, amount: -0.32) }
 
-    /// 纸感底色与卡片（暖白，LCSign 的纸感）。
-    static let paper = Color(hex: "#F5F4EF")
-    static let card = Color.white
-    static let ink = Color(hex: "#252D27")
-    static let secondary = Color(hex: "#8A928C")
+    /// 纸感底色与卡片（暖白，LCSign 的纸感），跟随全局主题底色。
+    static var paper: Color { AppTheme.shared.background }
+    static var card: Color { AppTheme.shared.card }
+    static var ink: Color { AppTheme.shared.ink }
+    static var secondary: Color { AppTheme.shared.secondary }
     static let tertiary = Color(hex: "#B6BDB7")
-    static let hairline = Color(hex: "#ECEDE8")
+    static var hairline: Color { AppTheme.shared.hairline }
     static let fill = Color(hex: "#F4F5F1")
 
     /// 语义色（低饱和，与松绿同调）。

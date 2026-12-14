@@ -2,14 +2,19 @@ import SwiftUI
 import UIKit
 
 enum SLTheme {
-    static let accent = Color(red: 0.35, green: 0.38, blue: 0.96)
-    static let accentSoft = Color(red: 0.35, green: 0.38, blue: 0.96).opacity(0.12)
+    /// 全局强调色及其派生色，统一从 AppTheme 读取（主题设置里一处修改、全局生效）。
+    static var accent: Color { AppTheme.shared.accent }
+    static var accentSoft: Color { AppTheme.shared.accent.opacity(0.12) }
+    static var accentDeep: Color { AppTheme.shared.accentDeep }
+    static var accentLine: Color { AppTheme.shared.accentLine }
+    /// 语义色保持各自含义，不随强调色漂移。
     static let warning = Color(red: 0.95, green: 0.60, blue: 0.16)
     static let danger = Color(red: 0.90, green: 0.28, blue: 0.32)
     static let success = Color(red: 0.20, green: 0.72, blue: 0.47)
 
-    static var background: Color { Color(uiColor: .systemGroupedBackground) }
-    static var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    /// 底色 / 卡片随主题底色切换（默认系统分组底 → 现在默认纸色，与签名注入一致）。
+    static var background: Color { AppTheme.shared.background }
+    static var card: Color { AppTheme.shared.card }
     static var tertiary: Color { Color(uiColor: .tertiaryLabel) }
 }
 

@@ -24,13 +24,17 @@ final class SLAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct SLtoolApp: App {
     @StateObject private var model = AppModel.shared
+    @StateObject private var theme = AppTheme.shared
     @UIApplicationDelegateAdaptor(SLAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(model)
-                .tint(SLTheme.accent)
+                .environmentObject(theme)
+                // 读 theme.accent 建立 @Published 依赖：改色时整条视图链重新求值，
+                // static 配色（SLTheme / SIPalette）随之更新，且导航栈状态保留。
+                .tint(theme.accent)
                 .preferredColorScheme(nil)
         }
     }

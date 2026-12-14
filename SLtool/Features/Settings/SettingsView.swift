@@ -12,6 +12,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 accountSection
+                themeSection
                 connectionSection
                 installSection
                 containerSection
@@ -85,6 +86,20 @@ struct SettingsView: View {
                                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// 软件主题：全局强调色 / 底色 / 应用图标，一处设置全局生效。
+    private var themeSection: some View {
+        Section {
+            NavigationLink {
+                ThemeSettingsView()
+            } label: {
+                SLRow(icon: "paintbrush.fill",
+                      tint: SLTheme.accent,
+                      title: "软件主题",
+                      subtitle: "强调色、底色与应用图标（全局生效）")
             }
         }
     }
@@ -341,22 +356,23 @@ struct SettingsView: View {
     /// 因为检查的是进程级共享能力，Hotdog / 替换文件都复用这一份结果。
     private var sharedCapabilitiesSection: some View {
         Section {
+            // 统一到主题色系：强调色 + 三档同调辅助色，避免五颜六色与主题割裂。
             capabilityRow(icon: "folder.fill",
-                          tint: Color(red: 0.30, green: 0.52, blue: 0.98),
+                          tint: SLTheme.accent,
                           title: "文件管理器",
                           detail: "浏览、导入、重命名、压缩、回收站")
             capabilityRow(icon: "doc.text.magnifyingglass",
-                          tint: Color(red: 0.20, green: 0.68, blue: 0.60),
+                          tint: SLTheme.success,
                           title: "查看器 / 编辑器",
                           detail: "文本编辑、图片、音频、视频、plist、SQLite")
             capabilityRow(icon: "wifi",
-                          tint: Color(red: 0.95, green: 0.52, blue: 0.24),
+                          tint: SLTheme.warning,
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
             // 只保留这一行展示「沙盒容器访问」这项共享能力；
             // 具体工具（Hotdog / 替换文件）在工具页已有入口，这里不再重复加跳转。
             capabilityRow(icon: "shippingbox.fill",
-                          tint: Color(red: 0.42, green: 0.36, blue: 0.86),
+                          tint: SLTheme.accentDeep,
                           title: "沙盒容器访问",
                           detail: "检查 / 重置 / 日志 · 沙盒APP应用与语音转发共用")
         } header: {
