@@ -4,6 +4,8 @@ import SwiftUI
 /// 下载 IPA 才需要商店账号（与签名账号隔离，见 StoreAccountStore）。
 struct StoreHomeView: View {
     @EnvironmentObject private var model: AppModel
+    /// 订阅主题以驱动重绘（static SLTheme 不构成 SwiftUI 依赖）。
+    @EnvironmentObject private var theme: AppTheme
     @StateObject private var accountStore = StoreAccountStore.shared
     @StateObject private var settingsStore = StoreSettingsStore.shared
     @StateObject private var downloads = StoreDownloadCenter.shared
@@ -30,7 +32,8 @@ struct StoreHomeView: View {
                 }
                 .padding(18)
             }
-            .background(SLTheme.background)
+            .slPageBackground()
+            .tint(theme.accent)
             .navigationTitle("商店")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -184,16 +187,16 @@ struct StoreHomeView: View {
                     actionTile(icon: "magnifyingglass", title: "搜索应用", detail: "名称 / App ID / 链接", tint: SLTheme.accent)
                 }
                 Button { path.append(StoreRoute.decrypt) } label: {
-                    actionTile(icon: "key.fill", title: "砸壳解密", detail: "导入 IPA / 产物复用", tint: Color(red: 0.45, green: 0.35, blue: 0.75))
+                    actionTile(icon: "key.fill", title: "砸壳解密", detail: "导入 IPA / 产物复用", tint: SLTheme.accentDeep)
                 }
                 Button { path.append(StoreRoute.delisted) } label: {
                     actionTile(icon: "app.dashed", title: "已下架应用", detail: "App ID 找回", tint: SLTheme.warning)
                 }
                 Button { path.append(StoreRoute.installedApps) } label: {
-                    actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: Color(red: 0.30, green: 0.70, blue: 0.55))
+                    actionTile(icon: "iphone.and.arrow.forward", title: "已装应用", detail: "检查商店更新", tint: SLTheme.success)
                 }
                 Button { path.append(StoreRoute.purchased) } label: {
-                    actionTile(icon: "bag.fill", title: "已购项目", detail: "含已下架 App", tint: Color(red: 0.85, green: 0.48, blue: 0.20))
+                    actionTile(icon: "bag.fill", title: "已购项目", detail: "含已下架 App", tint: SLTheme.accent)
                 }
             }
             .buttonStyle(.plain)

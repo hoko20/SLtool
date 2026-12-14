@@ -3,6 +3,9 @@ import UniformTypeIdentifiers
 
 struct MyAppsView: View {
     @EnvironmentObject private var model: AppModel
+    /// 订阅主题：static SLTheme 本身不是 SwiftUI 依赖，读一次 theme.accent 建立刷新链，
+    /// 否则改主题后本页 body 不重算，看起来「设置不生效」。
+    @EnvironmentObject private var theme: AppTheme
 
     @State private var confirmDelete: InstalledApp?
 
@@ -62,8 +65,9 @@ struct MyAppsView: View {
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
-            .background(SLTheme.background)
-            .navigationTitle("我的应用")
+            .slPageBackground()
+            .tint(theme.accent)
+            .navigationTitle("应用")
             .task {
                 if model.signedIn, model.appIDs.isEmpty {
                     await model.refreshQuota()
@@ -418,8 +422,8 @@ struct MyAppsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             ZStack {
-                LinearGradient(colors: [Color(red: 0.30, green: 0.32, blue: 0.90),
-                                        Color(red: 0.56, green: 0.36, blue: 0.96)],
+                // 跟随全局主题强调色（默认松绿），不再写死蓝紫。
+                LinearGradient(colors: [theme.accent, theme.accentDeep],
                                startPoint: .topLeading,
                                endPoint: .bottomTrailing)
                 Circle()
@@ -433,7 +437,7 @@ struct MyAppsView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: SLTheme.accent.opacity(0.25), radius: 18, y: 10)
+        .shadow(color: theme.accent.opacity(0.25), radius: 18, y: 10)
     }
 
     private var certificateTint: Color {

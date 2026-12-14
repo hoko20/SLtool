@@ -47,7 +47,7 @@ struct SIProjectView: View {
                 }
             }
         }
-        .background(SIPalette.paper.ignoresSafeArea())
+        .slPageBackground()
         .navigationTitle(project?.effectiveName ?? "项目详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
@@ -935,7 +935,7 @@ struct SIProjectView: View {
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(SIPalette.celadon)
                     .textSelection(.enabled)
-                Text("签名注入工具与目标 App 相互隔离，读不到对方沙盒里的日志。要查看请用「沙盒APP应用」进到该 App 容器，按上面的路径打开 crash.log。")
+                Text("IPA签名工具与目标 App 相互隔离，读不到对方沙盒里的日志。要查看请用「沙盒APP应用」进到该 App 容器，按上面的路径打开 crash.log。")
                     .font(.system(size: 11))
                     .foregroundStyle(SIPalette.secondary)
                     .fixedSize(horizontal: false, vertical: true)

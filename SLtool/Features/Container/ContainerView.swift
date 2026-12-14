@@ -5,6 +5,8 @@ import LocalAuthentication
 struct ContainerView: View {
     @ObservedObject private var manager = ContainerManager.shared
     @ObservedObject private var model = AppModel.shared
+    /// 订阅主题以驱动重绘（static SLTheme 不构成 SwiftUI 依赖）。
+    @EnvironmentObject private var theme: AppTheme
 
     @State private var showPicker = false
     @State private var error: String?
@@ -129,8 +131,9 @@ struct ContainerView: View {
             .animation(.snappy(duration: 0.3), value: manager.apps.map(\.folder))
             .animation(.snappy(duration: 0.28), value: manager.sortOrder)
             .animation(.snappy(duration: 0.28), value: layout)
-            .background(SLTheme.background)
-            .navigationTitle("App")
+            .slPageBackground()
+            .tint(theme.accent)
+            .navigationTitle("容器")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索")
             .overlay { importOverlay }
             .overlay(alignment: .top) { toastView }

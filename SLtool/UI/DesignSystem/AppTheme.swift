@@ -16,8 +16,8 @@ final class AppTheme: ObservableObject {
 
     /// 默认强调色：签名注入的松绿。
     static let defaultAccentHex = "2E6B54"
-    /// 默认底色：签名注入的纸感暖白。
-    static let defaultBackgroundHex = "F5F4EF"
+    /// 默认底色：LCSign 项目页的纸感暖白（截图像素采样 #F5F2ED）。
+    static let defaultBackgroundHex = "F5F2ED"
 
     private let accentKey = "app.theme.accentHex"
     private let backgroundKey = "app.theme.backgroundHex"
@@ -28,8 +28,16 @@ final class AppTheme: ObservableObject {
     @Published var backgroundHex: String {
         didSet { UserDefaults.standard.set(backgroundHex, forKey: backgroundKey) }
     }
+    /// 自定义背景图片（nil 表示用纯色底色）。图片落在 Documents，不进 UserDefaults。
+    @Published private(set) var backgroundImage: UIImage?
     /// 每次改色自增，供根视图强制重建整棵视图树。
     @Published private(set) var revision: Int = 0
+
+    private let backgroundImageName = "app_theme_background.jpg"
+    private var backgroundImageURL: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(backgroundImageName)
+    }
 
     private init() {
         let ud = UserDefaults.standard
@@ -37,6 +45,10 @@ final class AppTheme: ObservableObject {
         let storedBg = ud.string(forKey: "app.theme.backgroundHex") ?? ""
         accentHex = Self.validHex(storedAccent) ? storedAccent.uppercased() : Self.defaultAccentHex
         backgroundHex = Self.validHex(storedBg) ? storedBg.uppercased() : Self.defaultBackgroundHex
+        // 冷启动恢复背景图片（本地文件，同步读取很快）
+        if let url = backgroundImageURL, let img = UIImage(contentsOfFile: url.path) {
+            backgroundImage = img
+        }
     }
 
     /// 修改强调色并触发全局刷新（无效 hex 直接忽略）。
@@ -49,31 +61,85 @@ final class AppTheme: ObservableObject {
         revision += 1
     }
 
-    /// 修改底色并触发全局刷新。
+    /// 修改底色并触发全局刷新。设纯色时会自动移除图片背景。
     func setBackground(_ hex: String) {
         let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "#", with: "")
             .uppercased()
-        guard Self.validHex(clean), clean != backgroundHex else { return }
+        guard Self.validHex(clean) else { return }
+        let changed = clean != backgroundHex || backgroundImage != nil
         backgroundHex = clean
-        revision += 1
+        if backgroundImage != nil { clearBackgroundImage() }
+        if changed { revision += 1 }
     }
 
-    /// 恢复默认（强调色 + 底色一起）。
+    /// 仅恢复默认强调色（底色 / 图片背景保持不变）。
+    func resetAccent() {
+        setAccent(Self.defaultAccentHex)
+    }
+
+    /// 恢复默认（强调色 + 底色 + 图片背景一起）。
     func reset() {
         accentHex = Self.defaultAccentHex
         backgroundHex = Self.defaultBackgroundHex
+        clearBackgroundImage()
         revision += 1
+    }
+
+    // MARK: - 图片背景
+
+    /// 设置自定义背景图片（压缩为 jpeg 落盘）。传 nil 清除。
+    func setBackgroundImage(_ image: UIImage?) {
+        guard let url = backgroundImageURL else { return }
+        if let image, let data = image.jpegData(compressionQuality: 0.82) {
+            try? data.write(to: url, options: .atomic)
+            backgroundImage = image
+        } else {
+            try? FileManager.default.removeItem(at: url)
+            backgroundImage = nil
+        }
+        revision += 1
+    }
+
+    /// 清除图片背景，回到纯色底色。
+    func clearBackgroundImage() {
+        guard let url = backgroundImageURL else { return }
+        try? FileManager.default.removeItem(at: url)
+        if backgroundImage != nil {
+            backgroundImage = nil
+            revision += 1
+        }
     }
 
     /// 预设强调色（与图1一致：默认松绿 / 黑 / 蓝 / 绿 / 黄 / 红）。
     static let presets: [String] = [
         defaultAccentHex, "000000", "2F6FDB", "34A853", "F5B400", "E5484D"
     ]
-    /// 预设底色（纸色系）。
-    static let backgroundPresets: [String] = [
-        defaultBackgroundHex, "FFFFFF", "EEF1F4", "E8EDE9", "F2EBE3", "1C1C1E"
+
+    /// 内置协调底色（新增一套低饱和、互相搭的配色，默认仍是 f5f4ef 纸色）。
+    /// 只在这里挑选，避免用户自定义乱配导致整体不协调。
+    struct BackgroundPreset: Identifiable, Hashable {
+        let hex: String
+        let name: String
+        var id: String { hex }
+    }
+    static let backgroundPresets: [BackgroundPreset] = [
+        .init(hex: defaultBackgroundHex, name: "LCSign 纸色"), // 默认：截图采样 #F5F2ED
+        .init(hex: "F5F4EF", name: "暖白纸"),
+        .init(hex: "FFFFFF", name: "纯白"),
+        .init(hex: "F2F4F6", name: "雾灰"),
+        .init(hex: "E8EDE9", name: "青瓷"),
+        .init(hex: "F2EBE3", name: "暖杏"),
+        .init(hex: "EDE8F0", name: "淡紫"),
+        .init(hex: "E6EDF2", name: "远山蓝"),
+        .init(hex: "1C1C1E", name: "墨黑"),
     ]
+
+    /// 图片背景上的文字遮罩：让任意图片都能保证内容可读。
+    /// 浅色主题用白色蒙版，深色主题用黑色蒙版。
+    var imageScrim: Color {
+        Self.isLight(backgroundHex) ? Color.white.opacity(0.72) : Color.black.opacity(0.55)
+    }
 
     static func validHex(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)

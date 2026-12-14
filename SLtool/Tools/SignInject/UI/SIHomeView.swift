@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 struct SIHomeView: View {
     @StateObject private var workspace = SIWorkspace.shared
     @StateObject private var signer = SISigner.shared
+    /// 订阅主题：SIPalette 派生自 AppTheme，读一次 theme.accent 建立刷新链。
+    @EnvironmentObject private var theme: AppTheme
 
     /// 当前分类。
     @State private var activeTab: HomeTab = .projects
@@ -51,11 +53,15 @@ struct SIHomeView: View {
 
     private enum NavRoute: Identifiable, Hashable {
         case storage
+        case certificate
+        case project(UUID)
         case browse(URL, String)
 
         var id: String {
             switch self {
             case .storage: return "storage"
+            case .certificate: return "certificate"
+            case .project(let id): return "project-" + id.uuidString
             case .browse(let url, _): return "browse-" + url.path
             }
         }
@@ -93,8 +99,9 @@ struct SIHomeView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
-        .background(SIPalette.paper.ignoresSafeArea())
-        .navigationTitle("项目")
+        .slPageBackground()
+        .tint(theme.accent)
+        .navigationTitle("IPA签名")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
@@ -182,6 +189,10 @@ struct SIHomeView: View {
             switch route {
             case .storage:
                 SIStorageView()
+            case .certificate:
+                SICertificateView()
+            case .project(let id):
+                SIProjectView(projectID: id)
             case .browse(let url, let title):
                 SLFileBrowserView(root: SIPaths.root, title: title, initialURL: url)
             }
@@ -314,9 +325,11 @@ struct SIHomeView: View {
     }
 
     /// 普通模式下的项目行：点击进入详情，左滑 重命名 / 复制路径 / 删除。
+    /// 用 Button + navigationDestination 而非 List 里的 NavigationLink：
+    /// 后者会额外带一个系统 disclosure 箭头，和卡片里手写的 chevron 叠成两个 ">"。
     private func projectNavRow(_ project: SIProject) -> some View {
-        NavigationLink {
-            SIProjectView(projectID: project.id)
+        Button {
+            navRoute = .project(project.id)
         } label: {
             projectCard(project)
         }
@@ -516,9 +529,10 @@ struct SIHomeView: View {
     }
 
     /// 已打包单行：点击进入详情，左滑 分享 / 复制路径 / 删除产物。
+    /// 同样用 Button + navigationDestination，避免系统箭头与手写箭头重复。
     private func packedNavRow(_ project: SIProject) -> some View {
-        NavigationLink {
-            SIProjectView(projectID: project.id)
+        Button {
+            navRoute = .project(project.id)
         } label: {
             signedRow(project)
         }
@@ -608,8 +622,8 @@ struct SIHomeView: View {
     private var libraryRow: some View {
         VStack(alignment: .leading, spacing: 10) {
             SISection(title: "签名资产")
-            NavigationLink {
-                SICertificateView()
+            Button {
+                navRoute = .certificate
             } label: {
                 HStack(spacing: 12) {
                     ZStack {
@@ -891,7 +905,7 @@ struct SIHomeView: View {
 
     private var helpSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("签名注入 · 使用说明")
+            Text("IPA签名 · 使用说明")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(SIPalette.ink)
             helpLine("1", "导入 IPA", "点 + 或把 IPA 从「文件」App 分享进来，每个 IPA 是一个独立项目。")

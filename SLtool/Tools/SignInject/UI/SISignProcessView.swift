@@ -59,7 +59,7 @@ struct SISignProcessView: View {
                 logList
                 bottomBar
             }
-            .background(SIPalette.paper.ignoresSafeArea())
+            .slPageBackground()
             .navigationTitle(finished ? "已完成" : (failed ? "签名失败" : "签名中"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.light, for: .navigationBar)

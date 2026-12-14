@@ -3,6 +3,8 @@ import SideSign
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
+    /// 订阅主题以驱动重绘（static SLTheme 不构成 SwiftUI 依赖）。
+    @EnvironmentObject private var theme: AppTheme
     /// 「账号」标题右侧的添加账号按钮：直接拉起登录，登录后自动存入保险库。
     @State private var showSignIn = false
     /// 沙盒访问日志弹窗：状态放在稳定的根视图，避免 List cell 重建导致弹出后自动关闭。
@@ -23,7 +25,8 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(SLTheme.background)
+            .slPageBackground()
+            .tint(theme.accent)
             .navigationTitle("设置")
             .sheet(isPresented: $showSignIn) { SignInView() }
             .sheet(isPresented: $showSandboxLog) { SandboxAccessLogView() }
@@ -90,16 +93,16 @@ struct SettingsView: View {
         }
     }
 
-    /// 软件主题：全局强调色 / 底色 / 应用图标，一处设置全局生效。
+    /// 软件主题：归入「外观设置」分类，全局强调色 / 底色 / 图片背景 / 应用图标一处设置全局生效。
     private var themeSection: some View {
-        Section {
+        Section("外观设置") {
             NavigationLink {
                 ThemeSettingsView()
             } label: {
                 SLRow(icon: "paintbrush.fill",
-                      tint: SLTheme.accent,
+                      tint: theme.accent,
                       title: "软件主题",
-                      subtitle: "强调色、底色与应用图标（全局生效）")
+                      subtitle: "强调色、底色、图片背景与应用图标（全局生效）")
             }
         }
     }

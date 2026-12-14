@@ -60,7 +60,7 @@ struct SIStorageView: View {
             .padding(.top, 12)
             .padding(.bottom, 110)
         }
-        .background(SIPalette.paper.ignoresSafeArea())
+        .slPageBackground()
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
@@ -92,7 +92,7 @@ struct SIStorageView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(SIPalette.secondary)
             }
-            Text("全部位于签名注入自己的目录，不影响 SLtool 的账号与「我的应用」。")
+            Text("全部位于 IPA签名自己的目录，不影响 SLtool 的账号与「应用」。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(SIPalette.tertiary)
                 .fixedSize(horizontal: false, vertical: true)

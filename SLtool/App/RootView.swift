@@ -7,8 +7,8 @@ enum RootTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .apps: return "我的应用"
-        case .container: return "APP"
+        case .apps: return "应用"
+        case .container: return "容器"
         case .store: return "商店"
         case .tools: return "工具"
         case .settings: return "设置"
@@ -31,7 +31,7 @@ struct RootView: View {
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.scenePhase) private var scenePhase
     /// 记住上次停留的页签。容器启动必然会让进程重启一次，若不记住，
-    /// 用户点完「运行」再回来会莫名其妙落在「我的应用」页 —— 看起来就像
+    /// 用户点完「运行」再回来会莫名其妙落在「应用」页 —— 看起来就像
     /// 「点启动之后被跳转到了另一个页面」。
     @AppStorage("root.tab") private var tabRaw: String = RootTab.apps.rawValue
     @State private var tab: RootTab = .apps
@@ -79,8 +79,8 @@ struct RootView: View {
             }
         }
         .onAppear {
-            // guest 启动失败后进程被系统重拉，默认落在「我的应用」页。
-            // 检测到失败标记就自动切回 APP 页，让 ContainerView 显示 LiveContainer 返回的具体错误。
+            // guest 启动失败后进程被系统重拉，默认落在「应用」页。
+            // 检测到失败标记就自动切回「容器」页，让 ContainerView 显示 LiveContainer 返回的具体错误。
             if SLContainerRuntime.guestLaunchDidFail() {
                 tab = .container
             }
@@ -180,7 +180,7 @@ struct RootView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("解决：连接 LocalDevVPN 隧道后，到「我的应用 → 续签自身」续签一次即可。续签会用同一张证书重装 SLtool，自动把两边对齐，比重签更快。")
+                    Text("解决：连接 LocalDevVPN 隧道后，到「应用 → 续签自身」续签一次即可。续签会用同一张证书重装 SLtool，自动把两边对齐，比重签更快。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

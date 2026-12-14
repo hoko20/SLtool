@@ -4,6 +4,9 @@ import SwiftUI
 /// 每个工具的实现放在 `SLtool/Tools/<工具名>/`，共用能力放在 `SLtool/Core/FileKit/`，
 /// 这样宿主需要文件管理、查看编辑或 Wi-Fi 共享时可以直接调用，不用复制代码。
 struct ToolsView: View {
+    /// 订阅主题以驱动重绘（static SLTheme 不构成 SwiftUI 依赖）。
+    @EnvironmentObject private var theme: AppTheme
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -12,7 +15,8 @@ struct ToolsView: View {
                 }
                 .padding(18)
             }
-            .background(SLTheme.background)
+            .slPageBackground()
+            .tint(theme.accent)
             .navigationTitle("工具")
         }
     }
@@ -72,7 +76,7 @@ private struct SignInjectToolCard: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
-                        Text("签名注入")
+                        Text("IPA签名")
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }

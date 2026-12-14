@@ -41,7 +41,7 @@ struct SICertificateView: View {
             .padding(.top, 12)
             .padding(.bottom, 30)
         }
-        .background(SIPalette.paper.ignoresSafeArea())
+        .slPageBackground()
         .navigationTitle("签名证书")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
@@ -521,7 +521,7 @@ struct SICertificateView: View {
                 }
                 .padding(16)
             }
-            .background(SIPalette.paper.ignoresSafeArea())
+            .slPageBackground()
             .navigationTitle("证书详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.light, for: .navigationBar)
