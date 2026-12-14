@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 /// 项目详情：LCSign 式单页长卡片流。
 /// 项目头 → 输出 → 已注入插件 → 项目配置 → 签名证书 → 主二进制信息，
-/// 底部固定「修改并打包 / 签名并安装」。所有控件都对应真实能力，不放假入口。
+/// 底部固定「打包签名」（完成后在过程页安装）。所有控件都对应真实能力，不放假入口。
 struct SIProjectView: View {
     let projectID: UUID
     @StateObject private var workspace = SIWorkspace.shared
@@ -15,10 +15,7 @@ struct SIProjectView: View {
     @State private var showEdit = false
     @State private var infoExpanded = false
     @State private var showCrashInfo = false
-    @State private var confirmSign = false
-    @State private var confirmInstall = false
     @State private var showProcess = false
-    @State private var processKind: SISignProcessKind = .sign
     @State private var toast: String?
     @State private var showMinOSAlert = false
     @State private var editMinOS = ""
@@ -119,8 +116,8 @@ struct SIProjectView: View {
         }
         .sheet(isPresented: $showDylibFileManager) {
             NavigationStack {
-                SLFileBrowserView(root: AppPaths.documents,
-                                  title: "选择插件文件",
+                SLFileBrowserView(root: SIPaths.root,
+                                  title: "工作文件 · 选择插件",
                                   onClose: { showDylibFileManager = false },
                                   onPickFile: { url in
                                       showDylibFileManager = false
@@ -133,8 +130,9 @@ struct SIProjectView: View {
         .sheet(isPresented: $showEdit) { editSheet }
         .fullScreenCover(isPresented: $showProcess) {
             if let project {
-                SISignProcessView(signer: signer, workspace: workspace, project: project,
-                                  kind: processKind) { showProcess = false }
+                SISignProcessView(signer: signer, workspace: workspace, project: project) {
+                    showProcess = false
+                }
             }
         }
         .alert("最低系统版本", isPresented: $showMinOSAlert) {
@@ -149,7 +147,6 @@ struct SIProjectView: View {
             Text("填写应用声明的最低 iOS 版本。留空则保持原始值。")
         }
         .overlay(alignment: .top) { toastView }
-        .overlay { confirmOverlay }
     }
 
     // MARK: - 主体
@@ -615,7 +612,9 @@ struct SIProjectView: View {
         }
     }
 
-    /// 证书选择列表：首项「仅修改配置不签名」，然后「自动匹配」与各证书，选中打勾。
+    /// 证书选择列表：首项「仅修改配置不签名」，其后直接列出证书，点击即用该证书签名。
+    /// 已移除「自动匹配证书」与「描述文件」两行（显示意义不大）：描述文件由引擎按包名自动匹配，
+    /// 这里不再单独暴露；选中证书即明确指定 certificateID。
     private func certList(_ project: SIProject) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             signOptionRow(icon: "slider.horizontal.3",
@@ -625,48 +624,25 @@ struct SIProjectView: View {
                 update { $0.configOnlyNoSign = true }
             }
 
-            signOptionRow(icon: "sparkles",
-                          title: "自动匹配证书",
-                          subtitle: "由签名引擎按 Bundle ID 选证书与描述文件",
-                          selected: !project.configOnlyNoSign && project.certificateID == nil) {
-                update { p in p.configOnlyNoSign = false; p.certificateID = nil }
-            }
-
-            ForEach(workspace.index.certificates) { cert in
-                signOptionRow(icon: "key.fill",
-                              title: cert.teamName.isEmpty ? cert.subject : cert.teamName,
-                              subtitle: "\(cert.subject) · \(SICertificate.dateText(cert.expiry))",
-                              selected: !project.configOnlyNoSign && project.certificateID == cert.id) {
-                    update { p in p.configOnlyNoSign = false; p.certificateID = cert.id }
-                }
-            }
-
-            // 描述文件：独立一行，避免与证书行都显示「自动匹配」造成重复
-            if !project.configOnlyNoSign && !workspace.index.profiles.isEmpty {
+            if workspace.index.certificates.isEmpty {
                 HStack(spacing: 8) {
-                    Image(systemName: "doc.badge.gearshape.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(SIPalette.secondary)
-                        .frame(width: 18)
-                    Text("描述文件")
+                    Image(systemName: "key.fill")
                         .font(.system(size: 12))
+                        .foregroundStyle(SIPalette.tertiary)
+                    Text("还没有证书，点右上「管理」导入 .p12")
+                        .font(.system(size: 11))
                         .foregroundStyle(SIPalette.secondary)
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { project.profileID?.uuidString ?? "" },
-                        set: { v in update { $0.profileID = UUID(uuidString: v) } }
-                    )) {
-                        Text("自动匹配").tag("")
-                        ForEach(workspace.index.profiles) { profile in
-                            Text(profile.name).tag(profile.id.uuidString)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .font(.system(size: 11.5))
-                    .tint(SIPalette.celadon)
                 }
-                .padding(.vertical, 8)
-                .overlay(alignment: .top) { Rectangle().fill(SIPalette.hairline).frame(height: 0.6) }
+                .padding(.vertical, 10)
+            } else {
+                ForEach(workspace.index.certificates) { cert in
+                    signOptionRow(icon: "key.fill",
+                                  title: cert.teamName.isEmpty ? cert.subject : cert.teamName,
+                                  subtitle: "\(cert.subject) · \(SICertificate.dateText(cert.expiry))",
+                                  selected: !project.configOnlyNoSign && project.certificateID == cert.id) {
+                        update { p in p.configOnlyNoSign = false; p.certificateID = cert.id }
+                    }
+                }
             }
         }
         .padding(11)
@@ -851,14 +827,13 @@ struct SIProjectView: View {
     private func bottomBar(_ project: SIProject) -> some View {
         let isTipa = project.effectiveExportFormat == .tipa
         let configOnly = project.configOnlyNoSign
-        // 主按钮文案随模式变化：正常签名走「签名并安装」，免签走「打包」，仅改配置走「仅修改配置」
-        let title = isTipa ? "打包 TIPA" : (configOnly ? "仅修改配置（不签名）" : "签名并安装")
+        // 统一为「打包签名」：只做改写 + 注入 + 签名 + 打包，不再直接安装。
+        // 打包完成后在过程页底部点「安装」即可（图2/图3）。免签/仅配置保持各自文案。
+        let title = isTipa ? "打包 TIPA" : (configOnly ? "仅修改配置（不签名）" : "打包签名")
         let symbol = isTipa ? "shippingbox" : (configOnly ? "slider.horizontal.3" : "signature")
-        let installFlow = !isTipa && !configOnly
-        // 主按钮即「签名并安装」，已含安装；去掉旁边重复的「只签名不安装」下载图标。
         return SIBottomBar {
             SIPrimaryButton(title: title, systemImage: symbol, loading: signer.running) {
-                if installFlow { confirmInstall = true } else { confirmSign = true }
+                showProcess = true
             }
         }
     }
@@ -972,34 +947,7 @@ struct SIProjectView: View {
         .presentationDetents([.medium])
     }
 
-    // MARK: - 确认弹层
-
-    @ViewBuilder
-    private var confirmOverlay: some View {
-        if confirmSign {
-            let isTipa = project?.effectiveExportFormat == .tipa
-            let configOnly = project?.configOnlyNoSign == true
-            SLConfirmDialog(title: isTipa ? "打包 TIPA？" : (configOnly ? "仅修改配置？" : "签名打包？"),
-                            message: isTipa
-                                ? "按当前配置改写并装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，导出免签 TIPA（供越狱 / TrollStore 使用，不走签名）。"
-                                : (configOnly
-                                   ? "按当前配置改写并装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，导出未签名 IPA（不签名、不安装，需自行签名）。"
-                                   : "会按当前配置改写 Info.plist、装配 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件，然后签名成 IPA。"),
-                            confirmTitle: "开始") {
-                confirmSign = false
-                processKind = .sign
-                showProcess = true
-            } onCancel: { confirmSign = false }
-        } else if confirmInstall {
-            SLConfirmDialog(title: "签名并安装？",
-                            message: "按当前配置改写并签名 \(project?.dylibs.filter { $0.enabled }.count ?? 0) 个插件后，直接传输到设备。需要 LocalDevVPN 隧道已连接、配对文件已导入。",
-                            confirmTitle: "安装") {
-                confirmInstall = false
-                processKind = .install
-                showProcess = true
-            } onCancel: { confirmInstall = false }
-        }
-    }
+    // MARK: - 提示
 
     private var toastView: some View {
         Group {

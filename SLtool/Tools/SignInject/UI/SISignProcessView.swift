@@ -1,20 +1,26 @@
 import SwiftUI
 
-/// 过程页执行方式：仅签名打包 / 签名并安装。
-enum SISignProcessKind { case sign, install }
-
 /// 签名过程页（对齐 LCSign「已完成」页）：实时展示结构化日志，
-/// 完成后提供分享 IPA / 安装到设备。由项目页「签名并安装 / 签名打包」拉起。
+/// 完成后提供分享 IPA / 安装到设备。由项目页「打包签名」拉起。
 struct SISignProcessView: View {
     @ObservedObject var signer: SISigner
     @ObservedObject var workspace: SIWorkspace
     let project: SIProject
-    let kind: SISignProcessKind
     let onClose: () -> Void
 
     @State private var toast: String?
     @State private var installing = false
     @State private var started = false
+    /// 本次任务的最终结果。用本地状态而非 signer.errorText / lastSignedAt：
+    /// errorText 会被其它页面（项目页 toast 的自动清除）改写，lastSignedAt 是上一次成功的旧值，
+    /// 两者都会让「失败页」在几秒后误翻成「已完成」。结果只由本次 start() 决定。
+    @State private var runResult: RunResult = .running
+
+    private enum RunResult {
+        case running
+        case success
+        case failure(String)
+    }
 
     /// 实时项目：签名完成后 workspace 会更新 lastOutputIPA/lastSignedAt，必须用实时值而非进入时的快照。
     private var liveProject: SIProject? { workspace.index.projects.first { $0.id == project.id } }
@@ -25,8 +31,12 @@ struct SISignProcessView: View {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    private var finished: Bool { !signer.running && signer.errorText == nil && liveProject?.lastSignedAt != nil }
-    private var failed: Bool { !signer.running && signer.errorText != nil }
+    private var finished: Bool { if case .success = runResult { return true } return false }
+    private var failed: Bool { if case .failure = runResult { return true } return false }
+    private var failureMessage: String {
+        if case .failure(let msg) = runResult { return msg }
+        return ""
+    }
 
     /// 六步进度：unpack/configure/inject/sign/package/install。
     private var progress: Double {
@@ -67,15 +77,16 @@ struct SISignProcessView: View {
 
     private func start() async {
         do {
-            switch kind {
-            case .sign:
-                _ = try await signer.sign(project: project, workspace: workspace)
-            case .install:
-                try await signer.signAndInstall(project: project, workspace: workspace)
-            }
+            _ = try await signer.sign(project: project, workspace: workspace)
+            runResult = .success
         } catch {
-            signer.errorText = error.localizedDescription
+            runResult = .failure(Self.friendly(error))
         }
+    }
+
+    private static func friendly(_ error: Error) -> String {
+        if let e = error as? LocalizedError, let desc = e.errorDescription { return desc }
+        return error.localizedDescription
     }
 
     // MARK: - 结果卡
@@ -94,7 +105,13 @@ struct SISignProcessView: View {
                     Text(failed ? "签名失败" : (finished ? "完成" : signer.detail))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(SIPalette.ink)
-                    if let name = outputURL?.lastPathComponent {
+                    if failed {
+                        Text(failureMessage)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(SIPalette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    } else if let name = outputURL?.lastPathComponent {
                         Text(name)
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(SIPalette.secondary)
@@ -195,7 +212,7 @@ struct SISignProcessView: View {
                             ProgressView().controlSize(.small).tint(.white)
                         }
                         Image(systemName: "square.and.arrow.down.on.square")
-                        Text(kind == .install ? "再次安装" : "安装")
+                        Text("安装")
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
@@ -207,9 +224,9 @@ struct SISignProcessView: View {
                 .disabled(installing || !finished)
                 .opacity(finished ? 1 : 0.5)
             } else {
-                Text(failed ? "查看上方错误原因，修正后重试" : "正在生成产物…")
+                Text(failed ? "失败原因见上方日志，修正后重试" : "正在生成产物…")
                     .font(.system(size: 12))
-                    .foregroundStyle(SIPalette.secondary)
+                    .foregroundStyle(failed ? SIPalette.danger : SIPalette.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             }
@@ -242,6 +259,15 @@ struct SISignProcessView: View {
                     .task(id: toast) {
                         try? await Task.sleep(nanoseconds: 1_800_000_000)
                         withAnimation { self.toast = nil }
+                    }
+            } else if let error = signer.errorText {
+                // 安装失败等后续动作的错误在这里呈现（签名本身失败已在结果卡与日志显示）
+                SLToast(text: error, style: .danger)
+                    .padding(.horizontal, 16).padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: error) {
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        withAnimation { signer.errorText = nil }
                     }
             }
         }

@@ -394,6 +394,21 @@ enum SIPaths {
     }
 }
 
+// MARK: - 工作文件区
+
+/// 首页「工作文件区」展示的一个条目：签名注入独立目录下的子文件夹或索引文件。
+struct SIWorkFolder: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let icon: String
+    let url: URL
+    let isDirectory: Bool
+    let byteCount: Int64
+    let fileCount: Int
+    let modifiedAt: Date?
+}
+
 // MARK: - 错误与失败
 
 enum SIError: LocalizedError {

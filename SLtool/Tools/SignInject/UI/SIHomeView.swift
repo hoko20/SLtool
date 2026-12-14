@@ -19,6 +19,9 @@ struct SIHomeView: View {
     @State private var selectedProjects: Set<UUID> = []
     @State private var reorderMode = false
     @State private var showStorage = false
+    @State private var showWorkBrowser = false
+    @State private var workBrowserURL: URL = SIPaths.root
+    @State private var workFolders: [SIWorkFolder] = []
     @State private var storageTotal: Int64 = 0
     @State private var storageCleanable: Int64 = 0
     @State private var toast: String?
@@ -39,6 +42,7 @@ struct SIHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 libraryRow
+                workFilesSection
                 projectSection
                 signedSection
             }
@@ -115,13 +119,22 @@ struct SIHomeView: View {
         }
         .sheet(isPresented: $showIPAFileManager) {
             NavigationStack {
-                SLFileBrowserView(root: AppPaths.documents,
-                                  title: "选择 IPA 文件",
+                SLFileBrowserView(root: SIPaths.root,
+                                  title: "工作文件 · 选择 IPA",
                                   onClose: { showIPAFileManager = false },
                                   onPickFile: { url in
                                       showIPAFileManager = false
                                       Task { await importIPA(url) }
                                   })
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showWorkBrowser) {
+            NavigationStack {
+                SLFileBrowserView(root: SIPaths.root,
+                                  title: "工作文件",
+                                  initialURL: workBrowserURL,
+                                  onClose: { showWorkBrowser = false })
             }
             .ignoresSafeArea()
         }
@@ -138,6 +151,7 @@ struct SIHomeView: View {
         .onAppear {
             SIWorkspace.cleanWork()
             refreshStorageSummary()
+            workFolders = workspace.workFolders()
         }
     }
 
@@ -244,6 +258,97 @@ struct SIHomeView: View {
 
     private func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    // MARK: - 工作文件区
+
+    /// 展示签名注入自己的目录（Documents/SignInject）下的文件夹与索引文件。
+    /// 点整行进入文件浏览器并定位到该目录；左滑可打开 / 分享 / 复制路径。
+    private var workFilesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SISection(title: "工作文件区", subtitle: "\(workFolders.count)")
+                Spacer()
+                Button { openWorkBrowser(SIPaths.root) } label: {
+                    Text("打开目录").font(.system(size: 12, weight: .medium)).foregroundStyle(SIPalette.celadon)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if workFolders.isEmpty {
+                SICard(padding: 14) {
+                    Text("还没有工作目录。导入一个 IPA 后会自动创建。")
+                        .font(.system(size: 11.5)).foregroundStyle(SIPalette.secondary)
+                }
+            } else {
+                ForEach(workFolders) { item in
+                    workFolderRow(item)
+                }
+            }
+        }
+    }
+
+    private func workFolderRow(_ item: SIWorkFolder) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous).fill(SIPalette.celadonSoft)
+                Image(systemName: item.icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SIPalette.celadon)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(SIPalette.ink)
+                Text(item.subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(SIPalette.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text("\(item.fileCount) 个文件").font(.system(size: 10)).foregroundStyle(SIPalette.tertiary)
+                    Text(formatBytes(item.byteCount)).font(.system(size: 10, design: .monospaced)).foregroundStyle(SIPalette.tertiary)
+                    if let at = item.modifiedAt {
+                        Text(dateText(at)).font(.system(size: 10)).foregroundStyle(SIPalette.tertiary)
+                    }
+                }
+            }
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(SIPalette.tertiary)
+        }
+        .padding(13)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
+        .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
+        .contentShape(Rectangle())
+        .onTapGesture { openWorkBrowser(item.url) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button { shareWorkItem(item) } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }.tint(SIPalette.celadon)
+            Button { copyPath(item.url) } label: {
+                Label("复制路径", systemImage: "doc.on.doc")
+            }.tint(SIPalette.info)
+        }
+    }
+
+    private func openWorkBrowser(_ url: URL) {
+        workBrowserURL = url
+        showWorkBrowser = true
+    }
+
+    private func shareWorkItem(_ item: SIWorkFolder) {
+        guard item.isDirectory || FileManager.default.fileExists(atPath: item.url.path) else { return }
+        let copies = SLShareExport.prepare([item.url])
+        SLSharePresenter.present(SLShareItem(copies, cleanup: { SLShareExport.clean(copies) }))
+    }
+
+    private func copyPath(_ url: URL) {
+        UIPasteboard.general.string = url.path
+        withAnimation { toast = "已复制路径" }
     }
 
     // MARK: - 项目列表
@@ -661,7 +766,7 @@ struct SIHomeView: View {
             helpLine("1", "导入 IPA", "点 + 或把 IPA 从「文件」App 分享进来，每个 IPA 是一个独立项目。")
             helpLine("2", "配置", "在详情页改名称 / 包名 / 图标，选导入的 P12 + 描述文件（企业证书优先）。")
             helpLine("3", "注入", "添加 .dylib 或 zip/deb 包；LoadControl 支持开关、排序与崩溃自愈。")
-            helpLine("4", "签名", "底部「修改并打包」生成 IPA，或直接签名并安装到设备。")
+            helpLine("4", "打包与安装", "底部「打包签名」生成 IPA；完成后在过程页点「安装」发送到设备，或返回首页分享。")
             Text("工具与 SLtool 自身的账号、证书、应用数据完全隔离。Bundle ID 需匹配描述文件的 App ID，或用通配描述文件。")
                 .font(.system(size: 11))
                 .foregroundStyle(SIPalette.secondary)

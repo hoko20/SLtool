@@ -40,15 +40,13 @@ final class SISigner: ObservableObject {
         } catch {
             let text = Self.friendly(error)
             errorText = text
+            // 失败原因必须进入结构化日志：过程页只读 logs，若只写 errorText，
+            // 用户会在失败页看到日志停在最后一步（如「证书」）却不知道为何失败。
+            log(.system, "签名失败：\(text)")
             workspace.updateProject({ $0.lastError = text }, id: project.id)
+            LogStore.shared.error("[SignInject] 签名失败 \(project.effectiveName)：\(text)")
             throw SIError.message(text)
         }
-    }
-
-    /// 签名后安装到设备。复用 SLtool 的配对文件与本地隧道（只读）。
-    func signAndInstall(project: SIProject, workspace: SIWorkspace) async throws {
-        let ipa = try await sign(project: project, workspace: workspace)
-        try await installIPA(ipa, bundleID: project.effectiveBundleID)
     }
 
     /// 把一个已签好的 IPA 安装到设备。供签名过程页完成后单独点「安装」复用。
@@ -214,12 +212,22 @@ final class SISigner: ObservableObject {
         }
         log(.signer, "证书 \(cert.teamName.isEmpty ? cert.subject : cert.teamName)")
 
+        guard FileManager.default.fileExists(atPath: SIPaths.p12(cert.p12File).path) else {
+            throw SIError.message("证书文件已丢失（可能清理过缓存），请重新导入 \(cert.name)")
+        }
+        log(.signer, "读取证书私钥…")
         let p12 = try await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: SIPaths.p12(cert.p12File))
         }.value
-        let keyStore = try await Task.detached(priority: .userInitiated) {
-            try KeyStore(p12Data: p12, password: cert.password)
-        }.value
+        let keyStore: KeyStore
+        do {
+            keyStore = try await Task.detached(priority: .userInitiated) {
+                try KeyStore(p12Data: p12, password: cert.password)
+            }.value
+        } catch {
+            throw SIError.message("证书私钥解密失败（密码不对或文件损坏）：\(error.localizedDescription)")
+        }
+        log(.signer, "私钥校验通过")
 
         let profileRecord: SIProfile
         if let id = project.profileID,
@@ -236,18 +244,32 @@ final class SISigner: ObservableObject {
         }
         log(.signer, "描述文件 \(profileRecord.name)")
 
+        guard FileManager.default.fileExists(atPath: SIPaths.profile(profileRecord.file).path) else {
+            throw SIError.message("描述文件已丢失（可能清理过缓存），请重新导入 \(profileRecord.name)")
+        }
         let profileData = try await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: SIPaths.profile(profileRecord.file))
         }.value
-        let profile = try await Task.detached(priority: .userInitiated) {
-            try ProvisioningProfile(data: profileData)
-        }.value
+        let profile: ProvisioningProfile
+        do {
+            profile = try await Task.detached(priority: .userInitiated) {
+                try ProvisioningProfile(data: profileData)
+            }.value
+        } catch {
+            throw SIError.message("描述文件解析失败：\(error.localizedDescription)")
+        }
+        log(.signer, "执行签名…")
 
         // 签名器只用 team.identifier 生成 entitlements 前缀（application-identifier /
         // com.apple.developer.team-identifier），type 不参与签名，取 organization 即可。
         let team = Team(identifier: cert.teamID, name: cert.teamName, type: .organization, account: nil)
         let signer = AppBundleSigner(team: team, keyStore: keyStore)
-        try await signer.signApp(at: appURL, provisioningProfiles: [profile])
+        do {
+            try await signer.signApp(at: appURL, provisioningProfiles: [profile])
+        } catch {
+            throw SIError.message("代码签名失败：\(error.localizedDescription)")
+        }
+        log(.signer, "代码签名完成")
         LogStore.shared.info("[SignInject] 使用导入证书 \(cert.serial) 签名")
     }
 
@@ -508,8 +530,8 @@ final class SISigner: ObservableObject {
     private func end() {
         entryBusy = false
         running = false
-        stage = .unpack
-        detail = ""
+        // 保留最后的 stage/detail，过程页据此定位失败发生在哪一步、渲染失败进度条。
+        // running=false 后首页 toast 不再展示，故不会造成误导。
     }
 
     private func advance(_ next: SIStage, _ text: String) {

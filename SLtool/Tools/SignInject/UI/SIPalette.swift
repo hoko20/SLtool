@@ -327,16 +327,15 @@ struct SIValueRow: View {
     }
 }
 
-/// 底部悬浮操作栏的承载容器（LCSign「修改并打包」那种圆角胶囊底栏）。
+/// 底部悬浮操作栏的承载容器（LCSign「修改并打包」那种底栏）。
+/// 背景用纸色而非纯白卡片：按钮直接浮在页面底色上，避免出现突兀的白色横条。
 struct SIBottomBar<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .background(
-                SIPalette.card.shadow(color: SIPalette.ink.opacity(0.10), radius: 14, x: 0, y: -3)
-            )
+            .background(SIPalette.paper)
             .overlay(Rectangle().fill(SIPalette.hairline).frame(height: 0.8), alignment: .top)
     }
 }

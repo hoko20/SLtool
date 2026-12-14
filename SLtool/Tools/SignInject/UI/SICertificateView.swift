@@ -9,6 +9,8 @@ struct SICertificateView: View {
     @State private var showFilePicker = false
     @State private var showFolderPicker = false
     @State private var showProfilePicker = false
+    @State private var showProfileManager = false
+    @State private var detailCert: SICertificate?
     @State private var pendingURLs: [URL] = []
     @State private var importContext = "导入证书"
     @State private var password = ""
@@ -27,7 +29,6 @@ struct SICertificateView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 certSection
-                profileSection
                 if let errorText {
                     Text(errorText)
                         .font(.system(size: 11))
@@ -53,7 +54,13 @@ struct SICertificateView: View {
                     Button { showFolderPicker = true } label: {
                         Label("导入文件夹", systemImage: "folder.badge.plus")
                     }
+                    Button { showProfilePicker = true } label: {
+                        Label("导入描述文件", systemImage: "doc.badge.gearshape")
+                    }
                     Divider()
+                    Button { showProfileManager = true } label: {
+                        Label("管理描述文件", systemImage: "doc.text.magnifyingglass")
+                    }
                     Button { prepareBackup() } label: {
                         Label("备份当前证书", systemImage: "square.and.arrow.up")
                     }
@@ -65,15 +72,12 @@ struct SICertificateView: View {
                         Label("刷新证书信息", systemImage: "arrow.triangle.2.circlepath")
                     }
                 } label: {
-                    ZStack {
-                        Circle().fill(SIPalette.card)
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(SIPalette.ink)
-                    }
-                    .frame(width: 34, height: 34)
-                    .shadow(color: SIPalette.ink.opacity(0.10), radius: 7, x: 0, y: 3)
-                    .overlay(Circle().stroke(SIPalette.hairline, lineWidth: 0.8))
+                    // 纯描边图标，与「项目」页工具栏一致，不套白色圆底
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(SIPalette.ink)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
             }
@@ -105,6 +109,8 @@ struct SICertificateView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showExportPicker) { exportPickerSheet }
+        .sheet(isPresented: $showProfileManager) { profileManagerSheet }
+        .sheet(item: $detailCert) { cert in certDetailSheet(cert) }
         .sheet(item: $renameCert) { cert in
             renameSheet(title: "重命名证书",
                         text: $renameText,
@@ -131,7 +137,8 @@ struct SICertificateView: View {
 
     private var certSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SISection(title: "签名证书", subtitle: "\(workspace.index.certificates.count)")
+            SISection(title: "签名证书",
+                      subtitle: "\(workspace.index.certificates.count) 张 · \(workspace.index.profiles.count) 份描述文件")
             if workspace.index.certificates.isEmpty {
                 emptyHint("还没有证书", "右上角 + 可导入 .p12 / .pfx、证书 zip 包或整个文件夹。")
             } else {
@@ -142,8 +149,15 @@ struct SICertificateView: View {
         }
     }
 
+    /// 与证书同团队的描述文件（按 teamID 匹配；没有同团队时退回全部，便于查看）。
+    private func profiles(for cert: SICertificate) -> [SIProfile] {
+        let matched = workspace.index.profiles.filter { $0.teamIdentifier == cert.teamID }
+        return matched.isEmpty ? workspace.index.profiles : matched
+    }
+
     private func certRow(_ cert: SICertificate) -> some View {
         let tone = expiryTone(cert.expiry)
+        let linked = profiles(for: cert)
         return HStack(spacing: 12) {
             ZStack {
                 Circle().fill(tone.color.opacity(0.14))
@@ -154,7 +168,7 @@ struct SICertificateView: View {
             .frame(width: 28, height: 28)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(cert.name)
+                Text(cert.teamName.isEmpty ? cert.subject : cert.teamName)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(SIPalette.ink)
                     .lineLimit(1)
@@ -163,13 +177,30 @@ struct SICertificateView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(SIPalette.secondary)
                     .lineLimit(1)
+                // 描述文件信息直接并入证书行（含剩余天数），不再单独列一段
+                if let first = linked.first {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 9))
+                        Text("\(first.name) · \(daysText(first.expiry))\(linked.count > 1 ? " +\(linked.count - 1)" : "")")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .font(.system(size: 10))
+                    .foregroundStyle(SIPalette.celadon)
+                }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { detailCert = cert }
 
             Spacer(minLength: 4)
 
             Circle().fill(tone.color).frame(width: 10, height: 10)
 
             Menu {
+                Button { detailCert = cert } label: {
+                    Label("查看详情", systemImage: "info.circle")
+                }
                 Button {
                     renameText = cert.name
                     renameCert = cert
@@ -200,29 +231,7 @@ struct SICertificateView: View {
         .shadow(color: SIPalette.ink.opacity(0.035), radius: 7, x: 0, y: 2)
     }
 
-    // MARK: - 描述文件列表
-
-    private var profileSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                SISection(title: "描述文件", subtitle: "\(workspace.index.profiles.count)")
-                Spacer()
-                Button { showProfilePicker = true } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(SIPalette.celadon)
-                }
-                .buttonStyle(.plain)
-            }
-            if workspace.index.profiles.isEmpty {
-                emptyHint("还没有描述文件", "可导入 .mobileprovision，zip 包内的描述文件会自动识别。")
-            } else {
-                ForEach(workspace.index.profiles) { profile in
-                    profileRow(profile)
-                }
-            }
-        }
-    }
+    // MARK: - 描述文件行（用于「管理描述文件」面板；主列表已并入证书行）
 
     private func profileRow(_ profile: SIProfile) -> some View {
         let tone = expiryTone(profile.expiry)
@@ -464,6 +473,139 @@ struct SICertificateView: View {
         }
         .padding(20)
         .background(SIPalette.card)
+    }
+
+    /// 证书详情：展示证书全部字段 + 同团队描述文件的全部信息（图6「点击查看所有信息」）。
+    private func certDetailSheet(_ cert: SICertificate) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(cert.teamName.isEmpty ? cert.subject : cert.teamName)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(SIPalette.ink)
+                        Text("\(daysText(cert.expiry)) · \(cert.isExpired ? "已过期" : "有效")")
+                            .font(.system(size: 12))
+                            .foregroundStyle(expiryTone(cert.expiry).color)
+                    }
+
+                    detailGroup("证书信息", [
+                        ("显示名称", cert.name),
+                        ("证书主题", cert.subject),
+                        ("团队名称", cert.teamName),
+                        ("Team ID", cert.teamID),
+                        ("序列号", cert.serial),
+                        ("到期时间", fullDateText(cert.expiry)),
+                        ("导入时间", fullDateText(cert.importedAt)),
+                        ("私钥文件", cert.p12File),
+                    ])
+
+                    let linked = profiles(for: cert)
+                    if linked.isEmpty {
+                        detailGroup("关联描述文件", [("状态", "暂无。可在右上 + 导入 .mobileprovision")])
+                    } else {
+                        ForEach(linked) { profile in
+                            detailGroup("描述文件：\(profile.name)", [
+                                ("名称", profile.name),
+                                ("Bundle ID", profile.bundleIdentifier + (profile.isWildcard ? "（通配）" : "")),
+                                ("Team ID", profile.teamIdentifier),
+                                ("团队名称", profile.teamName),
+                                ("设备数量", "\(profile.deviceCount)"),
+                                ("到期时间", fullDateText(profile.expiry)),
+                                ("剩余天数", daysText(profile.expiry)),
+                                ("导入时间", fullDateText(profile.importedAt)),
+                                ("文件", profile.file),
+                            ])
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(SIPalette.paper.ignoresSafeArea())
+            .navigationTitle("证书详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.light, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { detailCert = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func detailGroup(_ title: String, _ rows: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(SIPalette.celadonDeep)
+                .padding(.bottom, 6)
+            ForEach(Array(rows.indices), id: \.self) { i in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(rows[i].0)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SIPalette.secondary)
+                        .frame(width: 72, alignment: .leading)
+                    Text(rows[i].1)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(SIPalette.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 6)
+                .overlay(alignment: .bottom) {
+                    if i < rows.count - 1 { Rectangle().fill(SIPalette.hairline).frame(height: 0.6) }
+                }
+            }
+        }
+        .padding(12)
+        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
+    }
+
+    private func fullDateText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date)
+    }
+
+    /// 描述文件管理：重命名 / 删除 / 导入，主列表已并入证书行，这里集中管理。
+    private var profileManagerSheet: some View {
+        NavigationStack {
+            List {
+                if workspace.index.profiles.isEmpty {
+                    Text("还没有描述文件，可在右上 + 导入 .mobileprovision")
+                        .font(.system(size: 12))
+                        .foregroundStyle(SIPalette.secondary)
+                } else {
+                    ForEach(workspace.index.profiles) { profile in
+                        profileRow(profile)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .background(SIPalette.paper)
+            .navigationTitle("描述文件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.light, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showProfileManager = false
+                        showProfilePicker = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("完成") { showProfileManager = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private var exportPickerSheet: some View {
