@@ -182,16 +182,21 @@ struct SIStorageView: View {
         .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
     }
 
-    @ViewBuilder
     private func riskBadge(_ risk: SIStorageCategory.Risk) -> some View {
         let text: String
         let tone: SIPalette.Tone
         switch risk {
-        case .reobtainable: text = "可重新获取"; tone = .celadon
-        case .important: text = "重要"; tone = .warning
-        case .highRisk: text = "高风险"; tone = .danger
+        case .reobtainable:
+            text = "可重新获取"
+            tone = .celadon
+        case .important:
+            text = "重要"
+            tone = .warning
+        case .highRisk:
+            text = "高风险"
+            tone = .danger
         }
-        SIBadge(text: text, tone: tone)
+        return SIBadge(text: text, tone: tone)
     }
 
     private func fileRow(_ file: SIStorageFile) -> some View {
