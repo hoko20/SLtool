@@ -20,8 +20,11 @@ struct SLFileBrowserView: View {
     var enablesFavorite: Bool = false
     /// 目录选择模式：传了就在工具栏显示「选择此目录」，供替换文件等工具复用。
     var onPickDirectory: ((URL) -> Void)?
-    /// 文件选择模式：传了就只展示文件、点文件即回调并关闭，供「从文件管理器选择」导入复用。
+    /// 文件选择模式：传了就点文件即回调并关闭，供「从本地文件」导入复用。
     var onPickFile: ((URL) -> Void)?
+    /// 根目录白名单：仅在 root 层级显示这些名字的文件夹，隐藏其余同级目录与文件（进入子目录后不限制）。
+    /// 用于「选择 IPA」入口：只露出工作文件区的三个目录，不暴露证书 / 配置 / 索引等目录。
+    var rootFolderWhitelist: Set<String>?
 
     @State private var currentURL: URL
     @State private var entries: [SLFileEntry] = []
@@ -70,7 +73,8 @@ struct SLFileBrowserView: View {
          onClose: (() -> Void)? = nil,
          enablesFavorite: Bool = false,
          onPickDirectory: ((URL) -> Void)? = nil,
-         onPickFile: ((URL) -> Void)? = nil) {
+         onPickFile: ((URL) -> Void)? = nil,
+         rootFolderWhitelist: Set<String>? = nil) {
         self.root = root
         self.title = title
         // 文件选择模式仍保留编辑（用户可先把系统文件导入本目录再选），单击文件即回调选中
@@ -82,6 +86,7 @@ struct SLFileBrowserView: View {
         self.enablesFavorite = enablesFavorite
         self.onPickDirectory = onPickDirectory
         self.onPickFile = onPickFile
+        self.rootFolderWhitelist = rootFolderWhitelist
         _currentURL = State(initialValue: initialURL ?? root)
     }
 
@@ -584,7 +589,13 @@ struct SLFileBrowserView: View {
     // MARK: - 数据
 
     private var shownEntries: [SLFileEntry] {
-        let list = query.isEmpty ? entries : searchResults
+        var list = query.isEmpty ? entries : searchResults
+        // 根目录白名单：只露出工作文件区目录；进入子目录或搜索时不过滤。
+        if query.isEmpty,
+           let whitelist = rootFolderWhitelist,
+           currentURL.standardizedFileURL == root.standardizedFileURL {
+            list = list.filter { $0.isDirectory && whitelist.contains($0.name) }
+        }
         let sorted = list.sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
             switch sort {

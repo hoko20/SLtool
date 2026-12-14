@@ -115,7 +115,9 @@ private struct SignInjectToolCard: View {
 
 /// 沙盒APP应用（原 Hotdog）工具入口卡片。
 private struct AppToolCard: View {
-    /// 与全局主题同步：卡片渐变改用主题强调色 → 深色，避免蓝绿撞色。
+    /// 与其他三张工具卡统一：图标底用强调色 14% 透明 + 强调色图标。
+    /// 之前这里是强调色→深色的实心渐变 + 白色图标，在纸色卡片上是一整块重色，
+    /// 比旁边三张浅底卡片突兀得多，故收敛成同一套视觉语言。
     private var tint: Color { SLTheme.accent }
 
     var body: some View {
@@ -123,12 +125,10 @@ private struct AppToolCard: View {
             HStack(spacing: 13) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(colors: [SLTheme.accent, SLTheme.accentDeep],
-                                             startPoint: .topLeading,
-                                             endPoint: .bottomTrailing))
+                        .fill(tint.opacity(0.14))
                     Image(systemName: "shield.checkered")
                         .font(.system(size: 27, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(tint)
                 }
                 .frame(width: 56, height: 56)
 
@@ -238,7 +238,10 @@ private struct AudioConvertToolCard: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(tint.opacity(0.14))
-                    Image(systemName: "music.note.circle.fill")
+                    // music.note.circle.fill 在 iOS 26 上会渲染成空白方块（符号存在但
+                    // 字形缺失，SLIcon 的存在性检测也拦不住），直接换成确定可显示的
+                    // music.note；waveform 同样是本机已在用的符号，作最后兜底。
+                    SLIcon.image("music.note", fallback: "waveform")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(tint)
                 }

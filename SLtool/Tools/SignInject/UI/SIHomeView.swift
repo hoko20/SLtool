@@ -153,7 +153,7 @@ struct SIHomeView: View {
                             Label("系统文件", systemImage: "doc.badge.plus")
                         }
                         Button { showIPAFileManager = true } label: {
-                            Label("从文件管理器选择", systemImage: "folder")
+                            Label("从本地文件", systemImage: "folder")
                         }
                     } label: {
                         circleIcon("plus", filled: true)
@@ -171,13 +171,20 @@ struct SIHomeView: View {
         }
         .sheet(isPresented: $showIPAFileManager) {
             NavigationStack {
+                // 只露出工作文件区的三个目录（Projects / Dylibs / Output），
+                // 不再把证书、配置、索引文件等一并列出。
                 SLFileBrowserView(root: SIPaths.root,
                                   title: "工作文件 · 选择 IPA",
                                   onClose: { showIPAFileManager = false },
                                   onPickFile: { url in
                                       showIPAFileManager = false
                                       Task { await importIPA(url) }
-                                  })
+                                  },
+                                  rootFolderWhitelist: [
+                                      SIPaths.projects.lastPathComponent,
+                                      SIPaths.dylibs.lastPathComponent,
+                                      SIPaths.output.lastPathComponent,
+                                  ])
             }
             .ignoresSafeArea()
         }
@@ -195,8 +202,11 @@ struct SIHomeView: View {
                 SICertificateView()
             case .project(let id):
                 SIProjectView(projectID: id)
-            case .browse(let url, let title):
-                SLFileBrowserView(root: SIPaths.root, title: title, initialURL: url)
+            case .browse(let url, _):
+                // 工作区入口本身就是设定的文件夹，把它当作浏览空间的根：
+                // 这样「返回上级」最多回到这里，不会再跳到 SignInject 等其他目录。
+                // 标题沿用文件夹名（原来 currentURL != root 时显示的就是这个名字）。
+                SLFileBrowserView(root: url, title: url.lastPathComponent)
             }
         }
         .overlay(alignment: .top) { toastView }
@@ -250,27 +260,29 @@ struct SIHomeView: View {
 
     // MARK: - 圆形按钮
 
-    /// 工具栏图标：描边款直接显示图标、不加白色圆形底；实心款保留松绿圆底。
+    /// 工具栏图标：两款都直接依赖 theme.accent，改主题即时重绘、颜色一致。
+    /// 实心款作主操作（导入），描边款作次级菜单，靠填充/描边区分层次。
     private func circleIcon(_ symbol: String, filled: Bool) -> some View {
         Group {
             if filled {
                 ZStack {
-                    Circle().fill(SIPalette.celadon)
+                    Circle().fill(theme.accent)
                     Image(systemName: symbol)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
                 }
                 .frame(width: 34, height: 34)
-                .shadow(color: SIPalette.celadon.opacity(0.28), radius: 7, x: 0, y: 3)
+                .shadow(color: theme.accent.opacity(0.28), radius: 7, x: 0, y: 3)
             } else {
-                // 描边款也用主题色系：浅主题底 + 深主题图标，跟随全局主题色。
+                // 次级菜单：淡主题底 + 主题色描边 + 主题色图标，明显跟随全局主题色。
                 ZStack {
-                    Circle().fill(SIPalette.celadonSoft)
+                    Circle().fill(theme.accent.opacity(0.12))
                     Image(systemName: symbol)
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(SIPalette.celadonDeep)
+                        .foregroundStyle(theme.accent)
                 }
                 .frame(width: 34, height: 34)
+                .overlay(Circle().stroke(theme.accent.opacity(0.5), lineWidth: 1))
                 .contentShape(Rectangle())
             }
         }
@@ -348,13 +360,13 @@ struct SIHomeView: View {
             } label: {
                 Label("重命名", systemImage: "pencil")
             }
-            .tint(SIPalette.celadon)
+            .tint(theme.accent)
             Button {
                 copyPath(SIPaths.projectDir(project.id))
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
-            .tint(theme.accentDeep)
+            .tint(theme.accent)
             Button(role: .destructive) {
                 deleteTarget = project
             } label: {
@@ -485,10 +497,10 @@ struct SIHomeView: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button { shareWorkItem(item) } label: {
                 Label("分享", systemImage: "square.and.arrow.up")
-            }.tint(SIPalette.celadon)
+            }.tint(theme.accent)
             Button { copyPath(item.url) } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
-            }.tint(theme.accentDeep)
+            }.tint(theme.accent)
         }
     }
 
@@ -548,13 +560,13 @@ struct SIHomeView: View {
             Button { shareOutput(project) } label: {
                 Label("分享", systemImage: "square.and.arrow.up")
             }
-            .tint(SIPalette.celadon)
+            .tint(theme.accent)
             Button {
                 copyPath(workspace.outputURL(project) ?? SIPaths.projectDir(project.id))
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
-            .tint(theme.accentDeep)
+            .tint(theme.accent)
             Button(role: .destructive) {
                 deleteOutputTarget = project
             } label: {
@@ -625,77 +637,58 @@ struct SIHomeView: View {
 
     // MARK: - 库入口
 
+    /// 证书与存储是两类不同功能，不再共用「签名资产」这一分类标题。
+    /// 改成双排并排 tile，一行放下两个，比原来的整行卡片省约一半高度。
     private var libraryRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SISection(title: "签名资产")
-            Button {
-                navRoute = .certificate
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SIPalette.celadonSoft)
-                        Image(systemName: "key.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadon)
-                    }
-                    .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("证书与描述文件")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(SIPalette.ink)
-                        Text("\(workspace.index.certificates.count) 张证书 · \(workspace.index.profiles.count) 份描述文件")
-                            .font(.system(size: 11))
-                            .foregroundStyle(SIPalette.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SIPalette.tertiary)
+            SISection(title: "快捷入口")
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                assetTile(icon: "key.fill", title: "证书与描述文件",
+                          detail: "\(workspace.index.certificates.count) 张证书 · \(workspace.index.profiles.count) 份描述") {
+                    navRoute = .certificate
                 }
-                .padding(14)
-                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(SIPalette.hairline, lineWidth: 0.8)
-                )
-                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
-            }
-            .buttonStyle(.plain)
-
-            Button { navRoute = .storage } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SIPalette.celadonSoft)
-                        Image(systemName: "internaldrive")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(SIPalette.celadon)
-                    }
-                    .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("存储与缓存")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(SIPalette.ink)
-                        Text("总占用 \(formatBytes(storageTotal)) · 可清理 \(formatBytes(storageCleanable))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(SIPalette.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SIPalette.tertiary)
+                assetTile(icon: "internaldrive", title: "存储与缓存",
+                          detail: "占用 \(formatBytes(storageTotal)) · 可清 \(formatBytes(storageCleanable))") {
+                    navRoute = .storage
                 }
-                .padding(14)
-                .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(SIPalette.hairline, lineWidth: 0.8)
-                )
-                .shadow(color: SIPalette.ink.opacity(0.035), radius: 8, x: 0, y: 3)
             }
-            .buttonStyle(.plain)
         }
+    }
+
+    /// 双排功能入口 tile：图标块在上、标题+副标题在下，风格与商店页功能块一致。
+    /// 颜色直接依赖 theme.accent，改主题即时重绘。
+    private func assetTile(icon: String, title: String, detail: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(theme.accent.opacity(0.12))
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                }
+                .frame(width: 38, height: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(SIPalette.ink)
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(SIPalette.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(SIPalette.hairline, lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

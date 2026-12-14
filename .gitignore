@@ -23,3 +23,5 @@ Thumbs.db
 
 # WorkBuddy 本地项目数据（不推送）
 .workbuddy/
+# 本地图标备份（不入库）
+.icon-backup/

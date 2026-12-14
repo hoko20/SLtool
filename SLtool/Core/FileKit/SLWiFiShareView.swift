@@ -11,12 +11,14 @@ struct SLWiFiShareView: View {
     var intro: String = "在同一 Wi-Fi 下用电脑浏览器传文件"
 
     @EnvironmentObject private var theme: AppTheme
-    @StateObject private var server = SLWiFiServer()
+    /// 共享服务用单例，离开本页面不停止；只在手动停止或 App 切后台时关闭
+    /// （切后台的关闭统一由 RootView 处理，因为离开本页后这里收不到 scenePhase）。
+    @ObservedObject private var server = SLWiFiServer.shared
     @State private var usePassword = false
     @State private var password = ""
     @State private var copied = false
-    /// 自定义监听端口（默认 8088；0 = 自动回退）。持久化，下次进入沿用。
-    @AppStorage("sl.wifi.port") private var portText = "8088"
+    /// 自定义监听端口（默认 8888；留空 = 从 8888 起自动回退）。持久化，下次进入沿用。
+    @AppStorage("sl.wifi.port") private var portText = "8888"
 
     var body: some View {
         ScrollView {
@@ -38,10 +40,15 @@ struct SLWiFiShareView: View {
             .padding(18)
         }
         .slPageBackground()
-        .tint(theme.accent)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .onDisappear(perform: stopServer)
+            .tint(theme.accent)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                // 旧版本存过 8088 的用户升级后不提示，静默迁移到新默认 8888。
+                if portText == "8088" { portText = "8888" }
+            }
+        // 不再在 onDisappear 停止：返回其他页签共享继续；
+        // 切后台 / 退出 App 时由 RootView 的 scenePhase 统一关闭。
     }
 
     // MARK: - 区块
@@ -138,7 +145,7 @@ struct SLWiFiShareView: View {
         .padding(.vertical, 12)
     }
 
-    /// 端口设置：未运行时可编辑（0 或留空 = 自动回退 8088~8098），运行时只读展示实际端口。
+    /// 端口设置：未运行时可编辑（留空 = 从 8888 自动回退），运行时只读展示实际端口。
     private var portRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -151,7 +158,7 @@ struct SLWiFiShareView: View {
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.accent)
                 } else {
-                    TextField("8088", text: $portText)
+                    TextField("8888", text: $portText)
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                         .font(.system(size: 13, design: .monospaced))
@@ -166,9 +173,11 @@ struct SLWiFiShareView: View {
                         }
                 }
             }
+            // 文案不使用波浪号/连字符堆数字范围——小字号下会被渲染成一条横线，
+            // 读起来也像被划掉。改用中文叙述，留空 / 自定义两种选择一眼能懂。
             Text(server.running
                  ? "共享中不可修改端口，停止后可重新设置。"
-                 : "1~65535 自定义端口；填 0 或留空则自动回退 8088~8098。修改后开启共享生效。")
+                 : "留空默认 8888，或填入 1 至 65535 的端口自定义。修改后需重新开启共享才生效。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -257,7 +266,7 @@ struct SLWiFiShareView: View {
     }
 
     private var httpFooter: some View {
-        Text("浏览器直接访问，支持上传 / 下载 / 重命名 / 删除 / 移动。可自定义监听端口；端口填 0 时自动回退到 8088~8098 段。")
+        Text("浏览器直接访问，支持上传 / 下载 / 重命名 / 删除 / 移动。端口留空默认 8888，被占用会自动顺延；也可填入端口自定义。")
             .font(.system(size: 11))
             .foregroundStyle(theme.secondary)
             .padding(.horizontal, 4)
@@ -269,7 +278,7 @@ struct SLWiFiShareView: View {
             Text("使用提示")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(theme.ink)
-            Text("· 手机和电脑必须连同一个 Wi-Fi，首次打开时允许「本地网络」权限。\n· 电脑浏览器打开上方地址即可浏览、上传、下载与管理文件，网页支持日间 / 夜间主题。\n· 也可把文件直接拖进网页上传。\n· 共享期间请保持 SLtool 在前台，退出本页会自动停止。")
+            Text("· 手机和电脑必须连同一个 Wi-Fi，首次打开时允许「本地网络」权限。\n· 电脑浏览器打开上方地址即可浏览、上传、下载与管理文件，网页支持日间 / 夜间主题。\n· 也可把文件直接拖进网页上传。\n· 返回其他页面共享不会中断；关闭请手动点「停止共享」，或退出 App 后自动停止。")
                 .font(.system(size: 11))
                 .foregroundStyle(theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -300,16 +309,15 @@ struct SLWiFiShareView: View {
         guard !usePassword || !password.isEmpty else { return }
         // 填了数字但超出范围时，明确提示而不是静默回退。
         if let value = Int(portText), !portText.isEmpty, value > 65535 {
-            server.setExternalError("端口需在 1~65535 之间")
+            server.setExternalError("端口需在 1 至 65535 之间")
             return
         }
+        // 屏幕常亮由 server.start 内部统一管理（单例可能在任意页面启停）。
         server.start(root: root, password: usePassword ? password : "", port: resolvedPort)
-        UIApplication.shared.isIdleTimerDisabled = true
     }
 
     private func stopServer() {
         server.stop()
-        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     private func qrImage(_ text: String) -> UIImage? {

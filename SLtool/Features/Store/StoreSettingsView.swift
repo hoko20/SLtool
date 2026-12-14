@@ -5,6 +5,8 @@ import SwiftUI
 struct StoreSettingsView: View {
     @StateObject private var settingsStore = StoreSettingsStore.shared
     @StateObject private var versionSourceStore = SLVersionSourceStore.shared
+    /// 安装方式（原生 / 重签）属于全局 Settings，不在 StoreSettings 里，需单独注入。
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var urlDraft = StoreAuthEngine.builtinRuntimeURL
@@ -32,6 +34,7 @@ struct StoreSettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     runtimeCard
                     versionSourceCard
+                    installMethodCard
                     downloadCard
                     otaCard
                     introCard
@@ -329,6 +332,44 @@ struct StoreSettingsView: View {
     }
 
     // MARK: - 下载偏好
+
+    /// 商店 IPA 的默认安装方式：正版包原生直装，已砸壳包可切重签。
+    /// 从全局设置页挪来这里，和下载偏好同处「商店设置」。
+    private var installMethodCard: some View {
+        SLCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.and.arrow.down.on.square")
+                        .foregroundStyle(SLTheme.accent)
+                    Text("安装方式").font(.system(size: 14, weight: .semibold))
+                }
+
+                Picker("商店安装方式", selection: installMethodBinding) {
+                    ForEach(StoreInstallMethod.allCases) { method in
+                        Text(method.title).tag(method)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Text("原生：正版 IPA 原样交给系统，保留正版身份与更新能力（需 LocalDevVPN + 配对文件）。重签：用当前证书改写签名，仅用于已砸壳的 IPA。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// 安装方式读写全局 Settings（非 StoreSettings），改动后落盘。
+    private var installMethodBinding: Binding<StoreInstallMethod> {
+        Binding(
+            get: { model.settings.storeInstallMethod },
+            set: { value in
+                model.settings.storeInstallMethod = value
+                model.saveSettings()
+            }
+        )
+    }
 
     private var downloadCard: some View {
         SLCard {

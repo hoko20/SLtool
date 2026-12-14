@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 /// UI 参考 LCSign「签名证书」页：紧凑证书行 + 绿色勾选 + 剩余天数 + 右上加号菜单。
 /// 支持 .p12 / .pfx / .mobileprovision / 证书 zip 包 / 文件夹导入。
 struct SICertificateView: View {
+    /// 订阅主题：SIPalette 派生自 AppTheme，读一次 theme.accent 建立刷新链，
+    /// 否则改主题时本页不重绘，工具栏按钮会卡在旧颜色。与「项目」页一致。
+    @EnvironmentObject private var theme: AppTheme
     @StateObject private var workspace = SIWorkspace.shared
     @State private var showFilePicker = false
     @State private var showFolderPicker = false
@@ -42,6 +45,7 @@ struct SICertificateView: View {
             .padding(.bottom, 30)
         }
         .slPageBackground()
+        .tint(theme.accent)
         .navigationTitle("签名证书")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.light, for: .navigationBar)
@@ -72,16 +76,17 @@ struct SICertificateView: View {
                         Label("刷新证书信息", systemImage: "arrow.triangle.2.circlepath")
                     }
                 } label: {
-                    // 实心主题圆底 + 白色加号，跟随全局主题色，与「项目」页工具栏一致。
+                    // 实心主题圆底 + 白色加号，直接依赖 theme.accent 建立刷新链，
+                    // 改主题时即时重绘，与「项目」页工具栏一致。
                     ZStack {
-                        Circle().fill(SIPalette.celadon)
+                        Circle().fill(theme.accent)
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
                     }
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
-                    .shadow(color: SIPalette.celadon.opacity(0.28), radius: 7, x: 0, y: 3)
+                    .shadow(color: theme.accent.opacity(0.28), radius: 7, x: 0, y: 3)
                 }
                 .menuStyle(.borderlessButton)
             }

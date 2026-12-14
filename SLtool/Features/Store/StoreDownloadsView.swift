@@ -126,38 +126,49 @@ struct StoreDownloadsView: View {
                     .tint(SLTheme.accent)
                 Text(progressText(job))
                     .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 10) {
-                    Button("取消下载", role: .destructive) { downloads.cancel(id: job.id) }
-                        .font(.system(size: 11))
+                HStack(spacing: 18) {
+                    rowButton("取消下载", role: .destructive) { downloads.cancel(id: job.id) }
                 }
             } else if job.status == .succeeded, let result = job.result {
                 Text("\(StoreDownloadHUD.bytes(result.size)) · \(result.fileURL.lastPathComponent)")
                     .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                     .textSelection(.enabled)
                     .lineLimit(2)
-                HStack(spacing: 10) {
-                    Button("安装") {
+                HStack(spacing: 18) {
+                    rowButton("安装") {
                         Task {
                             await nativeInstall(fileURL: result.fileURL,
                                                 bundleID: result.bundleID,
                                                 name: result.displayName)
                         }
-                    }.font(.system(size: 11))
-                    Button("分享") { SLSharePresenter.present(SLShareItem([result.fileURL])) }
-                        .font(.system(size: 11))
-                    Button("移除记录") { downloads.remove(id: job.id) }
-                        .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    }
+                    rowButton("分享") { SLSharePresenter.present(SLShareItem([result.fileURL])) }
+                    rowButton("移除记录", muted: true) { downloads.remove(id: job.id) }
                 }
             } else {
                 Text(job.error ?? "下载未完成").font(.system(size: 11)).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button("重试") { retry(job) }.font(.system(size: 11))
-                    Button("移除记录") { downloads.remove(id: job.id) }
-                        .font(.system(size: 11)).foregroundStyle(.tertiary)
+                HStack(spacing: 18) {
+                    rowButton("重试") { retry(job) }
+                    rowButton("移除记录", muted: true) { downloads.remove(id: job.id) }
                 }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    /// 行内小按钮：显式 .plain 样式 + 自有 contentShape，把点击区严格限制在按钮自身。
+    /// 之前把 .font() 加在 Button 外层、用系统默认样式，List 行内相邻按钮的命中区会互相覆盖，
+    /// 点「移除记录」实际命中左边的「重试」——变成"删掉后又重新下载"，与预期完全相反。
+    private func rowButton(_ title: String, role: ButtonRole? = nil, muted: Bool = false,
+                           action: @escaping () -> Void) -> some View {
+        Button(role: role, action: action) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(muted ? Color.secondary
+                                 : (role == .destructive ? SLTheme.danger : Color.accentColor))
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
     }
 
     // MARK: - 已下载文件

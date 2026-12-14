@@ -339,7 +339,7 @@ struct SIProjectView: View {
                             Label("系统文件", systemImage: "doc.badge.plus")
                         }
                         Button { showDylibFileManager = true } label: {
-                            Label("从文件管理器选择", systemImage: "folder")
+                            Label("从本地文件", systemImage: "folder")
                         }
                     } label: {
                         Image(systemName: "plus")

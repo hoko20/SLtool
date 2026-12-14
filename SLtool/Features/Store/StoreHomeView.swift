@@ -9,6 +9,8 @@ struct StoreHomeView: View {
     @StateObject private var accountStore = StoreAccountStore.shared
     @StateObject private var settingsStore = StoreSettingsStore.shared
     @StateObject private var downloads = StoreDownloadCenter.shared
+    /// Wi-Fi 传输按钮按服务状态着色：未开启时淡一点，运行中满主题色。
+    @ObservedObject private var wifiServer = SLWiFiServer.shared
 
     @State private var searchText = ""
     @State private var country = StoreSettingsStore.shared.settings.country
@@ -53,6 +55,9 @@ struct StoreHomeView: View {
                                             intro: "同一 Wi-Fi 下用电脑浏览器下载已下载的 IPA")
                         } label: {
                             Image(systemName: "wifi")
+                                // 未开启时主题色减淡，运行中满色——无需额外 tint，
+                                // 显式 foregroundStyle 优先于 NavigationStack 的全局 tint。
+                                .foregroundStyle(wifiServer.running ? theme.accent : theme.accent.opacity(0.45))
                         }
                         .accessibilityLabel("Wi-Fi 局域网传输")
 
@@ -75,7 +80,7 @@ struct StoreHomeView: View {
                 StoreSignInView().environmentObject(model)
             }
             .sheet(isPresented: $showSettings) {
-                StoreSettingsView()
+                StoreSettingsView().environmentObject(model)
             }
             .sheet(isPresented: $showCache) {
                 NavigationStack {

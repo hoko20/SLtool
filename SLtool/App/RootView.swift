@@ -96,6 +96,9 @@ struct RootView: View {
                 // 记录「宿主自己切过后台」。用户从多任务里划掉宿主时 guest 会一起被杀，
                 // 下次启动不能把它当成 amfid 强杀误报，也不能因此升级加载策略。
                 slHostSessionMarkBackgrounded()
+                // Wi-Fi 共享退到后台即关闭（App 内切页签不触发，共享继续）。
+                // 常驻根视图统一处理：离开共享页后这里仍能收到 scenePhase。
+                SLWiFiServer.shared.stop()
             default:
                 break
             }

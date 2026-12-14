@@ -8,8 +8,8 @@ struct SIStorageView: View {
     /// 订阅主题：SIPalette 派生自 AppTheme，读一次 theme.accent 建立刷新链，
     /// 让右上角刷新按钮等静态派生色在改主题后立即重绘。
     @EnvironmentObject private var theme: AppTheme
-    /// 默认安全选项：进入时自动勾选「可重新获取」的缓存，避免误删证书 / 项目 / 插件。
-    @AppStorage("si.storage.safeDefaults") private var useSafeDefaults = true
+    /// 是否已首次预勾选安全项：只在首次扫描后自动勾一次，之后尊重用户勾选。
+    @State private var didApplyInitialSafeSelection = false
     @State private var categories: [SIStorageCategory] = []
     /// 已勾选待清理的文件（id = url.path）
     @State private var selectedFiles: Set<String> = []
@@ -34,6 +34,12 @@ struct SIStorageView: View {
         selectedItems.filter { $0.isImportant }.count
     }
 
+    /// 安全项是否全部已勾选（用于右上角「全选安全项 / 取消全选」按钮标题）。
+    private var allSafeSelected: Bool {
+        let safe = safeFileIDs()
+        return !safe.isEmpty && safe.allSatisfy { selectedFiles.contains($0) }
+    }
+
     private var totalFileCount: Int {
         categories.reduce(0) { $0 + $1.fileCount }
     }
@@ -44,7 +50,6 @@ struct SIStorageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
-                safeOptionRow
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         SISection(title: "清理项目", subtitle: "按占用从大到小 · 展开可单独勾选")
@@ -98,55 +103,38 @@ struct SIStorageView: View {
     private var headerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .lastTextBaseline, spacing: 6) {
-                Text(Self.fmt(totalBytes))
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .foregroundStyle(SIPalette.ink)
-                Text("总占用 · \(totalFileCount) 个文件")
-                    .font(.system(size: 11))
-                    .foregroundStyle(SIPalette.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .lastTextBaseline, spacing: 6) {
+                        Text(Self.fmt(totalBytes))
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundStyle(SIPalette.ink)
+                        Text("总占用 · \(totalFileCount) 个文件")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SIPalette.secondary)
+                    }
+                    Text("全部位于 IPA签名自己的目录，不影响 SLtool 的账号与「应用」。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(SIPalette.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                // 对齐主设置页「缓存管理」：右上角一键勾选 / 取消安全项，高风险项始终手动勾选。
+                Button { applySafeSelection() } label: {
+                    Text(allSafeSelected ? "取消安全项" : "全选安全项")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(theme.accentDeep)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(theme.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
             }
-            Text("全部位于 IPA签名自己的目录，不影响 SLtool 的账号与「应用」。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(SIPalette.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
-    }
-
-    // MARK: - 默认安全选项
-
-    private var safeOptionRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(theme.accent.opacity(0.12))
-                    Image(systemName: "shield.checkered")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.accentDeep)
-                }
-                .frame(width: 30, height: 30)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("默认安全清理")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(SIPalette.ink)
-                    Text("进入时自动勾选「可重新获取」的缓存与临时文件，不误删证书 / 项目 / 插件。")
-                        .font(.system(size: 10))
-                        .foregroundStyle(SIPalette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 6)
-                Toggle("", isOn: $useSafeDefaults)
-                    .labelsHidden()
-                    .tint(theme.accent)
-                    .onChange(of: useSafeDefaults) { _, _ in applySafeDefaultsIfNeeded() }
-            }
-        }
-        .padding(12)
-        .background(SIPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(SIPalette.hairline, lineWidth: 0.8))
     }
 
     // MARK: - 分类卡（可展开）
@@ -349,8 +337,11 @@ struct SIStorageView: View {
         // 清掉已不存在的文件勾选
         let valid = Set(categories.flatMap(\.files).map(\.id))
         selectedFiles = selectedFiles.intersection(valid)
-        // 默认安全选项开启时，每次扫描补齐「可重新获取」项；关闭时尊重用户当前勾选。
-        if useSafeDefaults { selectedFiles.formUnion(safeFileIDs()) }
+        // 首次进入自动预勾选一次安全项（对齐主设置页缓存管理）；之后手动刷新尊重用户当前勾选。
+        if !didApplyInitialSafeSelection {
+            selectedFiles.formUnion(safeFileIDs())
+            didApplyInitialSafeSelection = true
+        }
     }
 
     private func safeFileIDs() -> Set<String> {
@@ -360,13 +351,14 @@ struct SIStorageView: View {
             .map(\.id))
     }
 
-    /// 开关切换时调用：开启则批量勾选安全项，关闭只撤销安全项、保留用户手动勾选的其它项。
-    /// 只动「可重新获取」这一类，绝不碰证书 / 项目 / 插件 / 描述文件等高风险数据。
-    private func applySafeDefaultsIfNeeded() {
-        if useSafeDefaults {
-            selectedFiles.formUnion(safeFileIDs())
+    /// 右上角「全选安全项 / 取消安全项」：只切换「可重新获取」这一类，
+    /// 绝不碰证书 / 项目 / 插件 / 描述文件等高风险数据。
+    private func applySafeSelection() {
+        let safe = safeFileIDs()
+        if allSafeSelected {
+            selectedFiles.subtract(safe)   // 只撤销安全项，保留用户手动勾选的其它项
         } else {
-            selectedFiles.subtract(safeFileIDs())
+            selectedFiles.formUnion(safe)
         }
     }
 

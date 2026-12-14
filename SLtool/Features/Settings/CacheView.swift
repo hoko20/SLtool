@@ -99,6 +99,9 @@ struct CacheView: View {
             Section {
                 ForEach(AppModel.CacheItem.allCases) { item in
                     cacheRow(item)
+                        // insetGrouped 下分隔线默认从文字起点开始，左边空一大截像"只画一半"；
+                        // 拉到行首图标处，与卡片内容区左边缘对齐。
+                        .listRowSeparatorLeading(0)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 requestClean([item])

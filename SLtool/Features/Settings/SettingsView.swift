@@ -114,7 +114,7 @@ struct SettingsView: View {
                 Task { await model.connectDevice() }
             } label: {
                 SLRow(icon: "iphone.gen3",
-                      tint: model.deviceState == .ready ? theme.accent : theme.accent.opacity(0.45),
+                      tint: theme.accent,
                       title: "设备连接",
                       subtitle: model.deviceState.text,
                       value: model.deviceUDID.map { String($0.prefix(8)) })
@@ -125,7 +125,7 @@ struct SettingsView: View {
                 PairingView()
             } label: {
                 SLRow(icon: "doc.text.fill",
-                      tint: model.pairing == nil ? theme.accent.opacity(0.45) : theme.accent,
+                      tint: theme.accent,
                       title: "配对文件",
                       subtitle: model.pairing == nil
                           ? "未导入 · 安装/刷新前必须导入"
@@ -157,27 +157,14 @@ struct SettingsView: View {
             NavigationLink {
                 CertificateView()
             } label: {
+                // 图标统一跟随主题色，不因「是否已导入证书」而变淡——状态信息交给副标题表达。
                 SLRow(icon: "checkmark.seal.fill",
-                      tint: ImportedCertificateStore.load() == nil ? theme.accent.opacity(0.45) : theme.accent,
+                      tint: theme.accent,
                       title: "证书与容器",
                       subtitle: "创建、导出与身份对齐")
             }
 
-            // 商店 IPA 的默认安装方式：正版包原生直装，已砸壳包可切重签。
-            VStack(alignment: .leading, spacing: 8) {
-                Text("商店安装方式").font(.system(size: 14, weight: .medium))
-                Picker("商店安装方式", selection: binding(\.storeInstallMethod)) {
-                    ForEach(StoreInstallMethod.allCases) { method in
-                        Text(method.title).tag(method)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                Text("原生：正版 IPA 原样交给系统，保留正版身份与更新能力（需 LocalDevVPN + 配对文件）。重签：用当前证书改写签名，仅用于已砸壳的 IPA。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 4)
+            // 商店安装方式已移到「商店设置」（商店页右上角齿轮），与下载偏好放一起。
 
             // 快捷指令「续签全部应用」只换描述文件，按剩余天数决定给谁续。
             HStack(alignment: .center, spacing: 10) {
@@ -364,18 +351,19 @@ struct SettingsView: View {
                           tint: theme.accent,
                           title: "文件管理器",
                           detail: "浏览、导入、重命名、压缩、回收站")
+            // 本组四行图标色统一为 theme.accent，深浅一致不割裂。
             capabilityRow(icon: "doc.text.magnifyingglass",
-                          tint: theme.accentDeep,
+                          tint: theme.accent,
                           title: "查看器 / 编辑器",
                           detail: "文本编辑、图片、音频、视频、plist、SQLite")
             capabilityRow(icon: "wifi",
-                          tint: theme.accent.opacity(0.72),
+                          tint: theme.accent,
                           title: "Wi-Fi 共享",
                           detail: "电脑浏览器直接上传、下载")
             // 只保留这一行展示「沙盒容器访问」这项共享能力；
             // 具体工具（Hotdog / 替换文件）在工具页已有入口，这里不再重复加跳转。
             capabilityRow(icon: "shippingbox.fill",
-                          tint: SLTheme.accentDeep,
+                          tint: theme.accent,
                           title: "沙盒容器访问",
                           detail: "检查 / 重置 / 日志 · 沙盒APP应用与语音转发共用")
         } header: {
@@ -429,7 +417,7 @@ struct SettingsView: View {
                 CacheView()
             } label: {
                 SLRow(icon: "trash",
-                      tint: theme.accentDeep,
+                      tint: theme.accent,
                       title: "缓存管理",
                       subtitle: "逐项查看并清理缓存、日志与凭据",
                       value: model.cacheSizeText)

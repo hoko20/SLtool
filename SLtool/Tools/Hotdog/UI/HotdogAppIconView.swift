@@ -84,13 +84,16 @@ struct HotdogAppIcon: View {
     let bundleID: String
     var size: CGFloat = 36
 
+    /// 订阅主题驱动占位图标重绘（static SLTheme 不构成依赖）。
+    @EnvironmentObject private var theme: AppTheme
     @State private var image: UIImage?
 
     var body: some View {
         ZStack {
-            // 占位底色用中灰，保证白色齿轮有足够对比度。
+            // 占位底：跟工具页卡片同一套视觉语言——主题色淡底 + 主题色齿轮，
+            // 跟随全局强调色；真图标分支不受影响，仍是原本的彩色 App 图标。
             RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                .fill(Color(hex: "#8A8A90"))
+                .fill(theme.accent.opacity(0.14))
 
             if let image {
                 Image(uiImage: image)
@@ -99,11 +102,10 @@ struct HotdogAppIcon: View {
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
             } else {
-                // 真图标读不到时显示灰色方块 + 白色齿轮（不是彩色渐变）。
+                // 真图标读不到时用主题色齿轮占位（不再是灰块白齿轮）。
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: size * 0.52, weight: .bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 1, x: 0, y: 0.5)
+                    .foregroundStyle(theme.accent)
             }
         }
         .frame(width: size, height: size)

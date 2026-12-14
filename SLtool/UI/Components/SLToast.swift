@@ -20,8 +20,7 @@ struct SLToast: View {
 
         var color: Color {
             switch self {
-            case .info: return SLTheme.accent
-            case .success: return SLTheme.success
+            case .info, .success: return SLTheme.accent  // 成功提示跟随主题色，避免与主题松绿撞色
             case .warning: return SLTheme.warning
             case .danger: return SLTheme.danger
             }

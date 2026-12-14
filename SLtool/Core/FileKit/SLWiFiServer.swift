@@ -6,8 +6,13 @@ import UIKit
 
 /// 轻量 HTTP 文件服务器：同一 Wi-Fi 下用浏览器管理 root 目录。
 /// 提供静态网页 + JSON API（list/create/move/delete/upload/download），只暴露 root，防目录穿越。
-/// 端口从 8088 起顺序回退到 8098，全占用时用系统随机端口；可选 Basic Auth。
+/// 端口从 8888 起顺序回退到 8898，全占用时用系统随机端口；可选 Basic Auth。
 final class SLWiFiServer: ObservableObject {
+    /// 全局单例：共享服务独立于页面生命周期，返回其他页签不中断，
+    /// 只在用户手动停止或 App 切后台 / 退出时才关闭。
+    static let shared = SLWiFiServer()
+    private init() {}
+
     @Published private(set) var running = false
     @Published private(set) var port: UInt16 = 0
     @Published private(set) var errorText: String?
@@ -20,8 +25,8 @@ final class SLWiFiServer: ObservableObject {
     private let queue = DispatchQueue(label: "sl.wifi.server")
     private var connections: [ObjectIdentifier: NWConnection] = [:]
 
-    static let firstPort: UInt16 = 8088
-    static let lastPort: UInt16 = 8098
+    static let firstPort: UInt16 = 8888
+    static let lastPort: UInt16 = 8898
     /// 单次上传请求上限（500MB）。超出直接拒绝，不落盘。
     static let maxUploadSize = 500 << 20
     static let uploadChunkSize = 1 << 20
@@ -37,7 +42,7 @@ final class SLWiFiServer: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// 自动模式：从 8088 顺序回退到 8098，再退随机端口（兼容旧调用）。
+    /// 自动模式：从 8888 顺序回退到 8898，再退随机端口（兼容旧调用）。
     func start(root: URL, password: String) {
         start(root: root, password: password, port: 0)
     }
@@ -50,6 +55,8 @@ final class SLWiFiServer: ObservableObject {
         self.password = password
         self.preferredPort = port
         errorText = nil
+        // 共享期间保持屏幕常亮，避免切到电脑操作时手机锁屏导致连接中断。
+        UIApplication.shared.isIdleTimerDisabled = true
         if port == 0 {
             startListener(on: Self.firstPort, isRandom: false, autoFallback: true)
         } else {
@@ -69,6 +76,8 @@ final class SLWiFiServer: ObservableObject {
             self?.running = false
             self?.port = 0
         }
+        // 服务停止即恢复自动锁屏，常亮只在共享期间生效。
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     private func setError(_ message: String) {
@@ -108,7 +117,7 @@ final class SLWiFiServer: ObservableObject {
                 case .failed(let error):
                     listener?.cancel()
                     if !isRandom && autoFallback {
-                        // 自动模式：8088 被占用则顺序试到 8098，再退随机端口
+                        // 自动模式：8888 被占用则顺序试到 8898，再退随机端口
                         let next = requested + 1
                         if next <= Self.lastPort {
                             self.startListener(on: next, isRandom: false, autoFallback: true)
