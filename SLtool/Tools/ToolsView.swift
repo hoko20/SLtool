@@ -60,9 +60,72 @@ struct ToolsView: View {
                 AdBlockerToolCard()
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                SLBatteryView()
+            } label: {
+                BatteryToolCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
+}
+
+/// 电池遥测工具入口卡片：读取系统 Analytics 日志，查看真实容量/循环/验机。
+private struct BatteryToolCard: View {
+    @EnvironmentObject private var theme: AppTheme
+    private var tint: Color { theme.accent }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    Image(systemName: "battery.100.bolt")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("电池遥测")
+                            .font(.system(size: 17, weight: .semibold))
+                        SLBadge(text: "只读", color: SLTheme.success)
+                    }
+                    Text("真实容量 · 循环内阻 · 验机 · 历史趋势")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 6) {
+                chip("容量", "battery.100")
+                chip("验机", "checkmark.seal")
+                chip("趋势", "chart.xyaxis.line")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func chip(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+            Text(title).font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.10), in: Capsule())
+    }
 }
 
 /// 开屏广告缓存锁死工具入口卡片。
