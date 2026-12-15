@@ -852,22 +852,26 @@ final class ContainerManager: ObservableObject {
         return contents.first { $0.pathExtension == "app" }
     }
 
-    /// 未砸壳的 guest 主程序（cryptid != 0）由 dyld 加载时会调 mremap_encrypted
-    /// 请求内核解密，失败返回 -1，进程在进 main 前就被杀——用户只看到一次闪退。
-    /// 经典启动（宿主 dlopen）和多窗口（appex dlopen）都没有第三方 App 的解密授权，
-    /// 两条路径共用这份提示，避免只拦一处、另一处仍然裸崩。
-    static func fairPlayBlockMessage(appName: String, execURL: URL) -> String? {
+    /// cryptid!=0 只说明 dyld 会走内核解密，不等于「一定跑不起来」。
+    /// 用户实测早期版本与 LiveContainer 都能打开同一个包，所以这里不再拦截，
+    /// 只在启动前记录一条警告并把结果写进快照；真正的加载失败由 dyld 自己报告。
+    static func fairPlayNotice(appName: String, execURL: URL, bundleURL: URL? = nil) -> String? {
         let slices = MachOScan.slices(of: execURL)
         let encrypted = slices.filter { $0.cryptid != 0 }
         guard !encrypted.isEmpty else { return nil }
         let detail = encrypted.map { "cryptid=\($0.cryptid) (cputype=\($0.cputype))" }.joined(separator: "；")
-        return """
-        \(appName) 的主程序检测到 FairPlay 加密标记：\(detail)。
-
-        这种状态下 dyld 加载时会请求内核解密（mremap_encrypted）；若当前设备/宿主没有该 App 的解密授权，会在进入界面前闪退。若你确认这个 App 以前能正常打开，说明问题可能不在加密本身，请把这条里的 cryptid 值连同「启动快照」一起反馈，便于进一步定位。
-
-        可先尝试「商店 - 解密」砸壳后重新导入；若解密提示设备无授权，先用下载它的 Apple ID 在系统「App Store」登录并下载过一次该 App。
-        """
+        var sinf = "unknown"
+        if let bundleURL {
+            let infoDir = bundleURL.appendingPathComponent("SC_Info", isDirectory: true)
+            let expected = infoDir.appendingPathComponent("\(execURL.lastPathComponent).sinf")
+            if FileManager.default.fileExists(atPath: expected.path) {
+                sinf = "present"
+            } else {
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: infoDir.path)) ?? []
+                sinf = names.isEmpty ? "missing" : "renamed(\(names.filter { $0.hasSuffix(".sinf") }.count))"
+            }
+        }
+        return "\(appName) 主程序加密标记：\(detail)，SINF=\(sinf)；不再阻断启动，按实际加载结果判断。"
     }
 
     /// 独立窗口的前置条件：appex 是直接 dlopen guest 主程序，没有经典启动那套
@@ -877,12 +881,8 @@ final class ContainerManager: ObservableObject {
         guard let bundle = appBundleURL(for: app) else {
             return "找不到 \(app.name) 的应用包，请重新导入"
         }
-        // 未砸壳的包无论哪条启动路径都跑不起来，先给出解密指引，
-        // 别让用户白跑一遍「先启动、再多窗口」的流程。
-        if let execURL = ContainerSigner.executableURL(of: bundle),
-           let blocked = Self.fairPlayBlockMessage(appName: app.name, execURL: execURL) {
-            return blocked
-        }
+        // 加密包不再在这里拦：cryptid 只代表 dyld 会请求内核解密，
+        // 早期版本/LiveContainer 已证明部分加密包可以正常加载。
         let info = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any]
         let patchRevision = info?["LCPatchRevision"] as? Int ?? 0
         guard patchRevision >= 7, SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
@@ -926,11 +926,10 @@ final class ContainerManager: ObservableObject {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
         }
 
-        // 未砸壳的包在主程序 dlopen 时必崩（mremap_encrypted => -1），且崩在进 main
-        // 之前、用户看不到任何提示。这里前置拦下给出解密出口——与多窗口共用同一份
-        // 判断，避免经典启动这条路径漏检、让用户面对一次莫名其妙的闪退。
-        if let blocked = Self.fairPlayBlockMessage(appName: app.name, execURL: execURL) {
-            throw SLToolError.message(blocked)
+        // 加密包不再前置拦死：只记一条诊断，紧接着尝试自动解密；
+        // 解密失败也继续启动，避免把「早期版本能开」的包挡在 dyld 之外。
+        if let notice = Self.fairPlayNotice(appName: app.name, execURL: execURL, bundleURL: bundle) {
+            LogStore.shared.warn(notice)
         }
 
         // 勾选了「带 JIT 启动」时，先给宿主 attach 调试器，再让 guest 加载。
@@ -944,6 +943,12 @@ final class ContainerManager: ObservableObject {
         // 两边并发会把签名写成「一半旧一半新」，逐页校验直接报哈希不符。
         await ContainerWorkGate.shared.lock(bundle.path)
         do {
+            // 0. 启动前就地砸壳：只在 cryptid!=0 时工作，失败只记警告不阻断。
+            //    pristine 一起换，防止后续重签把加密备份拷回来。
+            let fairPlayLine = await decryptForLaunchIfNeeded(app: app,
+                                                              bundle: bundle,
+                                                              execURL: execURL)
+
             // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
             try SLContainerRuntime.setCertificatePassword(identity.password)
 
@@ -998,7 +1003,8 @@ final class ContainerManager: ObservableObject {
                                 execURL: execURL,
                                 identity: identity,
                                 identityMatched: identityMatched,
-                                loadMode: SLContainerRuntime.guestLoadMode())
+                                loadMode: SLContainerRuntime.guestLoadMode(),
+                                fairPlayLine: fairPlayLine)
 
             // 6. 记一次「打开」再启动：launchGuest 内部会重启进程，之后再写就来不及了
             markOpened(app)
@@ -1120,6 +1126,44 @@ final class ContainerManager: ObservableObject {
         return message
     }
 
+    /// 启动前就地砸壳：只在主程序 cryptid!=0 时尝试。
+    /// 失败只写快照 + 日志，不再阻断启动——是否真的能跑交给 dyld 判定。
+    private func decryptForLaunchIfNeeded(app: ContainerApp,
+                                          bundle: URL,
+                                          execURL: URL) async -> String {
+        let original = MachOScan.slices(of: execURL)
+        guard original.contains(where: { $0.cryptid != 0 }) else {
+            return "guest.fairplay cryptid=0 auto-decrypt=skipped"
+        }
+        let before = original.map { "cputype=\($0.cputype) cryptid=\($0.cryptid)" }.joined(separator: ", ")
+        let pristine = pristineExecutable(for: app)
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var line: String
+                do {
+                    let changed = try SLFairPlayDecryptor.decryptContainerExecutable(
+                        machoURL: execURL,
+                        bundleURL: bundle,
+                        extraTargets: pristine.map { [$0] } ?? []
+                    ) { item in
+                        LogStore.shared.warn("启动解密 · \(item.text)")
+                    }
+                    if changed {
+                        // 主程序字节变了：清签名标记并让 prepareGuest 从解密后的
+                        // pristine 重新 dylibify，避免沿用旧的 patch/签名结论。
+                        ContainerSigner.invalidate(bundleURL: bundle)
+                    }
+                    line = changed ? "guest.fairplay before=[\(before)] auto-decrypt=ok cryptid=0"
+                                   : "guest.fairplay before=[\(before)] auto-decrypt=noop"
+                } catch {
+                    let reason = String(error.localizedDescription.prefix(200))
+                    line = "guest.fairplay before=[\(before)] auto-decrypt=failed reason=\(reason)"
+                }
+                continuation.resume(returning: line)
+            }
+        }
+    }
+
     /// 启动前写下的现场快照（宿主机 guest 双方签名事实 + 本次加载策略）
     private var launchSnapshotURL: URL {
         AppPaths.support.appendingPathComponent("last-launch.txt")
@@ -1129,7 +1173,8 @@ final class ContainerManager: ObservableObject {
                                      execURL: URL,
                                      identity: ContainerSigner.SigningIdentity,
                                      identityMatched: Bool,
-                                     loadMode: Int) {
+                                     loadMode: Int,
+                                     fairPlayLine: String) {
         var lines: [String] = []
         lines.append("[启动快照] \(Self.stamp())")
         lines.append("host.team=\(HostIdentity.teamID ?? "-") host.cms=\(HostIdentity.hasCertificateChain ? "1" : "0")")
@@ -1145,6 +1190,7 @@ final class ContainerManager: ObservableObject {
         let cryptidDesc = slices.isEmpty ? "no-macho"
             : slices.map { "cputype=\($0.cputype) cryptid=\($0.cryptid)" }.joined(separator: ", ")
         lines.append("guest.macho slices=\(slices.count) [\(cryptidDesc)]")
+        lines.append(fairPlayLine)
         let summary = SLCodeSignature.summary(ofExecutable: execURL.path)
         let ident = (summary["identifier"] as? String) ?? "-"
         let team = (summary["teamID"] as? String) ?? "-"

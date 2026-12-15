@@ -369,6 +369,101 @@ enum SLFairPlayDecryptor {
         )
     }
 
+    /// 容器启动前的轻量砸壳：只解密 guest 主程序，原地写回。
+    /// 启动链路原先只要 cryptid!=0 就拦截，导致「早期版本/LiveContainer 能开」的
+    /// 包在 SLtool 里连 dyld 都进不去。这里先用同一套 FairPlayCore 尝试解密；
+    /// 成功就把 cryptid 清成 0，后续签名/加载都不再碰内核解密。
+    /// 失败不抛给 UI —— 调用方只记警告并继续尝试启动，保持旧版本的可观察行为。
+    /// - Returns: true 表示确实把一个加密主程序变成了明文。
+    @discardableResult
+    static func decryptContainerExecutable(machoURL: URL,
+                                           bundleURL: URL,
+                                           extraTargets: [URL] = [],
+                                           log: @escaping (SLDecryptLine) -> Void = { _ in }) throws -> Bool {
+        guard MachOScan.slices(of: machoURL).contains(where: { $0.cryptid != 0 }) else { return false }
+        guard let root = groupContainer() else { throw Failure.noStagingRoot }
+
+        let fm = FileManager.default
+        let work = root.appendingPathComponent("boot-fp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: work) }
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+
+        // fairplayd 只认共享容器里的 <dir>/SC_Info/<name>.sinf。
+        // 把 App 自带的授权原样搬过去，再按 Manifest 复制到主程序旁边。
+        let staged = work.appendingPathComponent(machoURL.lastPathComponent)
+        try fm.copyItem(at: machoURL, to: staged)
+        let sourceInfo = bundleURL.appendingPathComponent("SC_Info", isDirectory: true)
+        let stagedInfo = work.appendingPathComponent("SC_Info", isDirectory: true)
+        if fm.fileExists(atPath: sourceInfo.path) {
+            try? fm.copyItem(at: sourceInfo, to: stagedInfo)
+        }
+        let copied = replicateSinf(appDir: work, inventory: MachOScan.scanTree(work))
+        log(SLDecryptLine(kind: copied > 0 ? .info : .warn,
+                          text: "启动解密：放置 \(copied) 份 SINF"))
+
+        let plain = staged.appendingPathExtension("plain")
+        try? fm.removeItem(at: plain)
+        var lines: [String] = []
+        let box = LogCallbackBox { line in
+            let text = line.trimmingCharacters(in: .whitespaces)
+            lines.append(text)
+            log(SLDecryptLine(kind: .info, text: text))
+        }
+        var stats = fp_file_stats_t()
+        let status: Int32 = withExtendedLifetime(box) {
+            let ctx = Unmanaged.passUnretained(box).toOpaque()
+            return staged.path.withCString { input in
+                plain.path.withCString { output in
+                    fp_decrypt_file_ex(input, output, slCoreLogTrampoline, ctx, &stats)
+                }
+            }
+        }
+        let denied = lines.contains { line in
+            let lower = line.lowercased()
+            return lower.contains("operation not permitted") || lower.contains("permission denied")
+        }
+        if denied { throw Failure.notAuthorized }
+        guard status == 0 else { throw Failure.notDecryptable(lines.last ?? "内核返回 \(status)") }
+
+        let after = MachOScan.slices(of: plain)
+        guard !after.isEmpty, after.allSatisfy({ $0.cryptid == 0 }) else {
+            throw Failure.notDecryptable("解密后主程序仍有加密切片")
+        }
+
+        // 主程序 + pristine 备份一起换，避免重签时又把加密的备份拷回来。
+        var targets = [machoURL]
+        for target in extraTargets where target != machoURL && fm.fileExists(atPath: target.path) {
+            targets.append(target)
+        }
+        for target in targets {
+            let permissions = (try? fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o755
+            let sibling = target.deletingLastPathComponent()
+                .appendingPathComponent(target.lastPathComponent + ".slplain")
+            try? fm.removeItem(at: sibling)
+            do {
+                try fm.copyItem(at: plain, to: sibling)
+                _ = try fm.replaceItemAt(target, withItemAt: sibling)
+            } catch {
+                // 备用路径先把旧文件挪开，写回失败还能还原，绝不直接删主程序。
+                let backup = target.appendingPathExtension("slbak")
+                try? fm.removeItem(at: backup)
+                guard (try? fm.moveItem(at: target, to: backup)) != nil else {
+                    try? fm.removeItem(at: sibling)
+                    throw Failure.notDecryptable("备份 \(target.lastPathComponent) 失败")
+                }
+                if (try? fm.moveItem(at: sibling, to: target)) == nil {
+                    try? fm.moveItem(at: backup, to: target)
+                    try? fm.removeItem(at: sibling)
+                    throw Failure.notDecryptable("写回 \(target.lastPathComponent) 失败")
+                }
+                try? fm.removeItem(at: backup)
+            }
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: permissions)], ofItemAtPath: target.path)
+        }
+        log(SLDecryptLine(kind: .ok, text: "启动解密：主程序 cryptid 已归零"))
+        return true
+    }
+
     // MARK: - 诊断
 
     private static func diagnose(firstFailure: String?, stillEncrypted: Int) -> String {
