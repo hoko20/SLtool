@@ -33,6 +33,7 @@ enum SLAdCacheService {
     }
 
     struct AppEntry: Identifiable {
+        var id: String { bundleID }
         let bundleID: String
         let name: String
         let containerPath: String
