@@ -128,28 +128,28 @@ struct ThemeSettingsView: View {
                         theme.setBackground(preset.hex)
                     } label: {
                         VStack(spacing: 7) {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(hex: preset.hex))
-                                .frame(height: 52)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(
-                                            theme.backgroundHex == preset.hex && theme.backgroundImage == nil
-                                                ? theme.accent : Color.primary.opacity(0.12),
-                                            lineWidth: theme.backgroundHex == preset.hex && theme.backgroundImage == nil ? 2.5 : 0.8
-                                        )
-                                )
-                                .overlay(alignment: .bottomTrailing) {
-                                    if theme.backgroundHex == preset.hex && theme.backgroundImage == nil {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .foregroundStyle(theme.accent)
-                                            .offset(x: 4, y: 4)
-                                    }
+                            let selected = theme.backgroundHex == preset.hex && theme.backgroundImage == nil
+                            ZStack(alignment: .bottomTrailing) {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color(hex: preset.hex))
+                                    .frame(height: 54)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(selected ? theme.accent : Color.primary.opacity(0.12),
+                                                    lineWidth: selected ? 2.5 : 0.8)
+                                    )
+                                // 色值内嵌（上次列表版有、改网格后丢）：按底色明暗自动切字色
+                                Text("#\(preset.hex)")
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(AppTheme.isLight(preset.hex) ? Color.black.opacity(0.62) : Color.white.opacity(0.9))
+                                    .padding(.bottom, 6)
+                                if selected {
+                                    selectionBadge.offset(x: 5, y: 5)
                                 }
+                            }
                             Text(preset.name)
                                 .font(.system(size: 11))
-                                .foregroundStyle(theme.backgroundHex == preset.hex && theme.backgroundImage == nil ? theme.accent : Color.primary)
+                                .foregroundStyle(selected ? theme.accent : Color.primary)
                                 .lineLimit(1)
                         }
                     }
@@ -240,19 +240,16 @@ struct ThemeSettingsView: View {
                         }
                     } label: {
                         VStack(spacing: 7) {
-                            iconThumbnail(icon)
+                            ZStack(alignment: .topTrailing) {
+                                iconThumbnail(icon)
+                                if iconName == icon.rawValue {
+                                    selectionBadge.offset(x: 5, y: -5)
+                                }
+                            }
                             Text(icon.title)
                                 .font(.system(size: 11))
                                 .foregroundStyle(iconName == icon.rawValue ? theme.accent : Color.primary)
                                 .lineLimit(1)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if iconName == icon.rawValue {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(theme.accent)
-                                    .offset(x: 5, y: -5)
-                            }
                         }
                     }
                     .buttonStyle(.plain)
@@ -264,6 +261,20 @@ struct ThemeSettingsView: View {
         } footer: {
             Text("替换桌面上的 SLtool 图标。切换会有短暂的系统确认提示；需 iOS 16.4 及以上。")
         }
+    }
+
+    /// 选中角标：白色圆底 + 主题色对勾。用白底和高对比描边，
+    /// 保证在任意缩略图/色块底色上都能看清（之前纯主题色勾在松绿Block上会隐形）。
+    private var selectionBadge: some View {
+        ZStack {
+            Circle().fill(Color.white)
+            Circle().stroke(theme.accent.opacity(0.35), lineWidth: 0.8)
+            Image(systemName: "checkmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(theme.accent)
+        }
+        .frame(width: 20, height: 20)
+        .shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
     }
 
     private func iconThumbnail(_ icon: AppIconManager.Icon) -> some View {
@@ -287,7 +298,9 @@ struct ThemeSettingsView: View {
 
     private func iconColor(_ icon: AppIconManager.Icon) -> Color {
         switch icon {
-        case .default: return SLTheme.accent
+        // 默认图标本体是蓝色丝绸，缩略图用钢蓝呼应真实图标；若用 theme.accent
+        // 会和「松绿」款完全撞色（默认主题恰是松绿），看不出区别。
+        case .default: return Color(hex: "4A6FA5")
         case .pine: return Color(hex: "2E6B54")
         case .blue: return Color(hex: "2F6FDB")
         case .gold: return Color(hex: "E8A82C")

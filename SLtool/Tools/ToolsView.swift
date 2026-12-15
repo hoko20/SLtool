@@ -53,9 +53,71 @@ struct ToolsView: View {
                 SignInjectToolCard()
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                SLAdCacheBlockerView()
+            } label: {
+                AdBlockerToolCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
+}
+
+/// 开屏广告缓存锁死工具入口卡片。
+private struct AdBlockerToolCard: View {
+    private var tint: Color { SLTheme.accent }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    Image(systemName: "hand.raised.app.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("开屏广告锁死")
+                            .font(.system(size: 17, weight: .semibold))
+                        SLBadge(text: "已启用", color: SLTheme.success)
+                    }
+                    Text("扫描广告素材 · 清空缓存 · 只读防重建")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 6) {
+                chip("扫描", "magnifyingglass")
+                chip("清空", "trash")
+                chip("锁死", "lock.fill")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func chip(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+            Text(title).font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.10), in: Capsule())
+    }
 }
 
 /// 签名注入工具入口卡片：独立的 IPA 签名 + dylib 静态注入工作区。
