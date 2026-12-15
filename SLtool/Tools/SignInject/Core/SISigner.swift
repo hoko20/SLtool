@@ -69,7 +69,8 @@ final class SISigner: ObservableObject {
         advance(.install, "连接设备…")
         _ = try await DeviceService.shared.connect(pairing: pairing, settings: settings)
         let data = try await Task.detached(priority: .userInitiated) {
-            try Data(contentsOf: ipa)
+            // mmap 映射代替整包匿名内存，削掉安装时的峰值内存（大 IPA 可差数百 MB）。
+            try Data(contentsOf: ipa, options: .mappedIfSafe)
         }.value
         advance(.install, "安装中…")
         try await DeviceService.shared.install(ipaData: data, bundleID: bundleID)

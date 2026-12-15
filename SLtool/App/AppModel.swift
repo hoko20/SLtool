@@ -128,7 +128,11 @@ final class AppModel: ObservableObject {
                                                queue: .main) { _ in
             Task { @MainActor in
                 let count = MultiTaskRegistry.shared.liveEntries().count
-                guard count > 0 else { return }
+                guard count > 0 else {
+                    // 没有多窗口时清零，避免几小时前攒下的计数让下次首告就直接回收。
+                    self.memoryWarningCount = 0
+                    return
+                }
                 self.memoryWarningCount += 1
                 if self.memoryWarningCount == 1 {
                     LogStore.shared.warn("收到内存警告（\(count) 个多窗口仍在运行，暂不回收）")
@@ -139,6 +143,11 @@ final class AppModel: ObservableObject {
                     + "回收后台窗口 \(reclaimed.count) 个，剩余 \(count - reclaimed.count) 个")
             }
         }
+        // 回到前台视为新的一轮：后台期间的警告不该让首屏第一次警告就回收窗口。
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.memoryWarningCount = 0 }
+            .store(in: &cancellables)
     }
 
     private func observePipeline() {

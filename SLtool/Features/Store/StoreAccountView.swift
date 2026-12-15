@@ -25,7 +25,9 @@ struct StoreAccountView: View {
     @State private var exportPassword = ""
     @State private var exportEncrypted = true
     @State private var showExportPassword = false
-    @State private var pendingImportData: Data?
+    /// 导入凭证暂存到沙盒临时文件，@State 只持 URL——避免把几十 MB 的 Data
+    /// 挂在视图状态里参与每次刷新 diff，也避免退出页面忘清空时长驻。
+    @State private var pendingImportURL: URL?
     @State private var pendingImportIsEncrypted = false
     @State private var importPassword = ""
     @State private var importPolicy: SLImportConflictPolicy = .skipExisting
@@ -225,7 +227,7 @@ struct StoreAccountView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showImportReview = false; pendingImportData = nil }
+                    Button("取消") { showImportReview = false; clearPendingImport() }
                 }
             }
         }
@@ -348,7 +350,11 @@ struct StoreAccountView: View {
             defer { url.stopAccessingSecurityScopedResource() }
             do {
                 let data = try Data(contentsOf: url)
-                pendingImportData = data
+                // 备份落到沙盒临时文件，@State 只留 URL；data 是局部量，用完即释放。
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("sl-backup-import-\(UUID().uuidString).json")
+                try data.write(to: tmp, options: .atomic)
+                pendingImportURL = tmp
                 pendingImportIsEncrypted = SLBackupCrypto.isEncrypted(data)
                 importPassword = ""
                 importPolicy = .skipExisting
@@ -362,10 +368,12 @@ struct StoreAccountView: View {
                         showImportReview = true
                     } catch {
                         model.banner = "无法读取凭证文件：\(error.localizedDescription)"
+                        clearPendingImport()
                     }
                 }
             } catch {
                 model.banner = "导入失败：\(error.localizedDescription)"
+                clearPendingImport()
             }
         case .failure(let err):
             model.banner = "导入失败：\(err.localizedDescription)"
@@ -374,12 +382,12 @@ struct StoreAccountView: View {
 
     /// 审核页里点击「导入」：用当前密码与策略真正写入。
     private func confirmImport() {
-        guard let data = pendingImportData else { return }
+        guard let url = pendingImportURL, let data = try? Data(contentsOf: url) else { return }
         do {
             let added = try store.importBackupData(data, password: importPassword, policy: importPolicy)
             toast = "已导入凭证（新增 \(added) 个账号），登录态已恢复"
             showImportReview = false
-            pendingImportData = nil
+            clearPendingImport()
         } catch {
             model.banner = "导入失败：\(error.localizedDescription)"
         }
@@ -387,12 +395,18 @@ struct StoreAccountView: View {
 
     /// 审核页里输完密码后预览（加密文件需要先解密才能看账号列表）。
     private func revealPreview() {
-        guard let data = pendingImportData else { return }
+        guard let url = pendingImportURL, let data = try? Data(contentsOf: url) else { return }
         do {
             importPreview = try store.previewBackupData(data, password: importPassword)
         } catch {
             importPreview = nil
             model.banner = "密码错误或文件无效：\(error.localizedDescription)"
         }
+    }
+
+    /// 清掉暂存备份：文件删除 + URL 置空，成功/取消/失败各路径都走这里。
+    private func clearPendingImport() {
+        if let url = pendingImportURL { try? FileManager.default.removeItem(at: url) }
+        pendingImportURL = nil
     }
 }
