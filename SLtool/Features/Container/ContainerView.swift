@@ -1375,6 +1375,33 @@ struct ContainerView: View {
             // 必须等这里结束再开始，否则两条签名链路会写坏同一个签名区。
             await ContainerWorkGate.shared.lock(bundle.path)
             do {
+                // 0. FairPlay 就地解密前移：过去这一步压在首次启动那一刻，
+                //    解密几百 MB 二进制 + 清标记重签会让首启黑屏几秒。导入后的
+                //    后台预热先把 cryptid 归零并同步解密 pristine，启动路径检测到
+                //    cryptid=0 就直接跳过，首启走快路径。失败只记日志不阻断——
+                //    设备暂时没授权时，启动时的 decryptForLaunchIfNeeded 仍会兜底重试。
+                if let execURL = ContainerSigner.executableURL(of: bundle),
+                   MachOScan.slices(of: execURL).contains(where: { $0.cryptid != 0 }) {
+                    do {
+                        let changed = try SLFairPlayDecryptor.decryptContainerExecutable(
+                            machoURL: execURL,
+                            bundleURL: bundle,
+                            extraTargets: pristine.map { [$0] } ?? []
+                        ) { line in
+                            LogStore.shared.info("\(app.title) 预热解密 · \(line.text)")
+                        }
+                        if changed {
+                            // 主程序字节变了：清签名标记并把 LCPatchRevision 归零，
+                            // 让下面的 dylibify / 签名基于解密后的 pristine 重做，
+                            // 避免沿用加密时的 patch 与签名结论。
+                            ContainerSigner.invalidate(bundleURL: bundle)
+                            LogStore.shared.info("\(app.title) 预热：FairPlay 解密完成")
+                        }
+                    } catch {
+                        LogStore.shared.warn("\(app.title) 预热：FairPlay 解密失败，启动时重试：\(error.localizedDescription)")
+                    }
+                }
+
                 // 1. dylibify（幂等，已 patch 的包不会重复改 Mach-O）
                 guard (try? SLContainerRuntime.prepareGuest(atPath: bundle.path,
                                                             bundleID: app.bundleIdentifier,
