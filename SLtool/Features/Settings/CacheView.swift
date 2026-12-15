@@ -147,7 +147,7 @@ struct CacheView: View {
                     .padding(.horizontal, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .padding(.bottom, 24)
-                    .task {
+                    .task(id: toast) {
                         try? await Task.sleep(nanoseconds: 1_800_000_000)
                         withAnimation { self.toast = nil }
                     }

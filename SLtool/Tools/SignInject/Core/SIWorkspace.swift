@@ -430,7 +430,12 @@ final class SIWorkspace: ObservableObject {
         var lastError: Error?
         for source in candidates {
             let ext = source.pathExtension.lowercased()
-            if ext == "zip" || (try? Data(contentsOf: source).starts(with: [0x50, 0x4B, 0x03, 0x04])) == true {
+            // ZIP magic 只需前 4 字节，别为一次签名判断把整个安装包读进内存。
+            let isZip = (try? FileHandle(forReadingFrom: source)).map { handle in
+                defer { try? handle.close() }
+                return (try? handle.read(upToCount: 4))?.starts(with: [0x50, 0x4B, 0x03, 0x04]) == true
+            } == true
+            if ext == "zip" || isZip {
                 let dest = tmp.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 do {
                     try fm.createDirectory(at: dest, withIntermediateDirectories: true)

@@ -21,13 +21,26 @@ final class SandboxHealthStore: ObservableObject {
     private var didInitialLoad = false
 
     /// 进度心跳：原生回调稀疏时平滑推进，不需要每个承载页面各挂一个 Timer。
-    private let progressTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    /// 只在 checking 期间运行——空闲时不空转，避免常驻 4Hz 定时器白耗电。
+    private let progressTimer = Timer.publish(every: 0.25, on: .main, in: .common)
     private var timerCancellable: AnyCancellable?
+    private var checkingCancellable: AnyCancellable?
 
     init() {
-        timerCancellable = progressTimer
+        checkingCancellable = $checking
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.tick() }
+            .sink { [weak self] checking in
+                guard let self else { return }
+                if checking {
+                    guard self.timerCancellable == nil else { return }
+                    self.timerCancellable = self.progressTimer
+                        .autoconnect()
+                        .sink { [weak self] _ in self?.tick() }
+                } else {
+                    self.timerCancellable?.cancel()
+                    self.timerCancellable = nil
+                }
+            }
     }
 
     /// 原生 progress 给出真实下界；心跳只做视觉推进，不会回退也不会假装完成。

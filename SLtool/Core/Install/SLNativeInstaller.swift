@@ -146,8 +146,13 @@ enum SLNativeInstaller {
     static func probeTunnel(timeout: TimeInterval = 2.0) async -> Bool {
         let port = await resolvePort(timeout: min(timeout, 2.5))
         return await withCheckedContinuation { continuation in
+            // Port(rawValue:) 对越界取值返回 nil；单测/异常端口下不能靠 ! 崩溃。
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+                continuation.resume(returning: false)
+                return
+            }
             let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(deviceAddress),
-                                               port: NWEndpoint.Port(rawValue: port)!)
+                                               port: nwPort)
             let connection = NWConnection(to: endpoint, using: .tcp)
             var finished = false
             let finish: (Bool) -> Void = { reachable in
@@ -184,23 +189,33 @@ enum SLNativeInstaller {
         await withCheckedContinuation { continuation in
             let browser = NWBrowser(for: .bonjour(type: "_remotepairing._tcp", domain: "local."), using: .tcp)
             var finished = false
+            var probed = false
+            var probe: NWConnection?
             let finish: (UInt16) -> Void = { port in
                 guard !finished else { return }
                 finished = true
+                // 断开双向捕获环（handler -> finish -> browser/probe），并主动取消在途对象。
+                browser.browseResultsChangedHandler = nil
+                probe?.stateUpdateHandler = nil
+                probe?.cancel()
                 browser.cancel()
                 continuation.resume(returning: port)
             }
             browser.browseResultsChangedHandler = { results, _ in
+                // 回调会随结果增减少次触发，只探测一次，避免每次都新建连接造成泄漏。
+                guard !probed else { return }
                 // 优先选 loopback 接口上的记录，那才是「本机」的配对服务，
                 // 同一局域网里别处的设备也通告同名服务。
                 let services = results.filter { if case .service = $0.endpoint { return true }; return false }
                 let own = services.first { $0.interfaces.contains { $0.type == .loopback } }
                 guard let first = own ?? services.first else { return }
+                probed = true
                 let connection = NWConnection(to: first.endpoint, using: .tcp)
-                connection.stateUpdateHandler = { state in
+                probe = connection
+                connection.stateUpdateHandler = { [weak connection] state in
                     switch state {
                     case .ready, .waiting, .preparing:
-                        if let endpoint = connection.currentPath?.remoteEndpoint,
+                        if let endpoint = connection?.currentPath?.remoteEndpoint,
                            case .hostPort(_, let port) = endpoint {
                             finish(port.rawValue)
                         }
@@ -209,9 +224,6 @@ enum SLNativeInstaller {
                     }
                 }
                 connection.start(queue: .global())
-                // 连接拿不到 hostPort 时用 service 记录里的端口兜底。
-                // NWEndpoint.service 不直接带端口，这里给一次短延迟后交给超时回退。
-                _ = first
             }
             browser.start(queue: .global())
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(fallbackPort) }
