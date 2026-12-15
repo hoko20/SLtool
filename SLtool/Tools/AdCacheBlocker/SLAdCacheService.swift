@@ -205,7 +205,7 @@ enum SLAdCacheService {
     /// 扫描全部 App 的广告缓存目标。调用方需放在后台线程。
     /// `onProgress` 在后台线程回调，界面层自行切回主线程。
     static func scanAll(apps: [SandboxApp],
-                        onProgress: (Int, Int) -> Void) -> [AppEntry] {
+                        onProgress: @escaping (Int, Int) -> Void) -> [AppEntry] {
         var result: [AppEntry] = []
         let lock = NSLock()
         let queue = OperationQueue()
@@ -376,7 +376,7 @@ enum SLAdCacheService {
     /// 注意：sandbox extension 下可能被拒，调用方必须读回校验。
     private static func chmod(_ path: String, isDirectory: Bool, locked: Bool) -> Bool {
         let mode: mode_t = isDirectory ? (locked ? 0o555 : 0o755) : (locked ? 0o444 : 0o644)
-        return Darwin.chmod(path, mode) == 0
+        return path.withCString { Darwin.chmod($0, mode) == 0 }
     }
 
     /// 解锁一批目标（恢复可写）。
