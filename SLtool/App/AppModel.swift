@@ -123,10 +123,12 @@ final class AppModel: ObservableObject {
     /// 现在第一次只记录；从第二次开始只回收**最小化**的后台窗口，
     /// 用户正在看的前台窗口始终保留，生死交给系统 jetsam。
     private func observeMemoryPressure() {
-        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
-                                               object: nil,
-                                               queue: .main) { _ in
-            Task { @MainActor in
+        // 用 Combine sink 持有通知订阅（存进 cancellables），替代丢弃 token 的 addObserver，
+        // 避免 AppModel 与通知中心互相持有、也便于生命周期内统一取消。
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
                 let count = MultiTaskRegistry.shared.liveEntries().count
                 guard count > 0 else {
                     // 没有多窗口时清零，避免几小时前攒下的计数让下次首告就直接回收。
@@ -142,7 +144,7 @@ final class AppModel: ObservableObject {
                 LogStore.shared.warn("收到内存警告（第 \(self.memoryWarningCount) 次）："
                     + "回收后台窗口 \(reclaimed.count) 个，剩余 \(count - reclaimed.count) 个")
             }
-        }
+            .store(in: &cancellables)
         // 回到前台视为新的一轮：后台期间的警告不该让首屏第一次警告就回收窗口。
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .receive(on: RunLoop.main)

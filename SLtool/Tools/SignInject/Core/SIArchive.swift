@@ -8,24 +8,27 @@ enum SIArchive {
     // MARK: - deb (ar archive)
 
     static func extractDeb(_ url: URL, to dir: URL) throws {
-        let data = try Data(contentsOf: url)
-        var bytes = [UInt8](data)
-        guard bytes.count >= 8,
-              String(decoding: bytes[0..<8], as: UTF8.self) == "!<arch>\n" else {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count >= 8,
+              String(decoding: data[0..<8], as: UTF8.self) == "!<arch>\n" else {
             throw SIError.message("不是有效的 .deb（ar 头不匹配）")
         }
 
-        // ar 成员：60 字节头 + 数据（奇数长度补一个 \n）
+        // ar 成员：60 字节头 + 数据（奇数长度补一个 \n）。
+        // 在 raw buffer 上顺序扫描定位，成员数据用 Data 切片（COW 共享原缓冲，不整份拷贝）。
         var offset = 8
         var payloads: [(name: String, data: Data)] = []
-        while offset + 60 <= bytes.count {
-            let hdr = Array(bytes[offset..<(offset + 60)])
-            let name = ascii(hdr, 0..<16)
-            let size = Int(ascii(hdr, 48..<58)) ?? 0
-            offset += 60
-            guard size >= 0, offset + size <= bytes.count else { break }
-            payloads.append((name, Data(bytes[offset..<(offset + size)])))
-            offset += size + (size % 2)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let total = raw.count
+            while offset + 60 <= total {
+                let hdr = UnsafeRawBufferPointer(rebasing: raw[offset..<(offset + 60)])
+                let name = ascii(hdr, 0..<16)
+                let size = Int(ascii(hdr, 48..<58)) ?? 0
+                offset += 60
+                guard size >= 0, offset + size <= total else { break }
+                payloads.append((name, data[offset..<(offset + size)]))
+                offset += size + (size % 2)
+            }
         }
 
         // 优先 data.tar.gz；xz/zst 系统 Compression 不支持，明确报错而不是静默失败
@@ -33,7 +36,7 @@ enum SIArchive {
             guard let tar = gunzip(gz.data) else {
                 throw SIError.message("deb 里的 data.tar.gz 解压失败")
             }
-            try extractTar(Data(tar), to: dir)
+            try extractTar(tar, to: dir)
             return
         }
         if payloads.contains(where: { $0.name.hasPrefix("data.tar") }) {
@@ -45,36 +48,39 @@ enum SIArchive {
     // MARK: - tar
 
     private static func extractTar(_ data: Data, to dir: URL) throws {
-        let bytes = [UInt8](data)
-        var offset = 0
+        // 同样在 raw buffer 上扫描 tar 头，文件数据用 Data 切片，去掉整份 [UInt8] 拷贝。
         let fm = FileManager.default
-        while offset + 512 <= bytes.count {
-            let header = Array(bytes[offset..<(offset + 512)])
-            if header.allSatisfy({ $0 == 0 }) { break } // 两个全 0 块表示结束
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let total = raw.count
+            var offset = 0
+            while offset + 512 <= total {
+                let header = UnsafeRawBufferPointer(rebasing: raw[offset..<(offset + 512)])
+                if header.allSatisfy({ $0 == 0 }) { break } // 两个全 0 块表示结束
 
-            let nameField = ascii(header, 0..<100)
-            let prefix = ascii(header, 345..<500)
-            let relative = prefix.isEmpty ? nameField : "\(prefix)/\(nameField)"
-            let sizeField = ascii(header, 124..<136)
-            let size = Int(sizeField, radix: 8) ?? 0
-            let typeFlag = header[156]
+                let nameField = ascii(header, 0..<100)
+                let prefix = ascii(header, 345..<500)
+                let relative = prefix.isEmpty ? nameField : "\(prefix)/\(nameField)"
+                let sizeField = ascii(header, 124..<136)
+                let size = Int(sizeField, radix: 8) ?? 0
+                let typeFlag = header[156]
 
-            offset += 512
-            // 只落地普通文件；目录/符号链接跳过（dylib 都是普通文件）
-            guard (typeFlag == 0 || typeFlag == 48), !relative.isEmpty else {
+                offset += 512
+                // 只落地普通文件；目录/符号链接跳过（dylib 都是普通文件）
+                guard (typeFlag == 0 || typeFlag == 48), !relative.isEmpty else {
+                    offset += ((size + 511) / 512) * 512
+                    continue
+                }
+                guard offset + size <= total else { break }
+                let fileData = data[offset..<(offset + size)]
                 offset += ((size + 511) / 512) * 512
-                continue
-            }
-            guard offset + size <= bytes.count else { break }
-            let fileData = Data(bytes[offset..<(offset + size)])
-            offset += ((size + 511) / 512) * 512
 
-            // 防目录穿越
-            let clean = (relative as NSString).lastPathComponent
-            guard clean.lowercased().hasSuffix(".dylib") else { continue }
-            let dest = dir.appendingPathComponent(clean)
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? fileData.write(to: dest, options: .atomic)
+                // 防目录穿越
+                let clean = (relative as NSString).lastPathComponent
+                guard clean.lowercased().hasSuffix(".dylib") else { continue }
+                let dest = dir.appendingPathComponent(clean)
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? fileData.write(to: dest, options: .atomic)
+            }
         }
     }
 
@@ -96,6 +102,7 @@ enum SIArchive {
                 }
             }
             if written > 0 && written < capacity {
+                // 直接产出 Data，省掉调用方再包一层 Data(tar) 的整份拷贝。
                 return Data(output[0..<written])
             }
             if written >= capacity {
@@ -109,10 +116,10 @@ enum SIArchive {
 
     // MARK: - helper
 
-    private static func ascii(_ bytes: [UInt8], _ range: Range<Int>) -> String {
-        guard range.upperBound <= bytes.count else { return "" }
-        let slice = bytes[range]
-        var text = String(decoding: slice, as: UTF8.self)
+    /// 从 raw buffer 的指定区间解出 ASCII 字段（tar/ar 头都是定长 ASCII）。
+    private static func ascii(_ bytes: UnsafeRawBufferPointer, _ range: Range<Int>) -> String {
+        guard range.lowerBound >= 0, range.upperBound <= bytes.count else { return "" }
+        var text = String(decoding: bytes[range], as: UTF8.self)
         text = text.replacingOccurrences(of: "\0", with: "")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }

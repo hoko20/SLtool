@@ -42,6 +42,8 @@ final class DeviceService: ObservableObject {
     @Published private(set) var udid: String?
 
     private let config = TunnelConfig()
+    /// 持有通知订阅（替代丢弃 token 的 addObserver），避免重复注册时回调叠加。
+    private var cancellables = Set<AnyCancellable>()
     private var didStart = false
     /// 当前连接使用的配对内容，换了配对文件必须重建通道
     private var activePairing: String?
@@ -53,17 +55,16 @@ final class DeviceService: ObservableObject {
         // 上一次连接失败的红字不应该一直挂到下次手动重试：
         // 用户切出去打开 LocalDevVPN 再回来时，状态应回到「未连接」，
         // 由下一次连接给出新的结论，而不是继续显示旧错误。
-        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                               object: nil,
-                                               queue: .main) { [weak self] _ in
-            Task { @MainActor in
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
                 guard let self else { return }
                 if case .failed = self.state {
                     self.state = .idle
                     LogStore.shared.info("回到前台，清除上一次设备连接失败状态")
                 }
             }
-        }
+            .store(in: &cancellables)
     }
 
     var isReady: Bool { state == .ready }

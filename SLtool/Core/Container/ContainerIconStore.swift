@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import UIKit
+import Combine
 
 /// 容器应用图标的磁盘缩略图与内存缓存。
 ///
@@ -14,15 +15,16 @@ enum ContainerIconStore {
     /// 64pt @3x = 192px，与列表/网格的显示尺寸一致
     private static let maxPixel = 192
 
+    /// 持有内存警告订阅（静态单例，生命周期同 App），替代丢弃 token 的 addObserver。
+    private static var memoryWarningCancellable: AnyCancellable?
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.totalCostLimit = 12 * 1024 * 1024
         cache.countLimit = 120
-        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
-                                               object: nil,
-                                               queue: .main) { _ in
-            cache.removeAllObjects()
-        }
+        memoryWarningCancellable = NotificationCenter.default
+            .publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .receive(on: RunLoop.main)
+            .sink { _ in cache.removeAllObjects() }
         return cache
     }()
 
