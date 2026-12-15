@@ -424,21 +424,23 @@ struct MyAppsView: View {
         .background {
             ZStack {
                 // 跟随全局主题强调色（默认松绿），不再写死蓝紫。
+                // 保持纯渐变通透：不叠白覆盖——那会把松绿压成灰闷的浅绿，失去质感。
                 LinearGradient(colors: [theme.accent, theme.accentDeep],
                                startPoint: .topLeading,
                                endPoint: .bottomTrailing)
-                // 只留一个柔光圆：原来两层叠加让卡片信息区显得拥挤。
+                // 双圆层次：一大一小错落，卡片才有通透的立体感（单圆会显得平）。
                 Circle()
                     .fill(.white.opacity(0.10))
-                    .frame(width: 200, height: 200)
+                    .frame(width: 180, height: 180)
                     .offset(x: 120, y: -90)
-                // 薄白覆盖 = 降饱和一档，削弱高饱和色块的压迫感；
-                // 只混 8% 白，白色文字对比度仍足够。
-                Color.white.opacity(0.08)
+                Circle()
+                    .fill(.white.opacity(0.06))
+                    .frame(width: 120, height: 120)
+                    .offset(x: 40, y: 110)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: theme.accent.opacity(0.18), radius: 18, y: 10)
+        .shadow(color: theme.accent.opacity(0.22), radius: 18, y: 10)
     }
 
     /// 证书是否临近到期（30 天内）。临期只用图标提示，不叠撞色文字。

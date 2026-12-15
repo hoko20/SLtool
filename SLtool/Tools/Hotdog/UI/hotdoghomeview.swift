@@ -10,6 +10,10 @@ import UIKit
 /// 只依赖工具自己的 Logic 和 Core/FileKit 的共享能力，
 /// 不引用宿主的 AppModel、ContainerManager 或宿主目录。
 struct HotdogHomeView: View {
+    /// 订阅主题：去掉 RootView 的 .id() 重建后，本页靠 theme 依赖就地重绘，
+    /// 保证停留在沙盒页时改主题色/底色能立即生效，不必返回重进。
+    @EnvironmentObject private var theme: AppTheme
+
     @State private var recents: [HotdogRecentItem] = []
     @State private var favorites: [HotdogFavorite] = []
     @State private var openingID: String?
@@ -47,7 +51,8 @@ struct HotdogHomeView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(SLTheme.background)
+        .background(theme.background)
+        .tint(theme.accent)
         .navigationTitle("沙盒APP应用")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
