@@ -54,8 +54,17 @@ struct RootView: View {
                 SettingsView()
             }
         }
-        // 读 theme.accentHex 建立依赖，主题色变化时重绘整棵树刷新所有 static 配色。
+        // 读 theme.accent 建立依赖，主题变化时 RootView.body 重求值。
         .tint(theme.accent)
+        // 主题实时生效的关键：AppTheme.revision 在每次改色/换底色/换背景图时自增。
+        // 之前只靠 .tint() + 各页 static SLTheme.accent：后者不构成 SwiftUI 依赖，
+        // 停留在导航栈里的页面（如沙盒APP应用）改色后不重绘，必须返回重进才更新。
+        // 这里按 revision 重建 TabView 子树：所有页面 body 重新求值，static 配色读到新主题色。
+        // 重建会重新挂载下面的 onAppear / onOpenURL 等回调，但它们都是幂等的
+        // （恢复 tab、自动维护签名、监听场景），重复触发无副作用。
+        // 代价：改色时各 tab 的导航栈回到根页——换主题是低频操作，通常在设置页进行，可接受。
+        // Apple 系统返回箭头走系统 tint，不受影响。
+        .id(theme.revision)
         .onAppear {
             // 恢复上次页签（进程被容器启动重启过也一样），再处理启动失败
             tab = RootTab(rawValue: tabRaw) ?? .apps

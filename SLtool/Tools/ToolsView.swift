@@ -67,7 +67,10 @@ struct ToolsView: View {
 
 /// 开屏广告缓存锁死工具入口卡片。
 private struct AdBlockerToolCard: View {
-    private var tint: Color { SLTheme.accent }
+    /// 订阅主题：static SLTheme.accent 不是 SwiftUI 依赖，计算属性 tint 不参与视图值比较，
+    /// 改主题时父视图重绘但本卡片 body 不更新，会卡在旧色。改读 theme.accent 建立依赖。
+    @EnvironmentObject private var theme: AppTheme
+    private var tint: Color { theme.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -122,7 +125,8 @@ private struct AdBlockerToolCard: View {
 
 /// 签名注入工具入口卡片：独立的 IPA 签名 + dylib 静态注入工作区。
 private struct SignInjectToolCard: View {
-    private let tint = SLTheme.accent
+    @EnvironmentObject private var theme: AppTheme
+    private var tint: Color { theme.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -180,7 +184,8 @@ private struct AppToolCard: View {
     /// 与其他三张工具卡统一：图标底用强调色 14% 透明 + 强调色图标。
     /// 之前这里是强调色→深色的实心渐变 + 白色图标，在纸色卡片上是一整块重色，
     /// 比旁边三张浅底卡片突兀得多，故收敛成同一套视觉语言。
-    private var tint: Color { SLTheme.accent }
+    @EnvironmentObject private var theme: AppTheme
+    private var tint: Color { theme.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -236,7 +241,8 @@ private struct AppToolCard: View {
 /// 语音转发工具入口卡片（原「替换文件」）。
 /// 用 .aud / .amr 语音覆盖目标 .aud_tmp，保留文件名并自动备份。
 private struct VoiceForwardToolCard: View {
-    private let tint = SLTheme.accent
+    @EnvironmentObject private var theme: AppTheme
+    private var tint: Color { theme.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -283,16 +289,17 @@ private struct VoiceForwardToolCard: View {
             Image(systemName: icon).font(.system(size: 9, weight: .semibold))
             Text(title).font(.system(size: 10.5, weight: .medium))
         }
-        .foregroundStyle(SLTheme.accent)
+        .foregroundStyle(tint)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(SLTheme.accent.opacity(0.10), in: Capsule())
+        .background(tint.opacity(0.10), in: Capsule())
     }
 }
 
 /// 音频转换工具入口卡片：mp3/mp4 转 SILK 语音 / M4A，也可把微信语音转可播放 WAV。
 private struct AudioConvertToolCard: View {
-    private let tint = SLTheme.accent
+    @EnvironmentObject private var theme: AppTheme
+    private var tint: Color { theme.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -341,9 +348,9 @@ private struct AudioConvertToolCard: View {
             Image(systemName: icon).font(.system(size: 9, weight: .semibold))
             Text(title).font(.system(size: 10.5, weight: .medium))
         }
-        .foregroundStyle(SLTheme.accent)
+        .foregroundStyle(tint)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(SLTheme.accent.opacity(0.10), in: Capsule())
+        .background(tint.opacity(0.10), in: Capsule())
     }
 }

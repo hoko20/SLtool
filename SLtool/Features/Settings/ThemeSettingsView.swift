@@ -129,24 +129,25 @@ struct ThemeSettingsView: View {
                     } label: {
                         VStack(spacing: 7) {
                             let selected = theme.backgroundHex == preset.hex && theme.backgroundImage == nil
-                            ZStack(alignment: .bottomTrailing) {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(hex: preset.hex))
-                                    .frame(height: 54)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(selected ? theme.accent : Color.primary.opacity(0.12),
-                                                    lineWidth: selected ? 2.5 : 0.8)
-                                    )
-                                // 色值内嵌（上次列表版有、改网格后丢）：按底色明暗自动切字色
-                                Text("#\(preset.hex)")
-                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(AppTheme.isLight(preset.hex) ? Color.black.opacity(0.62) : Color.white.opacity(0.9))
-                                    .padding(.bottom, 6)
-                                if selected {
-                                    selectionBadge.offset(x: 5, y: 5)
+                            // 色块为主体；色值居中、选中角标仍贴右下角，互不遮挡
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(hex: preset.hex))
+                                .frame(height: 54)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(selected ? theme.accent : Color.primary.opacity(0.12),
+                                                lineWidth: selected ? 2.5 : 0.8)
+                                )
+                                .overlay(alignment: .center) {
+                                    Text("#\(preset.hex)")
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(AppTheme.isLight(preset.hex) ? Color.black.opacity(0.65) : Color.white.opacity(0.92))
                                 }
-                            }
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        selectionBadge.offset(x: 5, y: 5)
+                                    }
+                                }
                             Text(preset.name)
                                 .font(.system(size: 11))
                                 .foregroundStyle(selected ? theme.accent : Color.primary)

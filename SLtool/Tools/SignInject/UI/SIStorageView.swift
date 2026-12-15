@@ -82,10 +82,13 @@ struct SIStorageView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { refresh() } label: {
                     ZStack {
-                        Circle().fill(theme.accent.opacity(0.12))
+                        // 白底圆钮 + 轻阴影，对齐返回箭头样式；图标仍跟随主题色
+                        Circle()
+                            .fill(Color.white)
+                            .shadow(color: Color.black.opacity(0.10), radius: 3, x: 0, y: 1)
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(theme.accentDeep)
+                            .foregroundStyle(theme.accent)
                     }
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())

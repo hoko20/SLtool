@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 /// 下载账号管理：多账号切换、删除、凭证导入导出。
 /// 与「设置 → 账号与授权」的签名账号完全独立，互不干扰。
 struct StoreAccountView: View {
+    /// 从商店首页「导入凭证」入口进入时自动弹出文件选择器，避免用户再找一次按钮。
+    var autoOpenImporter: Bool = false
+
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store = StoreAccountStore.shared
@@ -81,6 +84,9 @@ struct StoreAccountView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(SLTheme.background)
+            .onAppear {
+                if autoOpenImporter { showImporter = true }
+            }
             .navigationTitle("下载账号")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

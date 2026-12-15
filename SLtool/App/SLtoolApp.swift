@@ -32,8 +32,7 @@ struct SLtoolApp: App {
             RootView()
                 .environmentObject(model)
                 .environmentObject(theme)
-                // 读 theme.accent 建立 @Published 依赖：改色时整条视图链重新求值，
-                // static 配色（SLTheme / SIPalette）随之更新，且导航栈状态保留。
+                // 读 theme.accent 建立 @Published 依赖，主题色变化时本视图链重求值。
                 .tint(theme.accent)
                 .preferredColorScheme(nil)
         }

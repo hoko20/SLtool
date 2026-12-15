@@ -17,6 +17,7 @@ struct StoreHomeView: View {
     @State private var platform: SLStorePlatform = StoreSettingsStore.shared.settings.platform
     @State private var chart: SLStoreChart = .free
     @State private var showAccountSheet = false
+    @State private var showAccountImport = false
     @State private var showLogin = false
     @State private var showSettings = false
     @State private var showCache = false
@@ -75,6 +76,9 @@ struct StoreHomeView: View {
             }
             .sheet(isPresented: $showAccountSheet) {
                 StoreAccountView().environmentObject(model)
+            }
+            .sheet(isPresented: $showAccountImport) {
+                StoreAccountView(autoOpenImporter: true).environmentObject(model)
             }
             .sheet(isPresented: $showLogin) {
                 StoreSignInView().environmentObject(model)
@@ -156,6 +160,16 @@ struct StoreHomeView: View {
                     } label: {
                         Label(accountStore.isSignedIn ? "管理账号" : "登录下载账号",
                               systemImage: accountStore.isSignedIn ? "person.2" : "person.crop.circle.badge.plus")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(SLTheme.accent)
+
+                    // 未登录时直接给出导入凭证入口：上次备份的登录态恢复就靠它，
+                    // 不必先进登录再绕到账号管理页找导入。
+                    Button { showAccountImport = true } label: {
+                        Label("导入凭证", systemImage: "square.and.arrow.down")
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .buttonStyle(.bordered)

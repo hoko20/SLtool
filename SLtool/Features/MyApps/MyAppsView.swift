@@ -406,10 +406,11 @@ struct MyAppsView: View {
 
             HStack(spacing: 8) {
                 // 两个 chip 等宽：证书日期变成 2026-12-2 后也不会把 App ID 挤小。
-                quotaChip(icon: "seal.fill",
+                // 证书临期改用警示图标提示，不再往彩色 hero 上叠固定黄字（红底叠黄发脏）。
+                quotaChip(icon: certificateNearExpiry ? "exclamationmark.triangle.fill" : "seal.fill",
                           title: "证书",
                           value: model.certificateCompactText,
-                          tint: certificateTint)
+                          tint: .white)
                     .frame(maxWidth: .infinity)
                 quotaChip(icon: "app.badge.checkmark",
                           title: "App ID",
@@ -426,24 +427,25 @@ struct MyAppsView: View {
                 LinearGradient(colors: [theme.accent, theme.accentDeep],
                                startPoint: .topLeading,
                                endPoint: .bottomTrailing)
+                // 只留一个柔光圆：原来两层叠加让卡片信息区显得拥挤。
                 Circle()
                     .fill(.white.opacity(0.10))
-                    .frame(width: 180, height: 180)
+                    .frame(width: 200, height: 200)
                     .offset(x: 120, y: -90)
-                Circle()
-                    .fill(.white.opacity(0.06))
-                    .frame(width: 120, height: 120)
-                    .offset(x: 40, y: 110)
+                // 薄白覆盖 = 降饱和一档，削弱高饱和色块的压迫感；
+                // 只混 8% 白，白色文字对比度仍足够。
+                Color.white.opacity(0.08)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: theme.accent.opacity(0.25), radius: 18, y: 10)
+        .shadow(color: theme.accent.opacity(0.18), radius: 18, y: 10)
     }
 
-    private var certificateTint: Color {
-        guard let expiry = model.certificateExpiry else { return Color(red: 1.0, green: 0.84, blue: 0.4) }
+    /// 证书是否临近到期（30 天内）。临期只用图标提示，不叠撞色文字。
+    private var certificateNearExpiry: Bool {
+        guard let expiry = model.certificateExpiry else { return false }
         let days = Calendar.current.dateComponents([.day], from: Date(), to: expiry).day ?? 0
-        return days <= 30 ? Color(red: 1.0, green: 0.84, blue: 0.4) : .white
+        return days <= 30
     }
 
     private func quotaChip(icon: String, title: String, value: String, tint: Color) -> some View {
@@ -777,6 +779,9 @@ private extension MyAppsView {
 }
 
 private struct AppCard: View {
+    /// 订阅主题：卡片内的天数/进度条常态色跟随强调色，不能读 static 色。
+    @EnvironmentObject private var theme: AppTheme
+
     let app: InstalledApp
     let onRefresh: () -> Void
     var isWorking: Bool = false
@@ -798,10 +803,12 @@ private struct AppCard: View {
     let onDelete: () -> Void
     let onRemoveRecord: () -> Void
 
+    /// 剩余天数配色：常态跟随主题强调色，只在真正临期时才亮警示色。
+    /// 之前常态固定用 success 绿，和红色主题形成红绿撞色（互补色最刺眼）。
     private var expiryColor: Color {
         if app.daysLeft <= 1 { return SLTheme.danger }
         if app.isExpiringSoon { return SLTheme.warning }
-        return SLTheme.success
+        return theme.accent
     }
 
     /// 淡红色：剩余 2 天及以内提示用

@@ -864,6 +864,20 @@ final class ContainerManager: ObservableObject {
         guard patchRevision >= 7, SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
             return "\(app.name) 还没完成容器化签名。请先点一次「启动」，正常进入后再用「在新窗口打开」。"
         }
+        // 多窗口是在 appex 里直接 dlopen guest 主程序，没有宿主那套解密环境。
+        // 若主程序仍是 FairPlay 加密状态(cryptid!=0)，dyld 加载时会调
+        // mremap_encrypted 请求内核解密；appex 往往拿不到该 App 的解密授权，
+        // 报 "could not register fairplay decryption, mremap_encrypted() => -1"，
+        // 表现为窗口出现后立刻闪退。这里提前拦下并给出可执行出口，
+        // 避免用户面对一次无提示闪退、误以为是多窗口功能坏了。
+        if let execURL = ContainerSigner.executableURL(of: bundle),
+           MachOScan.slices(of: execURL).contains(where: { $0.cryptid != 0 }) {
+            return """
+            \(app.name) 的主程序仍是 FairPlay 加密状态（未砸壳），后台多窗口无法完成解密，会启动后立刻闪退。
+
+            请先用「商店 - 解密」把这个 App 的 IPA 砸壳后重新导入，或确认下载它的 Apple ID 已在系统「App Store」登录过一次，再点一次普通「启动」。已解密的 App 才能稳定多窗口运行。
+            """
+        }
         return nil
     }
 

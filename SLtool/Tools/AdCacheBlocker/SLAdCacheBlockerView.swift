@@ -14,6 +14,8 @@ struct SLAdCacheBlockerView: View {
     @State private var expanded: Set<String> = []
     @State private var resultText: String?
     @State private var resultIsError = false
+    /// 规则管理页（自定义监控路径 / 白名单）
+    @State private var showRules = false
 
     private var totalBytes: Int64 {
         entries.reduce(0) { sum, e in
@@ -64,6 +66,13 @@ struct SLAdCacheBlockerView: View {
         .onReceive(NotificationCenter.default.publisher(for: SandboxAccessService.didResetNotification)) { _ in
             Task { await scan(force: true) }
         }
+        // 规则页增删改后发通知：自定义路径/白名单变更立即重扫生效
+        .onReceive(NotificationCenter.default.publisher(for: .adCacheRulesDidChange)) { _ in
+            Task { await scan(force: true) }
+        }
+        .sheet(isPresented: $showRules) {
+            SLAdCacheRulesView().environmentObject(theme)
+        }
     }
 
     // MARK: - 顶部汇总
@@ -81,6 +90,19 @@ struct SLAdCacheBlockerView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                // 自定义监控路径 / 白名单入口
+                Button { showRules = true } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text("规则")
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(theme.accent.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
                 if scanning {
                     ProgressView().scaleEffect(0.8)
                 }
@@ -129,7 +151,7 @@ struct SLAdCacheBlockerView: View {
                     .font(.system(size: 34))
                     .foregroundStyle(theme.accent.opacity(0.5))
                 Text("未发现已知广告缓存").font(.system(size: 14, weight: .medium))
-                Text("当前设备未检测到路径表内的开屏/广告缓存目录。若装有国内主流 App 却为空，请确认沙盒访问已授权。")
+                Text("已按 SDK 目录名深度扫描用户 App 的缓存目录，未发现广告素材。系统 App 与无容器访问权限的 App 会跳过——正常只列出真正存在广告缓存的第三方 App，并非设备上的全部应用。若装有国内主流 App 却为空，请确认沙盒访问已授权。")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -189,6 +211,16 @@ struct SLAdCacheBlockerView: View {
         }
         .padding(13)
         .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contextMenu {
+            Button {
+                var items = SLAdWatchRules.shared.whitelist
+                guard !items.contains(where: { $0.id == entry.bundleID }) else { return }
+                items.append(SLAdWatchRules.WhitelistEntry(raw: entry.bundleID, note: entry.name))
+                SLAdWatchRules.shared.whitelist = items
+            } label: {
+                Label("加白名单：跳过整个 \(entry.name)", systemImage: "app.badge")
+            }
+        }
     }
 
     private func targetRow(_ t: SLAdCacheService.Target) -> some View {
@@ -207,6 +239,25 @@ struct SLAdCacheBlockerView: View {
             } else {
                 Text(SLAdCacheService.formatBytes(t.bytes))
                     .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu {
+            Button {
+                var items = SLAdWatchRules.shared.whitelist
+                let raw = t.bundleID + "|" + t.relPath
+                guard !items.contains(where: { $0.id == raw }) else { return }
+                items.append(SLAdWatchRules.WhitelistEntry(raw: raw, note: t.label))
+                SLAdWatchRules.shared.whitelist = items
+            } label: {
+                Label("加白名单：不再扫描此路径", systemImage: "hand.raised")
+            }
+            Button {
+                var items = SLAdWatchRules.shared.whitelist
+                guard !items.contains(where: { $0.id == t.bundleID }) else { return }
+                items.append(SLAdWatchRules.WhitelistEntry(raw: t.bundleID, note: t.appName))
+                SLAdWatchRules.shared.whitelist = items
+            } label: {
+                Label("加白名单：跳过整个 \(t.appName)", systemImage: "app.badge")
             }
         }
     }
@@ -233,7 +284,7 @@ struct SLAdCacheBlockerView: View {
             Label("生效边界", systemImage: "info.circle")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(theme.accent)
-            Text("本功能只清空并锁死本地广告缓存目录与配置文件，阻止广告素材落盘；应用自身的广告网络请求依然存在，纯联网实时广告仍可能出现。依赖 hotd0g 沙盒授权，若系统拒绝 chmod 权限修改，物料会清空但无法锁死，界面会如实提示。解锁或卸载重装 App 可恢复。")
+            Text("扫描覆盖用户安装的第三方 App（系统 App 一律跳过）：先按已知 App 专属路径匹配，再对 Documents / Caches / Application Support / tmp 递归浅扫，按 90+ 主流广告 SDK 目录名识别，只列出真正存在广告素材的 App。本功能只清空并锁死本地广告缓存，应用自身的联网广告请求依然存在。依赖 hotd0g 沙盒授权，若系统拒绝 chmod，物料会清空但无法锁死，界面会如实提示。解锁或卸载重装 App 可恢复。点汇总卡的「规则」可添加自定义监控路径（覆盖非主流 SDK）与白名单（按 App 或路径排除误伤），改动后自动重扫；长按 App 卡片或目标行也能快速加白。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
