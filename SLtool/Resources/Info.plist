@@ -22,6 +22,15 @@
 	<dict>
 		<key>CFBundleAlternateIcons</key>
 		<dict>
+			<key>Pine</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon-pine</string>
+				</array>
+				<key>UIPrerenderedIcon</key>
+				<false/>
+			</dict>
 			<key>Blue</key>
 			<dict>
 				<key>CFBundleIconFiles</key>

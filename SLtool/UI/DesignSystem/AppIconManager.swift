@@ -5,6 +5,7 @@ import UIKit
 enum AppIconManager {
     enum Icon: String, CaseIterable, Identifiable {
         case `default` = "Default"
+        case pine = "Pine"
         case blue = "Blue"
         case gold = "Gold"
         case rose = "Rose"
@@ -18,6 +19,7 @@ enum AppIconManager {
         var title: String {
             switch self {
             case .default: return "默认"
+            case .pine: return "松绿"
             case .blue: return "海蓝"
             case .gold: return "暖金"
             case .rose: return "玫红"

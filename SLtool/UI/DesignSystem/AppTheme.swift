@@ -124,7 +124,7 @@ final class AppTheme: ObservableObject {
         var id: String { hex }
     }
     static let backgroundPresets: [BackgroundPreset] = [
-        .init(hex: defaultBackgroundHex, name: "LCSign 纸色"), // 默认：截图采样 #F5F2ED
+        .init(hex: defaultBackgroundHex, name: "经典纸色"), // 默认：暖白纸感 #F5F2ED
         .init(hex: "F5F4EF", name: "暖白纸"),
         .init(hex: "FFFFFF", name: "纯白"),
         .init(hex: "F2F4F6", name: "雾灰"),

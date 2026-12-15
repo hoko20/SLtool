@@ -119,39 +119,48 @@ struct ThemeSettingsView: View {
 
     private var backgroundSection: some View {
         Section {
-            ForEach(AppTheme.backgroundPresets) { preset in
-                Button {
-                    theme.setBackground(preset.hex)
-                } label: {
-                    HStack(spacing: 12) {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color(hex: preset.hex))
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
-                            )
-                        Text(preset.name)
-                            .font(.system(size: 14))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text("#\(preset.hex)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        if theme.backgroundHex == preset.hex && theme.backgroundImage == nil {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(theme.accent)
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
+                spacing: 16
+            ) {
+                ForEach(AppTheme.backgroundPresets) { preset in
+                    Button {
+                        theme.setBackground(preset.hex)
+                    } label: {
+                        VStack(spacing: 7) {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(hex: preset.hex))
+                                .frame(height: 52)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(
+                                            theme.backgroundHex == preset.hex && theme.backgroundImage == nil
+                                                ? theme.accent : Color.primary.opacity(0.12),
+                                            lineWidth: theme.backgroundHex == preset.hex && theme.backgroundImage == nil ? 2.5 : 0.8
+                                        )
+                                )
+                                .overlay(alignment: .bottomTrailing) {
+                                    if theme.backgroundHex == preset.hex && theme.backgroundImage == nil {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(theme.accent)
+                                            .offset(x: 4, y: 4)
+                                    }
+                                }
+                            Text(preset.name)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.backgroundHex == preset.hex && theme.backgroundImage == nil ? theme.accent : Color.primary)
+                                .lineLimit(1)
                         }
                     }
-                    .padding(.vertical, 3)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.vertical, 6)
         } header: {
             Text("底色背景")
         } footer: {
-            Text("内置协调配色，点击即选；默认 LCSign 纸色。文字会随明暗自动切深/浅，保证可读。")
+            Text("内置协调配色，点击即选；默认经典纸色。文字会随明暗自动切深/浅，保证可读。")
         }
     }
 
@@ -213,35 +222,43 @@ struct ThemeSettingsView: View {
 
     private var iconSection: some View {
         Section {
-            ForEach(AppIconManager.Icon.allCases) { icon in
-                Button {
-                    AppIconManager.set(icon) { ok in
-                        DispatchQueue.main.async {
-                            if ok {
-                                iconName = icon.rawValue
-                                iconToast = "已切换为\(icon.title)图标"
-                            } else {
-                                iconToast = "图标切换失败"
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
+                spacing: 18
+            ) {
+                ForEach(AppIconManager.Icon.allCases) { icon in
+                    Button {
+                        AppIconManager.set(icon) { ok in
+                            DispatchQueue.main.async {
+                                if ok {
+                                    iconName = icon.rawValue
+                                    iconToast = "已切换为\(icon.title)图标"
+                                } else {
+                                    iconToast = "图标切换失败"
+                                }
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 7) {
+                            iconThumbnail(icon)
+                            Text(icon.title)
+                                .font(.system(size: 11))
+                                .foregroundStyle(iconName == icon.rawValue ? theme.accent : Color.primary)
+                                .lineLimit(1)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if iconName == icon.rawValue {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(theme.accent)
+                                    .offset(x: 5, y: -5)
                             }
                         }
                     }
-                } label: {
-                    HStack(spacing: 12) {
-                        iconThumbnail(icon)
-                        Text(icon.title)
-                            .font(.system(size: 14))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if iconName == icon.rawValue {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(SLTheme.accent)
-                        }
-                    }
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.vertical, 6)
         } header: {
             Text("应用图标")
         } footer: {
@@ -252,18 +269,18 @@ struct ThemeSettingsView: View {
     private func iconThumbnail(_ icon: AppIconManager.Icon) -> some View {
         let color = iconColor(icon)
         return ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(color)
             Circle()
-                .stroke(.white, lineWidth: 5)
-                .frame(width: 22, height: 22)
+                .stroke(.white, lineWidth: 6)
+                .frame(width: 32, height: 32)
             Circle()
                 .fill(.white)
-                .frame(width: 9, height: 9)
+                .frame(width: 12, height: 12)
         }
-        .frame(width: 40, height: 40)
+        .frame(width: 56, height: 56)
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .stroke(Color.primary.opacity(0.1), lineWidth: 0.8)
         )
     }
@@ -271,6 +288,7 @@ struct ThemeSettingsView: View {
     private func iconColor(_ icon: AppIconManager.Icon) -> Color {
         switch icon {
         case .default: return SLTheme.accent
+        case .pine: return Color(hex: "2E6B54")
         case .blue: return Color(hex: "2F6FDB")
         case .gold: return Color(hex: "E8A82C")
         case .rose: return Color(hex: "D95A7A")
