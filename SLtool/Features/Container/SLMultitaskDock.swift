@@ -19,6 +19,16 @@ private func slDockTrace(_ body: String) {
     try? out.write(toFile: path, atomically: true, encoding: .utf8)
 }
 
+/// dock 的原生 pan 与内部的 SwiftUI 按钮、以及它下方可能被覆盖的列表滚动手势共存。
+/// shouldRecognizeSimultaneouslyWith 返回 true：避免 dock 压在可滚动列表上时，两边
+/// 手势互相等待对方失败，表现为「拖动卡卡的、列表滑不动」。按钮的 touch 不拦，照常响应。
+private final class SLDockPanDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
 /// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
 ///
 /// 这里严格按上游实现：不另建 UIWindow，而是把 hostingController.view 直接加到
@@ -157,6 +167,7 @@ final class SLMultitaskDock: NSObject, ObservableObject {
     /// 布局 → 再改 frame 的回环，所以跟手、没有延迟；同时支持 2D 自由移动。
     private var panStartFrame: CGRect?
     private var panGestureInstalled = false
+    private let panDelegate = SLDockPanDelegate()
 
     /// 把 origin 夹在窗口安全区内，保证快捷栏不会被拖出屏幕。
     private func clampedOrigin(_ origin: CGPoint,
@@ -225,7 +236,14 @@ final class SLMultitaskDock: NSObject, ObservableObject {
             // cancelsTouchesInView = false：拖动时仍允许里面的按钮收到点击；
             // pan 只有在明显移动后才接管，轻点图标不会误触发拖动。
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDockPan(_:)))
+            // 允许与列表滚动手势并存：dock 压在可滚动列表上时，两个 pan 不再互相
+            // 等待对方失败，拖动跟手、不卡顿。
+            pan.delegate = panDelegate
+            // 关键：默认 true 会让 UIKit 延迟把 touch 交给 SwiftUI，按钮（尤其底部
+            // 展开/收起箭头）要等 pan 判定失败才收到点击，快速点就"没反应"。
+            // 关掉延迟，按钮立刻拿到 touch；pan 仍靠位移阈值区分"点"和"拖"。
             pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
             view.addGestureRecognizer(pan)
             panGestureInstalled = true
         }
@@ -333,8 +351,22 @@ struct SLMultitaskDockView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
-                    Text(app.name)
-                        .font(.system(size: 11))
+                    // 长按图标即可看到进程身份：PID 是排查多窗口/闪退的关键信息。
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name)
+                            .font(.system(size: 12, weight: .semibold))
+                        if let pid = app.launcher?.pid, pid > 0 {
+                            Text("PID \(pid)")
+                                .font(.system(size: 11, design: .monospaced))
+                        } else {
+                            Text("PID — 启动中")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(app.id)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
                     if !app.pending {
                         Button {
                             dock.activate(id: app.id)
