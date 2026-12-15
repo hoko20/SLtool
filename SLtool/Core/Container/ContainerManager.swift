@@ -852,6 +852,19 @@ final class ContainerManager: ObservableObject {
         return contents.first { $0.pathExtension == "app" }
     }
 
+    /// 未砸壳的 guest 主程序（cryptid != 0）由 dyld 加载时会调 mremap_encrypted
+    /// 请求内核解密，失败返回 -1，进程在进 main 前就被杀——用户只看到一次闪退。
+    /// 经典启动（宿主 dlopen）和多窗口（appex dlopen）都没有第三方 App 的解密授权，
+    /// 两条路径共用这份提示，避免只拦一处、另一处仍然裸崩。
+    static func fairPlayBlockMessage(appName: String, execURL: URL) -> String? {
+        guard MachOScan.slices(of: execURL).contains(where: { $0.cryptid != 0 }) else { return nil }
+        return """
+        \(appName) 的主程序仍是 FairPlay 加密状态（未砸壳），普通启动和多窗口都会在加载时闪退（mremap_encrypted 失败），必须先砸壳才能运行。
+
+        请到「商店 - 解密」把这个 App 砸壳后重新导入。若解密提示设备没有授权，先用下载它的 Apple ID 在系统「App Store」登录并下载过一次该 App，再回来解密。
+        """
+    }
+
     /// 独立窗口的前置条件：appex 是直接 dlopen guest 主程序，没有经典启动那套
     /// dylibify + 重签兜底。必须先完成过一次经典启动，否则拉起来只是空转进程。
     /// 返回 nil 表示可以直接用 appex 拉起。
@@ -859,24 +872,16 @@ final class ContainerManager: ObservableObject {
         guard let bundle = appBundleURL(for: app) else {
             return "找不到 \(app.name) 的应用包，请重新导入"
         }
+        // 未砸壳的包无论哪条启动路径都跑不起来，先给出解密指引，
+        // 别让用户白跑一遍「先启动、再多窗口」的流程。
+        if let execURL = ContainerSigner.executableURL(of: bundle),
+           let blocked = Self.fairPlayBlockMessage(appName: app.name, execURL: execURL) {
+            return blocked
+        }
         let info = NSDictionary(contentsOf: bundle.appendingPathComponent("LCAppInfo.plist")) as? [String: Any]
         let patchRevision = info?["LCPatchRevision"] as? Int ?? 0
         guard patchRevision >= 7, SLContainerRuntime.isGuestSignatureValid(bundle.path) else {
             return "\(app.name) 还没完成容器化签名。请先点一次「启动」，正常进入后再用「在新窗口打开」。"
-        }
-        // 多窗口是在 appex 里直接 dlopen guest 主程序，没有宿主那套解密环境。
-        // 若主程序仍是 FairPlay 加密状态(cryptid!=0)，dyld 加载时会调
-        // mremap_encrypted 请求内核解密；appex 往往拿不到该 App 的解密授权，
-        // 报 "could not register fairplay decryption, mremap_encrypted() => -1"，
-        // 表现为窗口出现后立刻闪退。这里提前拦下并给出可执行出口，
-        // 避免用户面对一次无提示闪退、误以为是多窗口功能坏了。
-        if let execURL = ContainerSigner.executableURL(of: bundle),
-           MachOScan.slices(of: execURL).contains(where: { $0.cryptid != 0 }) {
-            return """
-            \(app.name) 的主程序仍是 FairPlay 加密状态（未砸壳），后台多窗口无法完成解密，会启动后立刻闪退。
-
-            请先用「商店 - 解密」把这个 App 的 IPA 砸壳后重新导入，或确认下载它的 Apple ID 已在系统「App Store」登录过一次，再点一次普通「启动」。已解密的 App 才能稳定多窗口运行。
-            """
         }
         return nil
     }
@@ -914,6 +919,13 @@ final class ContainerManager: ObservableObject {
 
         guard let execURL = ContainerSigner.executableURL(of: bundle) else {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
+        }
+
+        // 未砸壳的包在主程序 dlopen 时必崩（mremap_encrypted => -1），且崩在进 main
+        // 之前、用户看不到任何提示。这里前置拦下给出解密出口——与多窗口共用同一份
+        // 判断，避免经典启动这条路径漏检、让用户面对一次莫名其妙的闪退。
+        if let blocked = Self.fairPlayBlockMessage(appName: app.name, execURL: execURL) {
+            throw SLToolError.message(blocked)
         }
 
         // 勾选了「带 JIT 启动」时，先给宿主 attach 调试器，再让 guest 加载。
