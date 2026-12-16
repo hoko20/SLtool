@@ -71,14 +71,18 @@ struct SIProjectView: View {
                                 }
                             } label: {
                                 Label(cert.teamName.isEmpty ? cert.subject : cert.teamName,
-                                      systemImage: (!projectConfigOnly && project?.certificateID == cert.id) ? "checkmark" : "key.fill")
+                                      systemImage: (!projectConfigOnly && project?.signingSource == .imported && project?.certificateID == cert.id) ? "checkmark" : "key.fill")
                                 .lineLimit(1)
                             }
                         }
                     }
                     Divider()
                     Button {
-                        update { $0.configOnlyNoSign = false }
+                        update { p in
+                            p.configOnlyNoSign = false
+                            p.signingSource = .sltool
+                            p.certificateID = nil
+                        }
                     } label: {
                         Label("使用 SLtool 账号签名", systemImage: (!projectConfigOnly && project?.signingSource == .sltool) ? "checkmark" : "person.badge.key")
                     }
@@ -581,7 +585,10 @@ struct SIProjectView: View {
                 // 两个 tab：导入的证书 / SLtool 自身证书
                 Picker("签名来源", selection: Binding(
                     get: { project.signingSource },
-                    set: { v in update { p in p.signingSource = v; if v == .sltool { p.configOnlyNoSign = false } } }
+                    set: { v in update { p in
+                        p.signingSource = v
+                        if v == .sltool { p.configOnlyNoSign = false; p.certificateID = nil }
+                    } }
                 )) {
                     ForEach(SISigningSource.allCases) { Text($0.title).tag($0) }
                 }
@@ -640,7 +647,7 @@ struct SIProjectView: View {
                                   title: cert.teamName.isEmpty ? cert.subject : cert.teamName,
                                   subtitle: "\(cert.subject) · \(SICertificate.dateText(cert.expiry))",
                                   selected: !project.configOnlyNoSign && project.certificateID == cert.id) {
-                        update { p in p.configOnlyNoSign = false; p.certificateID = cert.id }
+                        update { p in p.configOnlyNoSign = false; p.signingSource = .imported; p.certificateID = cert.id }
                     }
                 }
             }
