@@ -1,15 +1,32 @@
 {
-  "color-space-for-untagged-svg-colors": "srgb",
+  "color-space-for-untagged-svg-colors": "display-p3",
+  "fill": {
+    "automatic-gradient": "srgb:0.87843,0.90980,0.94902,1.00000"
+  },
   "groups": [
     {
-      "name": "Artwork",
       "layers": [
         {
-          "name": "Artwork",
+          "fill": "none",
           "image-name": "Artwork.png",
-          "glass": false
+          "name": "Artwork",
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
         }
-      ]
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 1
+      }
     }
   ],
   "supported-platforms": {
