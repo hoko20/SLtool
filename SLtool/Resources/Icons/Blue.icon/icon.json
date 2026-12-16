@@ -1,0 +1,21 @@
+{
+  "color-space-for-untagged-svg-colors": "srgb",
+  "groups": [
+    {
+      "name": "Artwork",
+      "layers": [
+        {
+          "name": "Artwork",
+          "image-name": "Artwork.png",
+          "glass": false
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

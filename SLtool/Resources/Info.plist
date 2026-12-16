@@ -16,86 +16,9 @@
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<!-- 可切换的应用图标（主题设置页调用 setAlternateIconName）。
-	     默认图标由 asset catalog（AppIcon.appiconset）管理，这里只注册备用图标。 -->
-	<key>CFBundleIcons</key>
-	<dict>
-		<key>CFBundleAlternateIcons</key>
-		<dict>
-			<key>Pine</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-pine</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Blue</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-blue</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Gold</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-gold</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Rose</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-rose</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Cyan</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-cyan</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Peach</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-peach</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Violet</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-violet</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>Star</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>icon-star</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-		</dict>
-	</dict>
+	<!-- 主图标与 8 个备用图标均由 Icon Composer 文档（Resources/Icons/*.icon）提供；
+	     CFBundleIcons/CFBundleAlternateIcons 由 Xcode 从 build setting 自动生成，
+	     切勿在此手写，否则会覆盖系统生成的条目。 -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -149,6 +149,37 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      # .icon 必须被 Xcode 识别为 folder.iconcomposer.icon，否则只当普通目录拷贝，
+      # 图层不会获得系统玻璃材质与边缘白边。同时用 Icon Composer CLI 导出实拍预览。
+      - name: Verify Icon Composer setup
+        run: |
+          set -e
+          COUNT=$(grep -c "folder.iconcomposer.icon" SLtool.xcodeproj/project.pbxproj || true)
+          echo "icon file references: $COUNT"
+          if [ "$COUNT" -lt 9 ]; then
+            echo "::error::少于 9 个 .icon 引用被标记为 folder.iconcomposer.icon"
+            grep -n "\.icon" SLtool.xcodeproj/project.pbxproj | head -30 || true
+            exit 1
+          fi
+          if grep -q "lastKnownFileType = wrapper.icon;" SLtool.xcodeproj/project.pbxproj; then
+            echo "::error::仍有 .icon 停留在 wrapper.icon，postGenCommand 未生效"
+            exit 1
+          fi
+
+          ICTOOL="$(dirname "$(xcode-select -p)")/Applications/Icon Composer.app/Contents/Executables/ictool"
+          if [ -x "$ICTOOL" ]; then
+            mkdir -p icon-previews
+            for rendition in Default Dark ClearLight TintedLight; do
+              "$ICTOOL" SLtool/Resources/Icons/AppIcon.icon \
+                --export-image --output-file "icon-previews/$rendition.png" \
+                --platform iOS --rendition "$rendition" --width 1024 --height 1024 --scale 1 \
+                || echo "WARN: ictool $rendition 导出失败（不影响构建）"
+            done
+            ls -lh icon-previews || true
+          else
+            echo "WARN: 未找到 ictool：$ICTOOL，跳过预览导出"
+          fi
+
       - name: Compile
         run: |
           set -o pipefail
@@ -242,6 +273,24 @@ jobs:
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
           BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
           MINOS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PATH/Info.plist")
+
+          # 构建期护栏：Xcode 必须已从 .icon 生成完整 CFBundleIcons，
+          # 否则主图标会退回空白、备用图标切换失效。
+          APP_PLIST="$APP_PATH/Info.plist" python3 - <<'PY'
+          import os, plistlib, sys
+          with open(os.environ["APP_PLIST"], "rb") as f:
+              p = plistlib.load(f)
+          icons = p.get("CFBundleIcons", {})
+          primary = icons.get("CFBundlePrimaryIcon", {}).get("CFBundleIconName")
+          alts = sorted(icons.get("CFBundleAlternateIcons", {}).keys())
+          expected = sorted(["Pine", "Blue", "Gold", "Rose", "Cyan", "Peach", "Violet", "Star"])
+          print("primary icon:", primary)
+          print("alternate icons:", alts)
+          if primary != "AppIcon":
+              sys.exit("::error::主图标不是 AppIcon，.icon 未被编译")
+          if alts != expected:
+              sys.exit(f"::error::备用图标集合不匹配: {alts} != {expected}")
+          PY
 
           rm -rf Payload
           mkdir -p Payload
@@ -355,6 +404,7 @@ jobs:
           path: |
             SLtool-unsigned-*.ipa
             build-info.txt
+            icon-previews/*.png
           retention-days: 30
 
       # 发布固定直链：tag=latest，asset 文件名固定为 SLtool.ipa。
