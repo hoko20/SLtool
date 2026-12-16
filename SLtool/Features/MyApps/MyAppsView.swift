@@ -286,16 +286,16 @@ struct MyAppsView: View {
             }
             .ignoresSafeArea()
         case .pairing:
-            NavigationStack { PairingView() }
+            NavigationStack { PairingView().slSheetChrome() }
         case .signIn:
             SignInView()
         case .quota:
             QuotaView()
         case .cache:
-            NavigationStack { CacheView() }
+            NavigationStack { CacheView().slSheetChrome() }
         case .appInfo:
             if let infoApp {
-                NavigationStack { AppInfoView(app: infoApp) }
+                NavigationStack { AppInfoView(app: infoApp).slSheetChrome() }
             }
         }
     }

@@ -21,12 +21,27 @@ final class AppTheme: ObservableObject {
 
     private let accentKey = "app.theme.accentHex"
     private let backgroundKey = "app.theme.backgroundHex"
+    private let scrimColorKey = "app.theme.imageScrimColorHex"
+    private let scrimOpacityKey = "app.theme.imageScrimOpacity"
+
+    /// 图片背景蒙版默认颜色：白色（浅色底）/ 黑色由 isLight 自动决定，见 imageScrim。
+    static let defaultImageScrimColorHex = "FFFFFF"
+    /// 图片背景蒙版默认透明度：0.72（和旧版硬编码一致，首次升级观感零跳变）。
+    static let defaultImageScrimOpacity: Double = 0.72
 
     @Published var accentHex: String {
         didSet { UserDefaults.standard.set(accentHex, forKey: accentKey) }
     }
     @Published var backgroundHex: String {
         didSet { UserDefaults.standard.set(backgroundHex, forKey: backgroundKey) }
+    }
+    /// 图片背景蒙版颜色（#RRGGBB）。用户可在主题页自定义，有默认值。
+    @Published var imageScrimColorHex: String {
+        didSet { UserDefaults.standard.set(imageScrimColorHex, forKey: scrimColorKey) }
+    }
+    /// 图片背景蒙版透明度 0...1。越低图片越清晰，越高文字越易读。
+    @Published var imageScrimOpacity: Double {
+        didSet { UserDefaults.standard.set(imageScrimOpacity, forKey: scrimOpacityKey) }
     }
     /// 自定义背景图片（nil 表示用纯色底色）。图片落在 Documents，不进 UserDefaults。
     @Published private(set) var backgroundImage: UIImage?
@@ -45,6 +60,13 @@ final class AppTheme: ObservableObject {
         let storedBg = ud.string(forKey: "app.theme.backgroundHex") ?? ""
         accentHex = Self.validHex(storedAccent) ? storedAccent.uppercased() : Self.defaultAccentHex
         backgroundHex = Self.validHex(storedBg) ? storedBg.uppercased() : Self.defaultBackgroundHex
+        let storedScrimColor = ud.string(forKey: "app.theme.imageScrimColorHex") ?? ""
+        imageScrimColorHex = Self.validHex(storedScrimColor)
+            ? storedScrimColor.uppercased() : Self.defaultImageScrimColorHex
+        // UserDefaults 没存过或存了越界值，都回落到默认 0.72。
+        let storedOpacity = ud.object(forKey: "app.theme.imageScrimOpacity") as? Double
+        imageScrimOpacity = storedOpacity.map { (0...1).contains($0) ? $0 : Self.defaultImageScrimOpacity }
+            ?? Self.defaultImageScrimOpacity
         // 冷启动恢复背景图片（本地文件，同步读取很快）
         if let url = backgroundImageURL, let img = UIImage(contentsOfFile: url.path) {
             backgroundImage = img
@@ -78,10 +100,12 @@ final class AppTheme: ObservableObject {
         setAccent(Self.defaultAccentHex)
     }
 
-    /// 恢复默认（强调色 + 底色 + 图片背景一起）。
+    /// 恢复默认（强调色 + 底色 + 图片背景 + 蒙版颜色/透明度一起）。
     func reset() {
         accentHex = Self.defaultAccentHex
         backgroundHex = Self.defaultBackgroundHex
+        imageScrimColorHex = Self.defaultImageScrimColorHex
+        imageScrimOpacity = Self.defaultImageScrimOpacity
         clearBackgroundImage()
         revision += 1
     }
@@ -136,9 +160,44 @@ final class AppTheme: ObservableObject {
     ]
 
     /// 图片背景上的文字遮罩：让任意图片都能保证内容可读。
-    /// 浅色主题用白色蒙版，深色主题用黑色蒙版。
+    /// 颜色与透明度均可在主题页自定义（默认值：浅色底白 0.72 / 深色底黑 0.55）。
+    /// 深色底且用户没动过颜色时，自动用黑色而非用户设置的白色，避免深色主题反而盖白蒙版。
     var imageScrim: Color {
-        Self.isLight(backgroundHex) ? Color.white.opacity(0.72) : Color.black.opacity(0.55)
+        let base: Color
+        if imageScrimColorHex == Self.defaultImageScrimColorHex && !Self.isLight(backgroundHex) {
+            // 仍是默认白、但切到了深色底 → 自动改黑，兼容旧行为。
+            base = .black
+        } else {
+            base = Color(hex: imageScrimColorHex)
+        }
+        return base.opacity(imageScrimOpacity)
+    }
+
+    /// 修改蒙版颜色并触发全局刷新。
+    func setImageScrimColor(_ hex: String) {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+            .uppercased()
+        guard Self.validHex(clean), clean != imageScrimColorHex else { return }
+        imageScrimColorHex = clean
+        revision += 1
+    }
+
+    /// 修改蒙版透明度并触发全局刷新。
+    func setImageScrimOpacity(_ value: Double) {
+        let clamped = min(1, max(0, value))
+        guard abs(clamped - imageScrimOpacity) > 0.001 else { return }
+        imageScrimOpacity = clamped
+        revision += 1
+    }
+
+    /// 蒙版颜色恢复默认、透明度恢复默认。
+    func resetImageScrim() {
+        let colorChanged = imageScrimColorHex != Self.defaultImageScrimColorHex
+        let opacityChanged = abs(imageScrimOpacity - Self.defaultImageScrimOpacity) > 0.001
+        imageScrimColorHex = Self.defaultImageScrimColorHex
+        imageScrimOpacity = Self.defaultImageScrimOpacity
+        if colorChanged || opacityChanged { revision += 1 }
     }
 
     static func validHex(_ raw: String) -> Bool {

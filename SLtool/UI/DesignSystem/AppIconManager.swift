@@ -34,8 +34,36 @@ enum AppIconManager {
         var alternateName: String? {
             self == .default ? nil : rawValue
         }
+
+        /// 设置页缩略图用的真实图标图片名（都在 bundle 根目录）。
+        /// 之前用手绘色块，默认项画成钢蓝、和真实淡蓝玻璃图标对不上，
+        /// 用户分不清「默认 / 海蓝 / 星蓝」。改成直接显示真实图标，一眼可辨。
+        var thumbnailImageName: String {
+            switch self {
+            case .default: return "icon-default"   // 主图标的 256px 缩略图
+            case .pine: return "icon-pine"
+            case .blue: return "icon-blue"
+            case .gold: return "icon-gold"
+            case .rose: return "icon-rose"
+            case .cyan: return "icon-cyan"
+            case .peach: return "icon-peach"
+            case .violet: return "icon-violet"
+            case .star: return "icon-star"
+            }
+        }
+
+        /// 从 bundle 取缩略图：优先 asset catalog，其次 bundle 根目录的裸 png。
+        var thumbnailImage: UIImage? {
+            let name = thumbnailImageName
+            if let img = UIImage(named: name) { return img }
+            guard let path = Bundle.main.path(forResource: name, ofType: "png") else { return nil }
+            return UIImage(contentsOfFile: path)
+        }
     }
 
+    /// 实时读取系统当前正在使用的图标。
+    /// alternateIconName == nil 表示用的是 asset catalog 里的主图标（.default），
+    /// 不是任何一个备用图标；必须每次进页面都重新读，不能只靠本地缓存。
     static var current: Icon {
         guard let name = UIApplication.shared.alternateIconName else { return .default }
         return Icon(rawValue: name) ?? .default

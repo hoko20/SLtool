@@ -11,6 +11,10 @@ struct ThemeSettingsView: View {
     @State private var accentPickerSeq = 0
     @State private var iconName: String = AppIconManager.current.rawValue
     @State private var iconToast: String?
+    /// 图片背景蒙版设置：颜色可自定义，透明度可调，均有默认值。
+    @State private var showScrimPicker = false
+    @State private var scrimColorDraft = AppTheme.shared.imageScrimColorHex
+    @State private var scrimPickerSeq = 0
     /// 图片背景选择器（PhotosPicker 的 item）。
     @State private var photoItem: PhotosPickerItem?
 
@@ -36,6 +40,11 @@ struct ThemeSettingsView: View {
                 // （这正是「第一次生效、第二次设置没反应」的根因）。
                 .id("accent-picker-\(accentPickerSeq)")
         }
+        .sheet(isPresented: $showScrimPicker) {
+            SLColorPicker(hex: $scrimColorDraft)
+                .onDisappear { theme.setImageScrimColor(scrimColorDraft) }
+                .id("scrim-picker-\(scrimPickerSeq)")
+        }
         .onChange(of: photoItem) { _, newItem in
             guard let newItem else { return }
             Task {
@@ -59,6 +68,9 @@ struct ThemeSettingsView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: iconToast)
+        // 每次进页面都以系统真实图标为准刷新选中态：避免切换后 App 被系统重启、
+        // 或用户从外部改了图标后，本地缓存的 iconName 和桌面实际图标对不上。
+        .onAppear { iconName = AppIconManager.current.rawValue }
     }
 
     // MARK: - 强调色
@@ -201,7 +213,69 @@ struct ThemeSettingsView: View {
                 .padding(.vertical, 3)
             }
             .buttonStyle(.plain)
+
             if theme.backgroundImage != nil {
+                // 蒙版颜色：点色块弹出取色器，改完实时生效、全局可用。
+                Button {
+                    scrimColorDraft = theme.imageScrimColorHex
+                    scrimPickerSeq += 1
+                    showScrimPicker = true
+                } label: {
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color(hex: theme.imageScrimColorHex))
+                            .frame(width: 30, height: 30)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.15), lineWidth: 0.8)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("蒙版颜色")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.primary)
+                            Text("当前 #\(theme.imageScrimColorHex) · 点击自定义")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+
+                // 蒙版透明度：数值越低图片越清晰，越高文字越易读。
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("蒙版透明度")
+                            .font(.system(size: 14))
+                        Spacer()
+                        Text("\(Int((theme.imageScrimOpacity * 100).rounded()))%")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(theme.accent)
+                    }
+                    Slider(value: Binding(
+                        get: { theme.imageScrimOpacity },
+                        set: { theme.setImageScrimOpacity($0) }
+                    ), in: 0...1)
+                    // 拖动时不触发 List 重排，滑块才不会顿挫。
+                    .padding(.horizontal, 2)
+                }
+                .padding(.vertical, 4)
+
+                Button {
+                    theme.resetImageScrim()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.counterclockwise")
+                        Text("恢复蒙版默认")
+                    }
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.accent)
+                }
+
                 Button(role: .destructive) {
                     theme.clearBackgroundImage()
                 } label: {
@@ -215,7 +289,7 @@ struct ThemeSettingsView: View {
         } header: {
             Text("图片背景")
         } footer: {
-            Text("图片会铺满所有页面，并自动加一层蒙版保证文字可读。移除后回到上面的纯色底色。")
+            Text("图片会铺满所有页面，并自动加一层蒙版保证文字可读。可自定义蒙版颜色与透明度（默认白色 72%），调低可让图片更清晰。移除后回到纯色底色。")
         }
     }
 
@@ -279,18 +353,21 @@ struct ThemeSettingsView: View {
     }
 
     private func iconThumbnail(_ icon: AppIconManager.Icon) -> some View {
-        let color = iconColor(icon)
-        return ZStack {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(color)
-            Circle()
-                .stroke(.white, lineWidth: 6)
-                .frame(width: 32, height: 32)
-            Circle()
-                .fill(.white)
-                .frame(width: 12, height: 12)
+        // 直接显示真实图标，用户一眼能认出「默认 / 松绿 / 海蓝」分别是哪款，
+        // 不再靠手绘色块猜颜色（旧版默认画成钢蓝，和真实淡蓝玻璃图标对不上）。
+        ZStack {
+            if let image = icon.thumbnailImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                // 兜底：图片缺失时退回主题色块，不至于空白。
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(iconColor(icon))
+            }
         }
         .frame(width: 56, height: 56)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .stroke(Color.primary.opacity(0.1), lineWidth: 0.8)

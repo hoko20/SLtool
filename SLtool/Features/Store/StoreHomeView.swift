@@ -88,7 +88,7 @@ struct StoreHomeView: View {
             }
             .sheet(isPresented: $showCache) {
                 NavigationStack {
-                    StoreCacheView().environmentObject(model)
+                    StoreCacheView().environmentObject(model).slSheetChrome()
                 }
             }
             .onAppear {
