@@ -15,7 +15,7 @@ struct SLDramaSettingsView: View {
                 TextField("列表接口模板", text: Binding(
                     get: { store.settings.dramaListTemplate },
                     set: { store.settings.dramaListTemplate = $0 }
-                ), axis: .line)
+                ), axis: .vertical)
                 .font(.system(size: 12, design: .monospaced))
                 .lineLimit(3...6)
                 Text("占位符：{id} 分类 · {page} 页码 · {sort} 排序")
@@ -24,7 +24,7 @@ struct SLDramaSettingsView: View {
                 TextField("详情接口模板", text: Binding(
                     get: { store.settings.dramaDetailTemplate },
                     set: { store.settings.dramaDetailTemplate = $0 }
-                ), axis: .line)
+                ), axis: .vertical)
                 .font(.system(size: 12, design: .monospaced))
                 .lineLimit(3...6)
                 Text("占位符：{id} 文章 ID · {token} 访问令牌")
