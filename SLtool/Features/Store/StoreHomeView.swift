@@ -121,6 +121,8 @@ struct StoreHomeView: View {
             InstalledAppsView().environmentObject(model)
         case .purchased:
             PurchasedView().environmentObject(model)
+        case .drama:
+            SLDramaListView().environmentObject(model)
         case .chart(let c, let cty, let p):
             ChartListView(chart: c, country: cty, platform: p).environmentObject(model)
         case .detail(let app):
@@ -204,6 +206,9 @@ struct StoreHomeView: View {
                 }
                 Button { path.append(StoreRoute.search("")) } label: {
                     actionTile(icon: "magnifyingglass", title: "搜索应用", detail: "名称 / App ID / 链接", tint: SLTheme.accent)
+                }
+                Button { path.append(StoreRoute.drama) } label: {
+                    actionTile(icon: "film", title: "追剧 APP", detail: "资源站 · 可自定义接口", tint: SLTheme.accentDeep)
                 }
                 Button { path.append(StoreRoute.decrypt) } label: {
                     actionTile(icon: "key.fill", title: "砸壳解密", detail: "导入 IPA / 产物复用", tint: SLTheme.accentDeep)

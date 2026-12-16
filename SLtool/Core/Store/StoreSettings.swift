@@ -46,6 +46,59 @@ struct StoreSettings: Codable {
     /// 留空表示未启用 OTA 安装（不会生成假链接）。不预置任何第三方地址，避免隐式外发数据。
     var otaManifestGateway = ""
 
+    // MARK: - 追剧 APP 资源站
+    // 独立的第三方资源接口，与 Apple 目录 / 下载账号无关，全部可在商店设置里改。
+
+    /// 列表接口模板，占位符：{id} 分类、{page} 页码、{sort} 排序。
+    var dramaListTemplate = "https://gd.hseon.cn/index.php/api/AppSet/categoryArticle?id={id}&page={page}&sortType={sort}"
+    /// 详情接口模板，占位符：{id} 文章 ID、{token} 访问令牌。
+    var dramaDetailTemplate = "https://gd.hseon.cn/index.php/api/AppSet/articleDetail?id={id}&token={token}"
+    /// 默认分类 ID（列表接口 {id}）。
+    var dramaCategoryID = "2"
+    /// 默认排序值（列表接口 {sort}）。
+    var dramaSort = "update"
+    /// 详情接口令牌（{token}）。
+    var dramaToken = "d935586a-a70e-436f-9ff4-2a2d89f98add"
+    /// 封面相对路径拼接用的站点根地址（cover 以 / 开头时拼在它后面）。
+    var dramaBaseURL = "https://gd.hseon.cn"
+
+    /// 追剧接口默认值，用于「恢复默认」。
+    static let defaultDramaListTemplate = "https://gd.hseon.cn/index.php/api/AppSet/categoryArticle?id={id}&page={page}&sortType={sort}"
+    static let defaultDramaDetailTemplate = "https://gd.hseon.cn/index.php/api/AppSet/articleDetail?id={id}&token={token}"
+    static let defaultDramaCategoryID = "2"
+    static let defaultDramaSort = "update"
+    static let defaultDramaToken = "d935586a-a70e-436f-9ff4-2a2d89f98add"
+    static let defaultDramaBaseURL = "https://gd.hseon.cn"
+
+    /// 把列表模板替换成具体 URL。缺占位符时用当前配置值兜底。
+    func dramaListURL(page: Int) -> URL? {
+        let raw = dramaListTemplate
+            .replacingOccurrences(of: "{id}", with: dramaCategoryID)
+            .replacingOccurrences(of: "{page}", with: String(page))
+            .replacingOccurrences(of: "{sort}", with: dramaSort)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return URL(string: raw)
+    }
+
+    /// 把详情模板替换成具体 URL。
+    func dramaDetailURL(id: Int) -> URL? {
+        let raw = dramaDetailTemplate
+            .replacingOccurrences(of: "{id}", with: String(id))
+            .replacingOccurrences(of: "{token}", with: dramaToken)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return URL(string: raw)
+    }
+
+    /// 封面地址：绝对路径直接用，相对路径拼到站点根。
+    func dramaCoverURL(_ cover: String) -> URL? {
+        let text = cover.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.hasPrefix("http://") || text.hasPrefix("https://") { return URL(string: text) }
+        let root = dramaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = text.hasPrefix("/") ? text : "/" + text
+        return URL(string: root + path)
+    }
+
     /// 校验输入的下载地址是否合法（http/https），避免用户粘贴错格式
     var hasValidRuntimeURL: Bool {
         let text = trimmedRuntimeURL
@@ -56,6 +109,39 @@ struct StoreSettings: Codable {
     /// 去除首尾空白的地址。设置里默认就是内置地址，不会为空（除非用户手动清空）。
     var trimmedRuntimeURL: String {
         runtimeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 显式无参构造：自定义了 init(from:) 后 Swift 不再合成 init()，这里补回。
+    init() {}
+
+    // 自定义解码：老版本配置文件没有「追剧」这些新字段，合成解码会整份失败、
+    // 导致 Store.read 把旧配置当损坏文件改名并丢弃（用户所有商店设置蒸发）。
+    // decodeIfPresent + 默认值保证缺字段时零回归。
+    enum CodingKeys: String, CodingKey {
+        case runtimeURL, country, platform, retryCount, timeoutSeconds, wifiOnly, autoInstall
+        case segmentedDownload, downloadConnections, incrementalUpdate, otaManifestGateway
+        case dramaListTemplate, dramaDetailTemplate, dramaCategoryID, dramaSort, dramaToken, dramaBaseURL
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        runtimeURL = (try? c.decodeIfPresent(String.self, forKey: .runtimeURL)) ?? StoreAuthEngine.builtinRuntimeURL
+        country = (try? c.decodeIfPresent(String.self, forKey: .country)) ?? "CN"
+        platform = (try? c.decodeIfPresent(SLStorePlatform.self, forKey: .platform)) ?? .iphone
+        retryCount = (try? c.decodeIfPresent(Int.self, forKey: .retryCount)) ?? 2
+        timeoutSeconds = (try? c.decodeIfPresent(Int.self, forKey: .timeoutSeconds)) ?? 30
+        wifiOnly = (try? c.decodeIfPresent(Bool.self, forKey: .wifiOnly)) ?? false
+        autoInstall = (try? c.decodeIfPresent(Bool.self, forKey: .autoInstall)) ?? true
+        segmentedDownload = (try? c.decodeIfPresent(Bool.self, forKey: .segmentedDownload)) ?? true
+        downloadConnections = (try? c.decodeIfPresent(Int.self, forKey: .downloadConnections)) ?? 6
+        incrementalUpdate = (try? c.decodeIfPresent(Bool.self, forKey: .incrementalUpdate)) ?? true
+        otaManifestGateway = (try? c.decodeIfPresent(String.self, forKey: .otaManifestGateway)) ?? ""
+        dramaListTemplate = (try? c.decodeIfPresent(String.self, forKey: .dramaListTemplate)) ?? Self.defaultDramaListTemplate
+        dramaDetailTemplate = (try? c.decodeIfPresent(String.self, forKey: .dramaDetailTemplate)) ?? Self.defaultDramaDetailTemplate
+        dramaCategoryID = (try? c.decodeIfPresent(String.self, forKey: .dramaCategoryID)) ?? Self.defaultDramaCategoryID
+        dramaSort = (try? c.decodeIfPresent(String.self, forKey: .dramaSort)) ?? Self.defaultDramaSort
+        dramaToken = (try? c.decodeIfPresent(String.self, forKey: .dramaToken)) ?? Self.defaultDramaToken
+        dramaBaseURL = (try? c.decodeIfPresent(String.self, forKey: .dramaBaseURL)) ?? Self.defaultDramaBaseURL
     }
 }
 

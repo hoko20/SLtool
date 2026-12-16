@@ -8,6 +8,7 @@ enum StoreRoute: Hashable {
     case decrypt
     case installedApps
     case purchased
+    case drama // 追剧 APP 资源站
     case chart(SLStoreChart, String, SLStorePlatform) // 榜单、地区、平台
     case detail(SLStoreApp)
 }
