@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import Combine
 import UniformTypeIdentifiers
 
 /// 电池底层遥测页。数据来自系统 Analytics 日志，纯只读。
@@ -13,6 +14,8 @@ struct SLBatteryView: View {
     @State private var showDiag = false
     @State private var copiedRaw = false
     @State private var copiedDiag = false
+    // 屏幕亮度实时值：监听系统亮度变化通知，进入页面与前台时刷新
+    @State private var screenBrightness: Double = Double(UIScreen.main.brightness)
 
     var body: some View {
         ScrollView {
@@ -61,6 +64,9 @@ struct SLBatteryView: View {
                     authenticityCard(r)
                 }
 
+                // 屏幕信息独立于电池日志：即使日志读取失败也能看
+                screenCard()
+
                 diagCard
             }
             .padding(.horizontal, 16)
@@ -82,7 +88,16 @@ struct SLBatteryView: View {
             }
         }
         .refreshable { await vm.refreshFromSystem() }
-        .task { if vm.report == nil { await vm.refreshFromSystem() } }
+        .task {
+            if vm.report == nil { await vm.refreshFromSystem() }
+            refreshBrightness()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshBrightness()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in
+            refreshBrightness()
+        }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.data, .item],
                       allowsMultipleSelection: false) { result in
@@ -379,6 +394,42 @@ struct SLBatteryView: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(theme.ink)
         }
+    }
+
+    // MARK: - 屏幕信息
+
+    /// 屏幕参数来自 UIScreen 实时读数，亮度单独监听系统通知刷新。
+    /// 与电池日志无关，因此放在 `if let r = vm.report` 之外。
+    private func screenCard() -> some View {
+        let screen = UIScreen.main
+        let pt = screen.bounds.size
+        let px = screen.nativeBounds.size
+        let scale = screen.scale
+        let nativeScale = screen.nativeScale
+        let brightnessPct = Int((screenBrightness * 100).rounded())
+        let cols = [GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)]
+        return slCard {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionHeader(icon: "display", title: "屏幕信息")
+                LazyVGrid(columns: cols, spacing: 10) {
+                    tile(value: "\(Int(pt.width))×\(Int(pt.height))", unit: "pt",
+                         label: "逻辑分辨率", note: "App 布局坐标", accent: theme.ink)
+                    tile(value: "\(Int(px.width))×\(Int(px.height))", unit: "px",
+                         label: "物理分辨率", note: "屏幕实际像素", accent: theme.ink)
+                    tile(value: String(format: "%.1f", Double(scale)), unit: "x",
+                         label: "缩放比例", note: "Pt→Px 倍率", accent: theme.ink)
+                    tile(value: String(format: "%.1f", Double(nativeScale)), unit: "x",
+                         label: "原生缩放", note: "屏幕实际倍率", accent: theme.ink)
+                    tile(value: "\(brightnessPct)", unit: "%",
+                         label: "当前亮度", note: "跟随系统实时值", accent: theme.accent)
+                }
+            }
+        }
+    }
+
+    private func refreshBrightness() {
+        screenBrightness = Double(UIScreen.main.brightness)
     }
 
     // MARK: - 组件 / 取值
