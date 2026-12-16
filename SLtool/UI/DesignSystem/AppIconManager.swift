@@ -4,8 +4,10 @@ import UIKit
 /// 名称与 Info.plist 的 CFBundleAlternateIcons 键一致；nil 表示恢复默认图标。
 enum AppIconManager {
     enum Icon: String, CaseIterable, Identifiable {
+        // 松绿即默认图标（主图标资源已换成松绿），排在第一位。
+        // 原 Pine 备用项与默认完全重复，已从列表移除；Info.plist 仍保留 Pine 注册，
+        // 老用户此前若切到 Pine，current 读到 "Pine" 时回落到 .default，视觉一致。
         case `default` = "Default"
-        case pine = "Pine"
         case blue = "Blue"
         case gold = "Gold"
         case rose = "Rose"
@@ -18,8 +20,7 @@ enum AppIconManager {
 
         var title: String {
             switch self {
-            case .default: return "默认"
-            case .pine: return "松绿"
+            case .default: return "松绿"
             case .blue: return "海蓝"
             case .gold: return "暖金"
             case .rose: return "玫红"
@@ -36,12 +37,10 @@ enum AppIconManager {
         }
 
         /// 设置页缩略图用的真实图标图片名（都在 bundle 根目录）。
-        /// 之前用手绘色块，默认项画成钢蓝、和真实淡蓝玻璃图标对不上，
-        /// 用户分不清「默认 / 海蓝 / 星蓝」。改成直接显示真实图标，一眼可辨。
+        /// 直接显示真实图标，用户一眼能认出每款颜色。
         var thumbnailImageName: String {
             switch self {
-            case .default: return "icon-default"   // 主图标的 256px 缩略图
-            case .pine: return "icon-pine"
+            case .default: return "icon-default"   // 主图标（松绿）的 256px 缩略图
             case .blue: return "icon-blue"
             case .gold: return "icon-gold"
             case .rose: return "icon-rose"
@@ -66,6 +65,9 @@ enum AppIconManager {
     /// 不是任何一个备用图标；必须每次进页面都重新读，不能只靠本地缓存。
     static var current: Icon {
         guard let name = UIApplication.shared.alternateIconName else { return .default }
+        // 松绿拆成默认后，老版本可能仍停在 "Pine" alternate；它和默认同为松绿，
+        // 归到 .default 让勾选落在第一项，避免没有任何图标被选中。
+        if name == "Pine" { return .default }
         return Icon(rawValue: name) ?? .default
     }
 

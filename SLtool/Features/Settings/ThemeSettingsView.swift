@@ -170,6 +170,39 @@ struct ThemeSettingsView: View {
                 }
             }
             .padding(.vertical, 6)
+
+            // 深色底专用：卡片提亮强度，避免卡片和背景太接近、看着像透明。
+            if !AppTheme.isLight(theme.backgroundHex) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("卡片层次")
+                            .font(.system(size: 14))
+                        Spacer()
+                        Text("\(Int((theme.cardStrength * 100).rounded()))%")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(theme.accent)
+                    }
+                    Slider(value: Binding(
+                        get: { theme.cardStrength },
+                        set: { theme.setCardStrength($0) }
+                    ), in: 0...1)
+                    .padding(.horizontal, 2)
+                    Text("数值越高，卡片越亮、与背景区分越明显。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Button {
+                        theme.setCardStrength(AppTheme.defaultCardStrength)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.counterclockwise")
+                            Text("恢复卡片默认")
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.accent)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
         } header: {
             Text("底色背景")
         } footer: {
@@ -334,7 +367,7 @@ struct ThemeSettingsView: View {
         } header: {
             Text("应用图标")
         } footer: {
-            Text("替换桌面上的 SLtool 图标。切换会有短暂的系统确认提示；需 iOS 16.4 及以上。")
+            Text("点击即可替换桌面上的 SLtool 图标，切换时系统会短暂提示确认。默认使用「松绿」图标。")
         }
     }
 
@@ -378,8 +411,7 @@ struct ThemeSettingsView: View {
         switch icon {
         // 默认图标本体是蓝色丝绸，缩略图用钢蓝呼应真实图标；若用 theme.accent
         // 会和「松绿」款完全撞色（默认主题恰是松绿），看不出区别。
-        case .default: return Color(hex: "4A6FA5")
-        case .pine: return Color(hex: "2E6B54")
+        case .default: return Color(hex: "2E6B54")
         case .blue: return Color(hex: "2F6FDB")
         case .gold: return Color(hex: "E8A82C")
         case .rose: return Color(hex: "D95A7A")

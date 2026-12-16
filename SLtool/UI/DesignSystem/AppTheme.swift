@@ -23,6 +23,11 @@ final class AppTheme: ObservableObject {
     private let backgroundKey = "app.theme.backgroundHex"
     private let scrimColorKey = "app.theme.imageScrimColorHex"
     private let scrimOpacityKey = "app.theme.imageScrimOpacity"
+    private let cardStrengthKey = "app.theme.cardStrength"
+
+    /// 深色底时卡片的提亮强度（0...1）。越大卡片越亮、越不像"透"在背景里。
+    /// 仅对深色底生效；浅色底卡片恒为纯白，不受此值影响。
+    static let defaultCardStrength: Double = 0.22
 
     /// 图片背景蒙版默认颜色：白色（浅色底）/ 黑色由 isLight 自动决定，见 imageScrim。
     static let defaultImageScrimColorHex = "FFFFFF"
@@ -42,6 +47,10 @@ final class AppTheme: ObservableObject {
     /// 图片背景蒙版透明度 0...1。越低图片越清晰，越高文字越易读。
     @Published var imageScrimOpacity: Double {
         didSet { UserDefaults.standard.set(imageScrimOpacity, forKey: scrimOpacityKey) }
+    }
+    /// 深色底卡片提亮强度 0...1。默认 0.22，比旧的 0.12 更实，卡片层次更清楚。
+    @Published var cardStrength: Double {
+        didSet { UserDefaults.standard.set(cardStrength, forKey: cardStrengthKey) }
     }
     /// 自定义背景图片（nil 表示用纯色底色）。图片落在 Documents，不进 UserDefaults。
     @Published private(set) var backgroundImage: UIImage?
@@ -67,6 +76,9 @@ final class AppTheme: ObservableObject {
         let storedOpacity = ud.object(forKey: "app.theme.imageScrimOpacity") as? Double
         imageScrimOpacity = storedOpacity.map { (0...1).contains($0) ? $0 : Self.defaultImageScrimOpacity }
             ?? Self.defaultImageScrimOpacity
+        let storedCard = ud.object(forKey: "app.theme.cardStrength") as? Double
+        cardStrength = storedCard.map { (0...1).contains($0) ? $0 : Self.defaultCardStrength }
+            ?? Self.defaultCardStrength
         // 冷启动恢复背景图片（本地文件，同步读取很快）
         if let url = backgroundImageURL, let img = UIImage(contentsOfFile: url.path) {
             backgroundImage = img
@@ -100,12 +112,13 @@ final class AppTheme: ObservableObject {
         setAccent(Self.defaultAccentHex)
     }
 
-    /// 恢复默认（强调色 + 底色 + 图片背景 + 蒙版颜色/透明度一起）。
+    /// 恢复默认（强调色 + 底色 + 图片背景 + 蒙版颜色/透明度 + 卡片强度一起）。
     func reset() {
         accentHex = Self.defaultAccentHex
         backgroundHex = Self.defaultBackgroundHex
         imageScrimColorHex = Self.defaultImageScrimColorHex
         imageScrimOpacity = Self.defaultImageScrimOpacity
+        cardStrength = Self.defaultCardStrength
         clearBackgroundImage()
         revision += 1
     }
@@ -200,6 +213,14 @@ final class AppTheme: ObservableObject {
         if colorChanged || opacityChanged { revision += 1 }
     }
 
+    /// 修改深色底卡片强度并触发全局刷新。
+    func setCardStrength(_ value: Double) {
+        let clamped = min(1, max(0, value))
+        guard abs(clamped - cardStrength) > 0.001 else { return }
+        cardStrength = clamped
+        revision += 1
+    }
+
     static func validHex(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "#", with: "")
@@ -223,8 +244,11 @@ final class AppTheme: ObservableObject {
     /// 应用底色（纸感）。
     var background: Color { Color(hex: backgroundHex) }
 
-    /// 卡片色：底色很浅时用纯白，保证层次；深色底时用提亮色。
-    var card: Color { Self.isLight(backgroundHex) ? Color.white : Self.mix(background, with: .white, ratio: 0.12) }
+    /// 卡片色：底色很浅时用纯白，保证层次；深色底时按用户可调强度提亮，
+    /// 默认 0.22（旧的固定 0.12 和墨黑底太接近，看着像透明）。
+    var card: Color {
+        Self.isLight(backgroundHex) ? Color.white : Self.mix(background, with: .white, ratio: cardStrength)
+    }
 
     /// 主文字色：随底色明暗自动切深 / 浅。
     var ink: Color { Self.isLight(backgroundHex) ? Color(hex: "252D27") : Color.white }
