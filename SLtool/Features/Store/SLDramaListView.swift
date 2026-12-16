@@ -69,7 +69,8 @@ struct SLDramaListView: View {
             }
             .padding(16)
         }
-        .background(SLTheme.background)
+        // 用全局主题背景（纯色底色或用户自定义图片背景），与全 App 保持一致。
+        .slPageBackground()
         .navigationTitle("追剧 APP")
         .navigationBarTitleDisplayMode(.inline)
         // 搜索放到导航栏，点击右上角放大镜展开，符合 iOS 26 规范。
@@ -232,7 +233,8 @@ struct SLDramaListView: View {
             loading = true
             errorMessage = nil
         } else {
-            guard !loadingMore, page < lastPage else { return }
+            // 刷新进行中不允许加载更多：否则会用旧 page 取数并把结果追加到刚刷新的新列表。
+            guard !loading, !loadingMore, page < lastPage else { return }
             gen = loadGeneration
             loadingMore = true
         }

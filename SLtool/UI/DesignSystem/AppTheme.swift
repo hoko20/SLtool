@@ -101,6 +101,13 @@ final class AppTheme: ObservableObject {
             ?? Self.defaultImageScrimOpacity
         let storedAppearance = ud.string(forKey: "app.theme.appearance") ?? ""
         appearance = Appearance(rawValue: storedAppearance) ?? .auto
+        // 冷启动即确定 isDark 初值，避免深色外观启动瞬间先闪一帧浅色：
+        // auto 用系统当前 trait，light/dark 直接确定。之后 RootView 会再精确回填。
+        switch appearance {
+        case .auto: isDark = UITraitCollection.current.userInterfaceStyle == .dark
+        case .light: isDark = false
+        case .dark: isDark = true
+        }
         // 冷启动恢复背景图片（本地文件，同步读取很快）
         if let url = backgroundImageURL, let img = UIImage(contentsOfFile: url.path) {
             backgroundImage = img
