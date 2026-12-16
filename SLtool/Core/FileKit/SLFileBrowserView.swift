@@ -43,6 +43,9 @@ struct SLFileBrowserView: View {
     /// 长按「修改权限」进入的信息面板，自动弹出权限编辑器。
     @State private var permissionTarget: SLFileEntry?
     @State private var toast: String?
+    /// toast 序号：每次 show() 递增。用递增整数而非文本当 .task id，
+    /// 避免连续两次相同文本（如反复删 1 项）时 id 不变导致计时器不重启、toast 卡住不消失。
+    @State private var toastSeq = 0
     @State private var errorText: String?
     @State private var busy = false
 
@@ -892,6 +895,8 @@ struct SLFileBrowserView: View {
     }
 
     private func show(_ message: String) {
+        // 先递增序号再改文本：即使两次文本相同，.task(id:) 也会因序号变化而重启计时器。
+        toastSeq += 1
         withAnimation { toast = message }
     }
 
@@ -901,8 +906,12 @@ struct SLFileBrowserView: View {
                 SLToast(text: toast)
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
-                    .task(id: toast) {
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    .task(id: toastSeq) {
+                        let seq = toastSeq
+                        // sleep 被取消（视图重建/新 toast 到来）时不清，交给新 task 处理；
+                        // 正常睡满 2 秒后，只有仍是本轮的序号才置 nil，避免旧 task 误清新 toast。
+                        guard try? await Task.sleep(nanoseconds: 2_000_000_000) != nil else { return }
+                        guard seq == toastSeq else { return }
                         withAnimation { self.toast = nil }
                     }
             }
