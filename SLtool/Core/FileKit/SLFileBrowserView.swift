@@ -910,7 +910,7 @@ struct SLFileBrowserView: View {
                         let seq = toastSeq
                         // sleep 被取消（视图重建/新 toast 到来）时不清，交给新 task 处理；
                         // 正常睡满 2 秒后，只有仍是本轮的序号才置 nil，避免旧 task 误清新 toast。
-                        guard try? await Task.sleep(nanoseconds: 2_000_000_000) != nil else { return }
+                        guard (try? await Task.sleep(nanoseconds: 2_000_000_000)) != nil else { return }
                         guard seq == toastSeq else { return }
                         withAnimation { self.toast = nil }
                     }
