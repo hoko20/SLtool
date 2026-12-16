@@ -20,6 +20,7 @@ struct ThemeSettingsView: View {
 
     var body: some View {
         List {
+            appearanceSection
             accentSection
             backgroundSection
             imageBackgroundSection
@@ -170,43 +171,31 @@ struct ThemeSettingsView: View {
                 }
             }
             .padding(.vertical, 6)
-
-            // 深色底专用：卡片提亮强度，避免卡片和背景太接近、看着像透明。
-            if !AppTheme.isLight(theme.backgroundHex) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("卡片层次")
-                            .font(.system(size: 14))
-                        Spacer()
-                        Text("\(Int((theme.cardStrength * 100).rounded()))%")
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(theme.accent)
-                    }
-                    Slider(value: Binding(
-                        get: { theme.cardStrength },
-                        set: { theme.setCardStrength($0) }
-                    ), in: 0...1)
-                    .padding(.horizontal, 2)
-                    Text("数值越高，卡片越亮、与背景区分越明显。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Button {
-                        theme.setCardStrength(AppTheme.defaultCardStrength)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.counterclockwise")
-                            Text("恢复卡片默认")
-                        }
-                        .font(.system(size: 12))
-                        .foregroundStyle(theme.accent)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
         } header: {
             Text("底色背景")
         } footer: {
-            Text("内置协调配色，点击即选；默认经典纸色。文字会随明暗自动切深/浅，保证可读。")
+            Text("内置协调配色，点击即选；默认经典纸色，仅在浅色外观下生效。深色外观由下方「外观」统一控制。")
+        }
+    }
+
+    // MARK: - 外观（自动 / 浅色 / 深色）
+
+    private var appearanceSection: some View {
+        Section {
+            Picker("外观", selection: Binding(
+                get: { theme.appearance },
+                set: { theme.setAppearance($0) }
+            )) {
+                ForEach(AppTheme.Appearance.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.vertical, 2)
+        } header: {
+            Text("外观")
+        } footer: {
+            Text("自动跟随系统外观；也可固定浅色或深色。切换后全 App 的文字、卡片与背景会自动适配。")
         }
     }
 

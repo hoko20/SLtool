@@ -23,13 +23,33 @@ final class AppTheme: ObservableObject {
     private let backgroundKey = "app.theme.backgroundHex"
     private let scrimColorKey = "app.theme.imageScrimColorHex"
     private let scrimOpacityKey = "app.theme.imageScrimOpacity"
-    private let cardStrengthKey = "app.theme.cardStrength"
+    private let appearanceKey = "app.theme.appearance"
 
-    /// 深色底时卡片的提亮强度（0...1）。越大卡片越亮、越不像"透"在背景里。
-    /// 仅对深色底生效；浅色底卡片恒为纯白，不受此值影响。
-    static let defaultCardStrength: Double = 0.22
+    /// 外观模式：自动跟随系统 / 固定浅色 / 固定深色。
+    enum Appearance: String, CaseIterable, Identifiable {
+        case auto, light, dark
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .auto: return "自动"
+            case .light: return "浅色"
+            case .dark: return "深色"
+            }
+        }
 
-    /// 图片背景蒙版默认颜色：白色（浅色底）/ 黑色由 isLight 自动决定，见 imageScrim。
+        /// 映射给 preferredColorScheme：auto 传 nil 表示跟随系统。
+        var colorScheme: ColorScheme? {
+            switch self {
+            case .auto: return nil
+            case .light: return .light
+            case .dark: return .dark
+            }
+        }
+    }
+
+    /// 深色底卡片不再用可调强度，改由系统语义色自动适配（见 card）。
+
+    /// 图片背景蒙版默认颜色：白色；深色模式且用户没改色时自动用黑，见 imageScrim。
     static let defaultImageScrimColorHex = "FFFFFF"
     /// 图片背景蒙版默认透明度：0.72（和旧版硬编码一致，首次升级观感零跳变）。
     static let defaultImageScrimOpacity: Double = 0.72
@@ -48,12 +68,15 @@ final class AppTheme: ObservableObject {
     @Published var imageScrimOpacity: Double {
         didSet { UserDefaults.standard.set(imageScrimOpacity, forKey: scrimOpacityKey) }
     }
-    /// 深色底卡片提亮强度 0...1。默认 0.22，比旧的 0.12 更实，卡片层次更清楚。
-    @Published var cardStrength: Double {
-        didSet { UserDefaults.standard.set(cardStrength, forKey: cardStrengthKey) }
+    /// 外观模式（自动 / 浅色 / 深色）。决定整个 App 走浅色还是深色。
+    @Published var appearance: Appearance {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: appearanceKey) }
     }
     /// 自定义背景图片（nil 表示用纯色底色）。图片落在 Documents，不进 UserDefaults。
     @Published private(set) var backgroundImage: UIImage?
+    /// 当前实际生效的是否深色。由根视图根据 environment colorScheme 同步（含自动模式跟随系统）。
+    /// 不持久化：外观设置存 appearance，这里只是运行时的最终解析结果。
+    @Published private(set) var isDark: Bool = false
     /// 每次改色自增，供根视图强制重建整棵视图树。
     @Published private(set) var revision: Int = 0
 
@@ -76,9 +99,8 @@ final class AppTheme: ObservableObject {
         let storedOpacity = ud.object(forKey: "app.theme.imageScrimOpacity") as? Double
         imageScrimOpacity = storedOpacity.map { (0...1).contains($0) ? $0 : Self.defaultImageScrimOpacity }
             ?? Self.defaultImageScrimOpacity
-        let storedCard = ud.object(forKey: "app.theme.cardStrength") as? Double
-        cardStrength = storedCard.map { (0...1).contains($0) ? $0 : Self.defaultCardStrength }
-            ?? Self.defaultCardStrength
+        let storedAppearance = ud.string(forKey: "app.theme.appearance") ?? ""
+        appearance = Appearance(rawValue: storedAppearance) ?? .auto
         // 冷启动恢复背景图片（本地文件，同步读取很快）
         if let url = backgroundImageURL, let img = UIImage(contentsOfFile: url.path) {
             backgroundImage = img
@@ -112,14 +134,29 @@ final class AppTheme: ObservableObject {
         setAccent(Self.defaultAccentHex)
     }
 
-    /// 恢复默认（强调色 + 底色 + 图片背景 + 蒙版颜色/透明度 + 卡片强度一起）。
+    /// 恢复默认（强调色 + 底色 + 图片背景 + 蒙版颜色/透明度 + 外观一起）。
     func reset() {
         accentHex = Self.defaultAccentHex
         backgroundHex = Self.defaultBackgroundHex
         imageScrimColorHex = Self.defaultImageScrimColorHex
         imageScrimOpacity = Self.defaultImageScrimOpacity
-        cardStrength = Self.defaultCardStrength
+        appearance = .auto
         clearBackgroundImage()
+        revision += 1
+    }
+
+    /// 修改外观模式并触发全局刷新。
+    func setAppearance(_ value: Appearance) {
+        guard value != appearance else { return }
+        appearance = value
+        revision += 1
+    }
+
+    /// 由根视图在 environment colorScheme 变化时回填：当前实际生效的是否深色。
+    /// 外观=auto 时随系统；=light/dark 时 preferredColorScheme 已强制，environment 即目标值。
+    func syncIsDark(_ dark: Bool) {
+        guard dark != isDark else { return }
+        isDark = dark
         revision += 1
     }
 
@@ -169,16 +206,15 @@ final class AppTheme: ObservableObject {
         .init(hex: "F2EBE3", name: "暖杏"),
         .init(hex: "EDE8F0", name: "淡紫"),
         .init(hex: "E6EDF2", name: "远山蓝"),
-        .init(hex: "1C1C1E", name: "墨黑"),
+        .init(hex: "EFE8DA", name: "亚麻米"), // 替补墨黑位：温润暖中性浅色，和松绿协调
     ]
 
     /// 图片背景上的文字遮罩：让任意图片都能保证内容可读。
-    /// 颜色与透明度均可在主题页自定义（默认值：浅色底白 0.72 / 深色底黑 0.55）。
-    /// 深色底且用户没动过颜色时，自动用黑色而非用户设置的白色，避免深色主题反而盖白蒙版。
+    /// 颜色与透明度均可在主题页自定义（默认白色 0.72）。
+    /// 深色模式且用户没动过颜色时，自动用黑色而非默认白，避免深色主题反而盖白蒙版。
     var imageScrim: Color {
         let base: Color
-        if imageScrimColorHex == Self.defaultImageScrimColorHex && !Self.isLight(backgroundHex) {
-            // 仍是默认白、但切到了深色底 → 自动改黑，兼容旧行为。
+        if imageScrimColorHex == Self.defaultImageScrimColorHex && isDark {
             base = .black
         } else {
             base = Color(hex: imageScrimColorHex)
@@ -213,14 +249,6 @@ final class AppTheme: ObservableObject {
         if colorChanged || opacityChanged { revision += 1 }
     }
 
-    /// 修改深色底卡片强度并触发全局刷新。
-    func setCardStrength(_ value: Double) {
-        let clamped = min(1, max(0, value))
-        guard abs(clamped - cardStrength) > 0.001 else { return }
-        cardStrength = clamped
-        revision += 1
-    }
-
     static func validHex(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "#", with: "")
@@ -241,25 +269,28 @@ final class AppTheme: ObservableObject {
     /// 描边：比 soft 略深。
     var accentLine: Color { Self.mix(accent, with: .white, ratio: 0.66) }
 
-    /// 应用底色（纸感）。
-    var background: Color { Color(hex: backgroundHex) }
-
-    /// 卡片色：底色很浅时用纯白，保证层次；深色底时按用户可调强度提亮，
-    /// 默认 0.22（旧的固定 0.12 和墨黑底太接近，看着像透明）。
-    var card: Color {
-        Self.isLight(backgroundHex) ? Color.white : Self.mix(background, with: .white, ratio: cardStrength)
+    /// 应用底色：浅色模式用用户选的底色（纸感）；深色模式用系统深色底。
+    /// 注意这里只看 isDark（外观模式），不再按底色 hex 明暗判断——深色由外观开关统一控制。
+    var background: Color {
+        isDark ? Color(uiColor: .systemBackground) : Color(hex: backgroundHex)
     }
 
-    /// 主文字色：随底色明暗自动切深 / 浅。
-    var ink: Color { Self.isLight(backgroundHex) ? Color(hex: "252D27") : Color.white }
+    /// 卡片色：浅色模式纯白；深色模式用系统 secondarySystemBackground，
+    /// 与深色底有天然层次，不再需要手动调"卡片强度"。
+    var card: Color {
+        isDark ? Color(uiColor: .secondarySystemBackground) : Color.white
+    }
+
+    /// 主文字色：随外观模式切深 / 浅。
+    var ink: Color { isDark ? Color.white : Color(hex: "252D27") }
 
     /// 次要文字色。
-    var secondary: Color { Self.isLight(backgroundHex) ? Color(hex: "8A928C") : Color.white.opacity(0.7) }
+    var secondary: Color { isDark ? Color.white.opacity(0.7) : Color(hex: "8A928C") }
 
     /// 分隔线。
-    var hairline: Color { Self.isLight(backgroundHex) ? Color(hex: "ECEDE8") : Color.white.opacity(0.12) }
+    var hairline: Color { isDark ? Color.white.opacity(0.12) : Color(hex: "ECEDE8") }
 
-    /// 是否浅色（用于自动切深/浅文字）。
+    /// 是否浅色（仅用于色盘/色块上叠黑白文字的判断，与外观模式无关）。
     static func isLight(_ hex: String) -> Bool {
         let text = hex.replacingOccurrences(of: "#", with: "")
         guard text.count == 6, let value = UInt32(text, radix: 16) else { return true }

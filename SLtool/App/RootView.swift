@@ -30,6 +30,9 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.scenePhase) private var scenePhase
+    /// 当前系统实际生效的配色方案（已含 preferredColorScheme 的强制结果），
+    /// 用于回填 theme.isDark，让 AppTheme 的深浅派生色（卡片/文字/分隔线）跟随外观模式。
+    @Environment(\.colorScheme) private var colorScheme
     /// 记住上次停留的页签。容器启动必然会让进程重启一次，若不记住，
     /// 用户点完「运行」再回来会莫名其妙落在「应用」页 —— 看起来就像
     /// 「点启动之后被跳转到了另一个页面」。
@@ -62,8 +65,14 @@ struct RootView: View {
         // 沙盒页停留时改色会弹回工具页。局部订阅已能保证实时生效，不必牺牲导航状态。
         .tint(theme.accent)
         .onAppear {
+            // 回填当前实际深浅（外观 auto 时随系统，light/dark 时为强制值）。
+            theme.syncIsDark(colorScheme == .dark)
             // 恢复上次页签（进程被容器启动重启过也一样），再处理启动失败
             tab = RootTab(rawValue: tabRaw) ?? .apps
+        }
+        .onChange(of: colorScheme) { _, new in
+            // 系统深浅变化（含外观切换触发的 preferredColorScheme）时同步给主题。
+            theme.syncIsDark(new == .dark)
         }
         .onChange(of: tab) { _, newValue in
             tabRaw = newValue.rawValue

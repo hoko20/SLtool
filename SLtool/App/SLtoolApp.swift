@@ -34,9 +34,8 @@ struct SLtoolApp: App {
                 .environmentObject(theme)
                 // 读 theme.accent 建立 @Published 依赖，主题色变化时本视图链重求值。
                 .tint(theme.accent)
-                // 配色方案跟随底色明暗：底色设为墨黑等深色时切到 dark，
-                // 让系统文字/列表自动转浅色，避免深色文字压在黑底上发暗看不清。
-                .preferredColorScheme(AppTheme.isLight(theme.backgroundHex) ? .light : .dark)
+                // 外观模式（自动/浅色/深色）决定系统配色方案；auto 传 nil 跟随系统。
+                .preferredColorScheme(theme.appearance.colorScheme)
         }
     }
 }
