@@ -16,6 +16,7 @@
 import Foundation
 import IDevice
 import Darwin
+import DeviceGatewayAPI
 
 // MARK: - GDB remote serial protocol
 
