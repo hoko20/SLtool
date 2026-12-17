@@ -262,11 +262,11 @@ final class SLMultitaskDock: NSObject, ObservableObject {
             case .changed:
                 let delta = gesture.translation(in: window)
                 // 右侧只认负向（往左拖），左侧只认正向（往右拖），朝内才跟手
-                let inward = isOnRight ? min(0, delta.width) : max(0, delta.width)
+                let inward = isOnRight ? min(0, delta.x) : max(0, delta.x)
                 view.transform = CGAffineTransform(translationX: inward, y: 0)
             case .ended, .cancelled, .failed:
                 let delta = gesture.translation(in: window)
-                let inward = isOnRight ? -delta.width : delta.width
+                let inward = isOnRight ? -delta.x : delta.x
                 view.transform = .identity
                 if inward > Metrics.revealThreshold {
                     revealDock()
