@@ -317,7 +317,10 @@ final class SLTXMDebugSession {
     func close() {
         if let debugProxy { debug_proxy_free(debugProxy); self.debugProxy = nil }
         dvtLock.lock()
-        if let deviceInfo { device_info_free(deviceInfo); self.deviceInfo = nil }
+        // device_info_free 在此 IDevice v0.1.68 二进制里未导出（头文件有声明、库里无符号），
+        // 调用会导致 ld: undefined symbol。deviceInfo 句柄依附 remoteServer，随下面的
+        // remote_server_free 一起由底层回收；JIT 会话是短生命周期，不单独释放可接受。
+        deviceInfo = nil
         if let processControl { process_control_free(processControl); self.processControl = nil }
         if let remoteServer { remote_server_free(remoteServer); self.remoteServer = nil }
         dvtLock.unlock()
