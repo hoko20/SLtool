@@ -122,6 +122,14 @@ void UIKitGuestHooksInit() {
     swizzle(UIApplication.class, @selector(setDelegate:), @selector(hook_setDelegate:));
     swizzle(UIScene.class, @selector(scene:didReceiveActions:fromTransitionContext:), @selector(hook_scene:didReceiveActions:fromTransitionContext:));
     swizzle(UIScene.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
+    // 应用激活时兜底补绑 windowScene：UIKit 此时必然已连好场景，
+    // 若 guest 窗口仍没有场景（首启黑屏），这里是最后一道保险。
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        SLBindMissingWindowScenes(@"应用激活");
+    }];
     NSInteger LCOrientationLockDirection = [NSUserDefaults.guestAppInfo[@"LCOrientationLock"] integerValue];
     if(LCOrientationLockDirection != 0 && [UIDevice.currentDevice userInterfaceIdiom] == UIUserInterfaceIdiomPhone) {
         switch (LCOrientationLockDirection) {
@@ -754,13 +762,6 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         swizzle(UIWindow.class, @selector(setHidden:), @selector(hook_setHidden:));
         // Fix apps that do not support UISceneDelegate getting 0 status bar frame
         swizzle(UIApplication.class, @selector(statusBarFrame), @selector(hook_statusBarFrame));
-        // 应用重新激活时再兜一次：UIKit 重连场景后若还有未绑定的窗口，立即补上。
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(NSNotification *note) {
-            SLBindMissingWindowScenes(@"应用激活");
-        }];
     });
     [self hook_setDelegate:delegate];
     // delegate 设置后兜底：部分 App 在 makeKeyAndVisible 时还没有 connectedScenes。

@@ -396,11 +396,13 @@ typedef struct {
 
     const uint8_t *b = data.bytes;
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-    __block NSUInteger mismatch = NSNotFound;
-    [samples enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
-        if (idx >= slots) return;
+    NSUInteger mismatch = NSNotFound;
+    for (NSUInteger idx = [samples firstIndex];
+         idx != NSNotFound;
+         idx = [samples indexGreaterThanIndex:idx]) {
+        if (idx >= slots) continue;
         NSUInteger start = idx * pageSize;
-        if (start >= info.codeLimit) return;
+        if (start >= info.codeLimit) continue;
         NSUInteger len = MIN(pageSize, (NSUInteger)info.codeLimit - start);
         const uint8_t *page = b + sliceOff + start;
         if (info.hashType == 1) {
@@ -411,9 +413,9 @@ typedef struct {
         const uint8_t *stored = b + info.cdAbs + info.hashOffset + idx * info.hashSize;
         if (memcmp(stored, digest, info.hashSize) != 0) {
             mismatch = idx;
-            *stop = YES;
+            break;
         }
-    }];
+    }
 
     if (mismatch != NSNotFound) {
         return [NSString stringWithFormat:@"正文抽样校验失败：第 %lu 页内容与签名不一致",
