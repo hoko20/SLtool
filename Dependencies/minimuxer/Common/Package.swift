@@ -26,7 +26,8 @@ let package = Package(
                 "ConcurrencyUtils.swift",
                 "PairingFile.swift",
                 "PairingProtocol.swift",
-                "TCPAcceptor.swift"
+                "TCPAcceptor.swift",
+                "SLTXMJITTypes.swift"
             ]
         )
     ]

@@ -14,13 +14,6 @@ public import DeviceGatewayAPI
 import IdeviceGateway
 import LibimobiledeviceGateway
 
-// SPM product 边界下 `public import DeviceGatewayAPI` 未把下列类型重导出给宿主
-// target（`import Minimuxer` 后仍不可见）。显式转发，宿主直接用 Minimuxer.SL* 即可。
-public typealias SLJITProtocol = DeviceGatewayAPI.SLJITProtocol
-public typealias SLTXMJITPhase = DeviceGatewayAPI.SLTXMJITPhase
-public typealias SLTXMJITEvent = DeviceGatewayAPI.SLTXMJITEvent
-public typealias SLTXMJITSessionHandle = DeviceGatewayAPI.SLTXMJITSessionHandle
-
 public enum MinimuxerComponent: String {
     case heartbeat
     case mounter

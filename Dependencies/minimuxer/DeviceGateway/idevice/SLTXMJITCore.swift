@@ -17,6 +17,7 @@ import Foundation
 import IDevice
 import Darwin
 import DeviceGatewayAPI
+import MinimuxerCommon
 
 // MARK: - GDB remote serial protocol
 

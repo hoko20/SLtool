@@ -504,15 +504,30 @@ final class ContainerManager: ObservableObject {
             throw SLToolError.message("无法读取这个 IPA，文件可能已损坏")
         }
         let entries = Array(archive)
-        let total = max(entries.count, 1)
+        // 按「解压后字节数」加权进度，而不是条目数。大 IPA 常见「1 个大二进制 + 一堆小资源」，
+        // 按条目数时那个大文件只占 1/N：进度条先飞到 90%，再在解大文件期间长时间不动，体感像卡死。
+        // LiveContainer 的 libarchive 也是累加字节推进度（copy_data 里 completedUnitCount += size），
+        // 这里用 ZIPFoundation 的 uncompressedSize 预累加总字节，再按已完成字节汇报。
+        // 目录条目 size 为 0，给 1 防止分母异常且不影响加权结果。
+        var entrySizes = [UInt64]()
+        entrySizes.reserveCapacity(entries.count)
+        var totalBytes: UInt64 = 0
+        for entry in entries {
+            let size = max(entry.uncompressedSize, 1)
+            entrySizes.append(size)
+            totalBytes += size
+        }
+        let denominator = Double(max(totalBytes, 1))
+        var doneBytes: UInt64 = 0
         for (index, entry) in entries.enumerated() {
             // 纯目录条目跳过：文件条目解压时会自动建好各级父目录，
             // 避免 entry.path 尾部斜杠拼出畸形 URL。
             if !entry.path.hasSuffix("/") {
                 _ = try archive.extract(entry, to: staging.appendingPathComponent(entry.path))
             }
-            if index % 8 == 0 || index == total - 1 {
-                let value = Double(index + 1) / Double(total)
+            doneBytes += entrySizes[index]
+            if index % 8 == 0 || index == entries.count - 1 {
+                let value = min(Double(doneBytes) / denominator, 1.0)
                 Task { @MainActor in progress?(value) }
             }
         }
@@ -588,9 +603,13 @@ final class ContainerManager: ObservableObject {
         // 有了它就能在签名校验失败时原地重建，不必让用户删了重导。
         savePristineExecutable(appBundle: storedApp, home: destination, executable: executable)
 
-        let size = AppPaths.sizeOfDirectory(destination)
+        // 体积直接用解压时累加的字节数：和 LiveContainer 一样顺手拿到，省掉对
+        // 整个 destination 的二次全量遍历（大包上千文件时这一步可达数百 ms，
+        // 之前卡在导入完成前）。两者差异仅在 LCAppInfo/图标等少量后续写入，
+        // sizeBytes 只用于展示，精度足够。
+        let size = Int64(clamping: doneBytes)
         let totalMS = Int(Date().timeIntervalSince(started) * 1000)
-        LogStore.shared.info("容器解包完成：\(unzipMS) ms，统计体积 \(totalMS - unzipMS) ms，共 \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))")
+        LogStore.shared.info("容器解包完成：\(unzipMS) ms，总耗时 \(totalMS) ms，共 \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))")
 
         // 数据容器 UUID 在导入时就定下来：这样「打开数据文件夹」在第一次启动前就能用。
         // prepareGuest 只在缺值时新建，已有值原样复用 —— 覆盖安装不会换 UUID，
