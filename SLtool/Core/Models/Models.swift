@@ -181,6 +181,30 @@ enum StoreInstallMethod: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 容器导入 IPA 时进度条的展示样式
+enum ImportProgressStyle: String, Codable, CaseIterable, Identifiable {
+    /// 居中弹窗（默认，当前样式）
+    case dialog
+    /// 顶部横条卡片：贴在「容器」标题 / 搜索框区域，导入完成后消失
+    case banner
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dialog: return "居中弹窗"
+        case .banner: return "顶部卡片"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .dialog: return "经典样式：屏幕中央弹窗显示导入进度"
+        case .banner: return "在容器页顶部显示一条进度卡片，导入时覆盖标题与搜索框，完成后自动消失"
+        }
+    }
+}
+
 /// 用户设置
 struct Settings: Codable {
     /// Anisette 来源。默认远程，老配置缺字段时自动落到 remote，零回归。
@@ -228,6 +252,8 @@ struct Settings: Codable {
     /// 全局启动方式。默认经典单开：独立窗口每个都要常驻一份完整 guest 运行时，
     /// 内存紧张时反而更容易被系统直接杀掉。
     var launchMode: ContainerLaunchMode = .classic
+    /// 容器导入 IPA 时进度条的展示样式。默认弹窗居中；也可选顶部横条卡片。
+    var importProgressStyle: ImportProgressStyle = .dialog
     /// LocalDevVPN 隧道对端地址。绝大多数环境固定为 10.7.0.1，
     /// 之前默认留空让库自动发现，隧道已连上却探测失败时用户看不出该填什么。
     var overrideTunnelPeerIP: String = "10.7.0.1"
@@ -296,6 +322,7 @@ struct Settings: Codable {
         multiTaskEnabled = try c.decodeIfPresent(Bool.self, forKey: .multiTaskEnabled) ?? false
         multiTaskLimit = try c.decodeIfPresent(Int.self, forKey: .multiTaskLimit) ?? 2
         launchMode = try c.decodeIfPresent(ContainerLaunchMode.self, forKey: .launchMode) ?? .classic
+        importProgressStyle = try c.decodeIfPresent(ImportProgressStyle.self, forKey: .importProgressStyle) ?? .dialog
         // 老版本存的是空串（自动发现），升级后统一补默认值；
         // 用户显式填过其它地址时原样保留。
         let decodedPeerIP = try c.decodeIfPresent(String.self, forKey: .overrideTunnelPeerIP) ?? ""

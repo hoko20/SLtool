@@ -110,6 +110,12 @@ final class ContainerManager: ObservableObject {
     /// 导入进度（0...1）。nil = 还在枚举条目、无法确定总量，界面用不确定进度。
     /// 大包逐条解压时给出真实百分比，避免"显示框在转但不知道还要多久"。
     @Published private(set) var importProgress: Double? = nil
+    /// 导入进度游标（0...1，单调递增）。解压在后台用 fire-and-forget 的主线程 Task 汇报，
+    /// 这些 Task 会乱序到达；游标只接受更大的值，保证进度条只涨不跌（修复 98%→90% 回跳）。
+    private var importProgressCursor: Double = 0
+    /// 每次导入 +1。上一轮导入迟到的汇报 Task 代次对不上会被丢弃，
+    /// 避免把旧导入的进度写进新一轮（也是回跳/到不了 100% 的来源之一）。
+    private var importGeneration: UInt64 = 0
     /// 最近一次导入的预检提示（不阻断导入，但要在界面上说得出来）
     @Published var lastPreflightWarnings: [String] = []
     /// 列表排序方式（与 LiveContainer 的排序菜单一致），选择会持久化
@@ -220,18 +226,33 @@ final class ContainerManager: ObservableObject {
         lastPreflightWarnings = warnings.warnings
 
         // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住。
-        // 进度回调用 MainActor 隔离的闭包接住，逐条解压时刷新进度条。
+        // 进度闭环（修复「98% 又回跳 90%、到不了 100%」）：
+        //  1) progress 收到的就是最终 0...1 比例，调用方自己算阶段，闭包内不再乘系数；
+        //  2) 单调递增游标：解压用 fire-and-forget 的主线程 Task 汇报，Task 会乱序到达，
+        //     迟到的低值一律丢弃，进度条只涨不跌；
+        //  3) 代次保护：上一轮导入迟到的 Task 代次对不上会被丢弃，不污染新一轮。
+        let generation = self.importGeneration + 1
+        self.importGeneration = generation
+        self.importProgressCursor = 0
+        let progress: @MainActor (Double) -> Void = { [weak self] finalValue in
+            guard let self, self.importGeneration == generation else { return }
+            let clamped = min(max(finalValue, 0), 1)
+            guard clamped >= self.importProgressCursor else { return }
+            self.importProgressCursor = clamped
+            self.importProgress = clamped
+        }
         // 进度条前 80% 给解压，后 20% 留给"前置容器化 + 签名"（对齐 LiveContainer：
         // 它把 signApp 的 NSProgress 挂到 installProgress 的 pendingUnitCount=20）。
-        let progress: @MainActor (Double) -> Void = { [weak self] value in
-            self?.importProgress = value * 0.8
+        // extract 报的是解压阶段 0...1，在这一层乘 0.8；prewarm 直接报 0.82...1.0。
+        let extractProgress: @MainActor (Double) -> Void = { value in
+            progress(value * 0.8)
         }
         let record = try await Task.detached(priority: .userInitiated) {
             try ContainerManager.extract(from: url,
                                          root: root,
                                          policy: policy,
                                          targetFolder: replaceTarget?.folder,
-                                         progress: progress)
+                                         progress: extractProgress)
         }.value
         // 覆盖导入时 folder 不变，必须清掉旧图标缓存，否则列表还显示上一版图标。
         ContainerIconStore.invalidate(folder: record.folder)
@@ -291,12 +312,14 @@ final class ContainerManager: ObservableObject {
                                                         bundleID: bundleID,
                                                         selectedKey: folder)) != nil else {
                 LogStore.shared.warn("\(title) 前置容器化：dylibify 失败，启动时重试")
+                await progress(1.0)
                 return
             }
             await progress(0.9)
             // 2. 签名：需要证书身份才做，否则交给启动路径（未登录/无证书时 LC 也允许未签名导入）。
             guard account != nil else {
                 LogStore.shared.info("\(title) 前置容器化：无证书，跳过签名")
+                await progress(1.0)
                 return
             }
             do {

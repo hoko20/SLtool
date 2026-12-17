@@ -136,6 +136,11 @@ struct ContainerView: View {
             .navigationTitle("容器")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索")
             .overlay { importOverlay }
+            // 顶部卡片样式：贴在「容器」标题/搜索框下方，导入完成后自动消失。
+            // dialog 样式下这里渲染 EmptyView，不占空间，不影响原布局。
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.settings.importProgressStyle == .banner { importBanner }
+            }
             .overlay(alignment: .top) { toastView }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -160,7 +165,9 @@ struct ContainerView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Section {
-                            Label("已导入 \(manager.apps.count) 个 · \(manager.totalSizeText)",
+                            // 菜单项宽度受限，长文案会被系统折成两行。用更短的写法
+                            // （「个」紧跟数字、「·」两侧不留空格）压到一行内。
+                            Label("\(manager.apps.count)个·\(manager.totalSizeText)",
                                   systemImage: "shippingbox.fill")
                         }
                         Section {
@@ -827,7 +834,7 @@ struct ContainerView: View {
 
     @ViewBuilder
     private var importOverlay: some View {
-        if manager.importing {
+        if manager.importing && model.settings.importProgressStyle == .dialog {
             ZStack {
                 Color.black.opacity(0.22)
                     .ignoresSafeArea()
@@ -890,6 +897,74 @@ struct ContainerView: View {
                 .shadow(color: .black.opacity(0.16), radius: 24, y: 10)
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: manager.importing)
+        }
+    }
+
+    /// 顶部横条卡片样式：占用「容器」标题 / 搜索框那一条区域，
+    /// 左侧图标 + 文件名 + 阶段文案，右侧百分比，底部一条进度条。
+    /// 导入完成后 importing=false，整个卡片连同 safeAreaInset 一起消失。
+    @ViewBuilder
+    private var importBanner: some View {
+        if manager.importing {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(SLTheme.accent.opacity(0.13))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "shippingbox.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text("正在导入")
+                                .font(.system(size: 13, weight: .semibold))
+                            if let value = manager.importProgress {
+                                Text(value >= 0.8
+                                     ? "容器化 \(Int(((value - 0.8) / 0.2 * 100).rounded()))%"
+                                     : "解压 \(Int((value / 0.8 * 100).rounded()))%")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(SLTheme.accent)
+                            }
+                        }
+                        Text((manager.importProgress ?? 0) >= 0.8
+                             ? "容器化与签名（首次启动会更快）…"
+                             : (manager.importingName ?? "正在读取 IPA 条目…"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                if let value = manager.importProgress {
+                    ProgressView(value: value)
+                        .progressViewStyle(.linear)
+                        .tint(SLTheme.accent)
+                        .frame(height: 5)
+                        .clipShape(Capsule())
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(SLTheme.accent)
+                        .frame(height: 5)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(SLTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .transition(.move(edge: .top).combined(with: .opacity))
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: manager.importing)
         }
     }

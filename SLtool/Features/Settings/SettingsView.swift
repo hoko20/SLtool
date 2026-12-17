@@ -268,6 +268,25 @@ struct SettingsView: View {
             }
             .padding(.vertical, 4)
 
+            // 导入进度样式：居中弹窗 / 顶部横条卡片
+            VStack(alignment: .leading, spacing: 8) {
+                Text("导入进度样式")
+                    .font(.system(size: 14, weight: .medium))
+                Picker("导入进度样式", selection: binding(\.importProgressStyle)) {
+                    ForEach(ImportProgressStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(ImportProgressStyle.allCases.first(where: { $0 == model.settings.importProgressStyle })?.subtitle
+                     ?? ImportProgressStyle.dialog.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+
             VStack(alignment: .leading, spacing: 8) {
                 Text("窗口上限")
                     .font(.system(size: 14, weight: .medium))
