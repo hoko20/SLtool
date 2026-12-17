@@ -56,8 +56,74 @@ final class SLMultitaskDock: NSObject, ObservableObject {
 
     static let shared = SLMultitaskDock()
 
+    /// 尺寸与隐藏交互阈值。思路对齐 LiveContainer 的 Constants：
+    /// 显示时贴屏幕侧边、可上下拖动；向外甩到边缘即隐藏，只留一条 peek「耳朵」，
+    /// 点耳朵或从耳朵向内滑即可唤出（对应 LC 的 isDockHidden + handleSwipeToHideOrShowGesture）。
+    private enum Metrics {
+        static let expandedWidth: CGFloat = 76
+        static let peekWidth: CGFloat = 26
+        static let peekHeight: CGFloat = 52
+        static let icon: CGFloat = 46
+        static let button: CGFloat = 34
+        static let spacing: CGFloat = 8
+        static let verticalPadding: CGFloat = 18
+        static let edgeInset: CGFloat = 4
+        /// 松手时向外甩的速度阈值（pt/s）：超过且已贴边才隐藏；慢慢拖到边缘只吸附。
+        static let hideVelocity: CGFloat = 320
+        /// 隐藏态从 peek 向内滑唤出的位移阈值。
+        static let revealThreshold: CGFloat = 18
+        static let revealVelocity: CGFloat = 300
+    }
+
     @Published private(set) var apps: [Entry] = []
     @Published var isCollapsed = false
+    /// 是否隐藏到屏幕边缘（LC 的 isDockHidden）。隐藏时只留 peek 小条。
+    @Published var isDockHidden = false
+    /// 停靠侧：true=右侧（与初始位置一致）。隐藏的 peek 也贴这一侧。
+    private(set) var isOnRight = true
+    /// 记住用户拖到的纵向中心，折叠/隐藏后保持同一高度。
+    private var dockOriginY: CGFloat?
+
+    private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+
+    /// 带弹簧动画的重新布局（对齐 LC applyNewFrame）。拖动跟手阶段不用它，
+    /// 只在隐藏/唤出/换边这类「落位」场景调用。
+    private func animateLayout() {
+        UIView.animate(
+            withDuration: 0.3,
+            delay: 0,
+            usingSpringWithDamping: 0.8,
+            initialSpringVelocity: 0.3,
+            options: .curveEaseOut,
+            animations: { [weak self] in self?.layout() }
+        )
+    }
+
+    /// 收起到屏幕边缘（对齐 LC hideDockToSide），只留 peek 小条。
+    func hideDock() {
+        guard !isDockHidden else { return }
+        dockOriginY = hosting?.view.frame.midY
+        isDockHidden = true
+        haptic(.medium)
+        animateLayout()
+    }
+
+    /// 从边缘唤出（对齐 LC showDockFromHidden）。
+    func revealDock() {
+        guard isDockHidden else { return }
+        isDockHidden = false
+        haptic(.light)
+        animateLayout()
+    }
+
+    /// 折叠/展开（保留触点反馈，统一走 layout）。
+    func toggleCollapse() {
+        isCollapsed.toggle()
+        haptic()
+        layout()
+    }
 
     /// 这里只是「当前主窗口」的弱引用，不再创建独立窗口。
     private weak var window: UIWindow?
@@ -168,8 +234,9 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         return reclaimed
     }
 
-    /// 原生 pan 手势：直接改 hosting view 的 frame，不经过 SwiftUI 手势 →
-    /// 布局 → 再改 frame 的回环，所以跟手、没有延迟；同时支持 2D 自由移动。
+    /// 原生 pan 手势：显示态 2D 跟手拖动；松手时对齐 LiveContainer 的边缘交互 ——
+    /// 甩出屏幕边缘即隐藏、向内拖从边缘唤出、拖过中线换侧吸附、贴边时归位。
+    /// 全程直接改 frame/transform（GPU 合成），不经过 SwiftUI 布局回环。
     private var panStartFrame: CGRect?
     private var panGestureInstalled = false
     private let panDelegate = SLDockPanDelegate()
@@ -189,6 +256,31 @@ final class SLMultitaskDock: NSObject, ObservableObject {
 
     @objc private func handleDockPan(_ gesture: UIPanGestureRecognizer) {
         guard let view = hosting?.view, let window else { return }
+        // 隐藏态：dock 只露边缘一条 peek。这里只允许横向往内拖唤出，跟手预览。
+        if isDockHidden {
+            switch gesture.state {
+            case .changed:
+                let delta = gesture.translation(in: window)
+                // 右侧只认负向（往左拖），左侧只认正向（往右拖），朝内才跟手
+                let inward = isOnRight ? min(0, delta.width) : max(0, delta.width)
+                view.transform = CGAffineTransform(translationX: inward, y: 0)
+            case .ended, .cancelled, .failed:
+                let delta = gesture.translation(in: window)
+                let inward = isOnRight ? -delta.width : delta.width
+                view.transform = .identity
+                if inward > Metrics.revealThreshold {
+                    revealDock()
+                } else {
+                    // 没达阈值就弹回隐藏位
+                    layout()
+                }
+            default:
+                break
+            }
+            return
+        }
+
+        // 显示态：2D 自由拖动（同旧逻辑）
         switch gesture.state {
         case .began:
             view.transform = .identity
@@ -211,16 +303,45 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         case .ended, .cancelled, .failed:
             guard let base = panStartFrame else { return }
             let delta = gesture.translation(in: window)
-            let target = CGPoint(x: base.origin.x + delta.x,
-                                 y: base.origin.y + delta.y)
-            let origin = clampedOrigin(target,
-                                       size: base.size,
-                                       in: window.bounds,
-                                       safe: window.safeAreaInsets)
-            // transform 归零和 frame 落位在同一次提交里完成，视觉上不会跳
-            view.transform = .identity
-            view.frame = CGRect(origin: origin, size: base.size)
+            let velocity = gesture.velocity(in: window)
             panStartFrame = nil
+
+            let screen = window.bounds
+            let cleared = gesture.state != .ended
+            view.transform = .identity
+
+            if cleared {
+                view.frame = base
+                layout()
+                return
+            }
+
+            // 判定边缘交互（对齐 LC handleSwipeToHideOrShowGesture / isPositionChangeGesture）。
+            // 1) 朝当前所在侧的屏幕外方向横甩 → 隐藏（位移或速度任一达标）。
+            //    不要求起点已经贴边：从屏幕中间往边缘甩也能收起，和 LC 一致。
+            let onRight = base.midX > screen.width / 2
+            let outward = onRight ? delta.x : -delta.x       // 朝屏幕外的位移
+            let outwardV = onRight ? velocity.x : -velocity.x
+            if outward > 55 || (outward > 12 && outwardV > Metrics.hideVelocity) {
+                isOnRight = onRight
+                hideDock()
+                return
+            }
+
+            // 2) 拖过屏幕中线 → 换侧（LC isPositionChangeGesture）
+            let dragged = base.origin.x + delta.x
+            let crossed = onRight
+                ? dragged + base.width < screen.width / 2
+                : dragged > screen.width / 2
+            isOnRight = crossed ? !onRight : onRight
+
+            // 3) 纵向位置落到当前落点，其余交给 layout 归位到边缘
+            let proposedY = base.origin.y + delta.y
+            let minY = 8 + window.safeAreaInsets.top
+            let maxY = max(minY, screen.height - base.height - 8 - window.safeAreaInsets.bottom)
+            dockOriginY = min(maxY, max(minY, proposedY)) + base.height / 2
+            haptic()
+            animateLayout()
         default:
             break
         }
@@ -280,32 +401,47 @@ final class SLMultitaskDock: NSObject, ObservableObject {
     func layout() {
         ensureDockView()
         guard let hosting, let window else { return }
-        let icon: CGFloat = 46
-        let button: CGFloat = 34
-        let spacing: CGFloat = 8
-        let iconCount = isCollapsed ? 0 : apps.count
-        let buttons = isCollapsed ? 1 : 2
-        let height = 18 + CGFloat(buttons) * button
-            + CGFloat(max(0, buttons + iconCount - 1)) * spacing
-            + CGFloat(iconCount) * icon
-        let width: CGFloat = 76
         hosting.view.transform = .identity
         let screen = window.bounds
         let safe = window.safeAreaInsets
-        let frame = hosting.view.frame
-        // 首次出现默认贴右；之后保留用户拖到的位置，只做边界夹取。
-        // 旧逻辑每次 add/remove/折叠都吸回左右边缘，看起来就像只能上下滑。
-        let target = frame.isEmpty
-            ? CGPoint(x: screen.width - width - 4 - safe.right,
-                      y: (screen.height - height) / 2)
-            : frame.origin
-        let origin = clampedOrigin(target,
-                                   size: CGSize(width: width, height: height),
-                                   in: screen,
-                                   safe: safe)
-        hosting.view.frame = CGRect(origin: origin,
-                                    size: CGSize(width: width, height: height))
         hosting.view.isHidden = apps.isEmpty
+
+        // 隐藏态：只留边缘一条 peek「耳朵」，尺寸固定、贴当前侧、纵向居中。
+        if isDockHidden {
+            let size = CGSize(width: Metrics.peekWidth, height: Metrics.peekHeight)
+            let x = isOnRight
+                ? screen.width - size.width - safe.right
+                : safe.left
+            let midY = dockOriginY ?? (screen.height - safe.top - safe.bottom) / 2
+            let minY = safe.top + 8
+            let maxY = max(minY, screen.height - size.height - safe.bottom - 8)
+            let y = min(maxY, max(minY, midY - size.height / 2))
+            hosting.view.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+            hosting.view.superview?.bringSubviewToFront(hosting.view)
+            return
+        }
+
+        // 显示态：吸附到当前停靠侧（对齐 LC calculateTargetX —— 永远贴边、
+        // 不悬在屏幕中间），纵向位置沿用用户上次拖动落点。
+        let icon = Metrics.icon
+        let button = Metrics.button
+        let spacing = Metrics.spacing
+        let iconCount = isCollapsed ? 0 : apps.count
+        // 展开态：全部收起 + 隐藏到边缘 + 折叠 = 3 个按钮；折叠态：隐藏 + 展开 = 2 个。
+        let buttons = isCollapsed ? 2 : 3
+        let height = Metrics.verticalPadding + CGFloat(buttons) * button
+            + CGFloat(max(0, buttons + iconCount - 1)) * spacing
+            + CGFloat(iconCount) * icon
+        let width = Metrics.expandedWidth
+        let x = isOnRight
+            ? screen.width - width - Metrics.edgeInset - safe.right
+            : Metrics.edgeInset + safe.left
+        let midY = dockOriginY ?? (screen.height - safe.top - safe.bottom) / 2
+        let minY = safe.top + 8
+        let maxY = max(minY, screen.height - height - safe.bottom - 8)
+        let y = min(maxY, max(minY, midY - height / 2))
+        dockOriginY = y + height / 2
+        hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
         // 必须压在 guest 虚拟窗口之上；keyWindow.addSubview 默认已在 rootVC 之上，
         // 这里再抬一次，避免某些 SwiftUI 重建把 dock 盖回去。
         hosting.view.superview?.bringSubviewToFront(hosting.view)
@@ -313,11 +449,47 @@ final class SLMultitaskDock: NSObject, ObservableObject {
 
 }
 
-/// 快捷栏本体：收起按钮、全部收起按钮，以及每个运行中窗口的应用图标。
+/// 快捷栏本体：收起按钮、隐藏按钮、全部收起按钮，以及每个运行中窗口的应用图标。
+/// 隐藏态只渲染一条边缘 peek「耳朵」（对齐 LC 的 CollapsedDockView），点它或从边缘往内拖即可唤出。
 struct SLMultitaskDockView: View {
     @EnvironmentObject private var dock: SLMultitaskDock
 
     var body: some View {
+        ZStack {
+            if dock.isDockHidden {
+                peekBody
+            } else {
+                expandedBody
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: dock.isDockHidden)
+        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: dock.isCollapsed)
+    }
+
+    /// 隐藏到边缘后残留的小条。chevron 指向屏内，暗示「往里拖/点一下唤出」。
+    private var peekBody: some View {
+        Button {
+            dock.revealDock()
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color.black.opacity(0.42))
+                Image(systemName: dock.isOnRight ? "chevron.left" : "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: 26, height: 52)
+        .contentShape(Rectangle())
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+        )
+        .accessibilityLabel("显示多任务快捷栏")
+    }
+
+    private var expandedBody: some View {
         VStack(spacing: 6) {
             if !dock.isCollapsed {
                 Button {
@@ -387,9 +559,21 @@ struct SLMultitaskDockView: View {
                 }
             }
 
+            // 隐藏到边缘：对齐 LC 的 hideDockToSide，与折叠（收成一条）是两种不同状态。
             Button {
-                dock.isCollapsed.toggle()
-                dock.layout()
+                dock.hideDock()
+            } label: {
+                Image(systemName: dock.isOnRight ? "arrow.right.to.line" : "arrow.left.to.line")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 26)
+                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("隐藏到边缘")
+
+            Button {
+                dock.toggleCollapse()
             } label: {
                 Image(systemName: dock.isCollapsed ? "chevron.up" : "chevron.down")
                     .font(.system(size: 13, weight: .semibold))
@@ -415,6 +599,6 @@ struct SLMultitaskDockView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
         )
-        .onChange(of: dock.isCollapsed) { _, _ in dock.layout() }
+        // 折叠状态变化由 toggleCollapse() 内部统一 layout，避免重复触发。
     }
 }
