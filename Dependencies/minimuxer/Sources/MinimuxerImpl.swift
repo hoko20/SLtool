@@ -473,7 +473,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
         appName: String,
         jitProtocol: SLJITProtocol,
         onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
-    ) async throws {
+    ) async throws -> SLTXMJITSessionHandle {
         try await self.ensureDDIMounted()
         return try await self.gateway.startTXMJITSession(
             bundleID: bundleID,
