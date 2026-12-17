@@ -45,10 +45,63 @@ static void SLWriteLiveProcessUIMarker(void) {
         writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-/// 原本这里有个 SLAssignWindowScenes：遍历 app.windows，对没有 windowScene 的
-/// window 强行赋一个。上游没有这段——它只靠 hook_makeKeyAndVisible 里的
-/// updateWindowScene 完成绑定。强赋会在 scene 已绑好后再改 UIKit 内部状态，
-/// 且在主队列异步执行，属于自创补丁，已整段移除。
+/// 首启黑屏主动兜底（幂等版）。
+///
+/// guest 调 makeKeyAndVisible 时 connectedScenes 可能还是空的，UIKit 稍后才把
+/// UIScene 连进来；window.windowScene 为 nil 的窗口不会被渲染 —— 这就是用户看到的
+/// 黑屏，切后台再回来 UIKit 重连场景顺手补上，界面立刻恢复。
+///
+/// 与早期被移除的 SLAssignWindowScenes 的区别：这里严格只处理 windowScene == nil
+/// 的窗口，已经绑好场景的窗口绝不触碰，不会改写 UIKit 内部状态。
+static BOOL SLBindMissingWindowScenes(NSString *reason) {
+    UIApplication *app = UIApplication.sharedApplication;
+    NSArray<UIScene *> *scenes = app.connectedScenes.allObjects;
+    if (scenes.count == 0) return NO;
+
+    UIWindowScene *fallback = nil;
+    for (UIScene *candidate in scenes) {
+        if ([candidate isKindOfClass:UIWindowScene.class]) {
+            fallback = (UIWindowScene *)candidate;
+            break;
+        }
+    }
+    if (!fallback) return NO;
+
+    NSUInteger fixed = 0;
+    for (UIWindow *window in app.windows) {
+        if (window.windowScene) continue;
+        UIWindowScene *target = nil;
+        for (UIScene *candidate in scenes) {
+            if (![candidate isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *windowScene = (UIWindowScene *)candidate;
+            if (window.screen == windowScene.screen) {
+                target = windowScene;
+                break;
+            }
+        }
+        if (!target) target = fallback;
+        window.windowScene = target;
+        fixed += 1;
+    }
+
+    if (fixed > 0) {
+        slGuestJournalMarkStage("window-scene");
+        NSLog(@"[SLtool] guest windowScene 已补齐 %lu 个（%@）", (unsigned long)fixed, reason);
+    }
+    return fixed > 0;
+}
+
+/// 分几个时间点兜底：scene 刚连接、delegate 刚设置时 connectedScenes 可能尚未就绪。
+/// 越到后面窗口大概率已存在，重复调用无副作用（已绑定的窗口直接跳过）。
+static void SLScheduleWindowSceneBind(NSString *reason) {
+    NSArray<NSNumber *> *delays = @[@0.05, @0.15, @0.35, @0.8];
+    for (NSNumber *delay in delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SLBindMissingWindowScenes(reason);
+        });
+    }
+}
 
 // LC 原版把本文件编进 TweakLoader.dylib，constructor 在 guest dlopen 时触发；
 // SLtool 把它链进宿主/LiveProcess，constructor 时 lcGuestAppId 尚未赋值会直接
@@ -645,9 +698,8 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     
 #endif
     [self hook__connectUISceneFromFBSScene:scene transitionContext:context];
-    // 上游到此为止。SLtool 曾在这里 dispatch_async 调 SLAssignWindowScenes
-    // 强制给 window 赋 windowScene，但那会在 scene 已由 updateWindowScene
-    // 绑好之后再次改写 UIKit 内部状态，属于自创补丁，已移除。
+    // scene 连接完成后补绑一次：覆盖「guest 先 makeKeyAndVisible、场景后连进来」的竞态。
+    SLScheduleWindowSceneBind(@"scene 连接后");
 }
 
 -(BOOL)hook__handleDelegateCallbacksWithOptions:(id)arg1 isSuspended:(BOOL)arg2 restoreState:(BOOL)arg3 {
@@ -702,9 +754,17 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         swizzle(UIWindow.class, @selector(setHidden:), @selector(hook_setHidden:));
         // Fix apps that do not support UISceneDelegate getting 0 status bar frame
         swizzle(UIApplication.class, @selector(statusBarFrame), @selector(hook_statusBarFrame));
+        // 应用重新激活时再兜一次：UIKit 重连场景后若还有未绑定的窗口，立即补上。
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            SLBindMissingWindowScenes(@"应用激活");
+        }];
     });
     [self hook_setDelegate:delegate];
-    // 上游没有这里的 0.35s 兜底强赋 scene（同上理由），已移除。
+    // delegate 设置后兜底：部分 App 在 makeKeyAndVisible 时还没有 connectedScenes。
+    SLScheduleWindowSceneBind(@"setDelegate 后");
 }
 
 + (BOOL)_wantsApplicationBehaviorAsExtension {

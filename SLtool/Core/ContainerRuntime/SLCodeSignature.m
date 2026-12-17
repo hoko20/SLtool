@@ -355,6 +355,73 @@ typedef struct {
     return nil;
 }
 
++ (nullable NSString *)sampledPageProblemOfExecutable:(NSString *)execPath {
+    NSData *data = [NSData dataWithContentsOfFile:execPath options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length == 0) return @"读不到可执行文件";
+
+    NSString *problem = nil;
+    NSUInteger sliceOff = 0, sliceLen = 0;
+    if (![self sl_findSlice:data offset:&sliceOff length:&sliceLen problem:&problem]) return problem;
+
+    NSUInteger sigStart = 0, sigSize = 0;
+    if (![self sl_locateCodeSignature:data slice:sliceOff sigStart:&sigStart sigSize:&sigSize problem:&problem])
+        return problem;
+
+    SLCodeDirectoryInfo info = {0};
+    if (![self sl_readCodeDirectory:data sigStart:sigStart sigSize:sigSize info:&info problem:&problem])
+        return problem;
+
+    if (info.codeLimit > sliceLen) {
+        return [NSString stringWithFormat:@"签名覆盖范围(%u)超过文件长度(%lu)，签名已损坏",
+                info.codeLimit, (unsigned long)sliceLen];
+    }
+
+    NSUInteger pageSize = info.pageShift == 0 ? (NSUInteger)info.codeLimit : ((NSUInteger)1 << info.pageShift);
+    if (pageSize == 0) pageSize = (NSUInteger)info.codeLimit;
+    if (pageSize == 0) return @"签名页大小为 0";
+
+    NSUInteger expectedSlots = ((NSUInteger)info.codeLimit + pageSize - 1) / pageSize;
+    if ((NSUInteger)info.nCodeSlots == 0) return @"页哈希数量为 0";
+    NSUInteger slots = MIN((NSUInteger)info.nCodeSlots, expectedSlots);
+    if (slots == 0) return nil;
+
+    // 抽样页：头 4 页（含 Mach-O 头，捕获 dylibify/注入改头）+ 尾 2 页 + 中间等距若干页。
+    NSMutableIndexSet *samples = [NSMutableIndexSet indexSet];
+    NSUInteger headCount = MIN(slots, (NSUInteger)4);
+    for (NSUInteger i = 0; i < headCount; i++) [samples addIndex:i];
+    NSUInteger tailCount = MIN(slots, (NSUInteger)2);
+    for (NSUInteger i = 0; i < tailCount; i++) [samples addIndex:slots - 1 - i];
+    NSUInteger step = MAX(slots / 14, (NSUInteger)1);
+    for (NSUInteger i = 0; i < slots; i += step) [samples addIndex:i];
+
+    const uint8_t *b = data.bytes;
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    __block NSUInteger mismatch = NSNotFound;
+    [samples enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
+        if (idx >= slots) return;
+        NSUInteger start = idx * pageSize;
+        if (start >= info.codeLimit) return;
+        NSUInteger len = MIN(pageSize, (NSUInteger)info.codeLimit - start);
+        const uint8_t *page = b + sliceOff + start;
+        if (info.hashType == 1) {
+            CC_SHA1(page, (CC_LONG)len, digest);
+        } else {
+            CC_SHA256(page, (CC_LONG)len, digest);
+        }
+        const uint8_t *stored = b + info.cdAbs + info.hashOffset + idx * info.hashSize;
+        if (memcmp(stored, digest, info.hashSize) != 0) {
+            mismatch = idx;
+            *stop = YES;
+        }
+    }];
+
+    if (mismatch != NSNotFound) {
+        return [NSString stringWithFormat:@"正文抽样校验失败：第 %lu 页内容与签名不一致",
+                (unsigned long)mismatch];
+    }
+    return nil;
+}
+
 + (BOOL)sl_findSlice:(NSData *)data
               offset:(NSUInteger *)off
               length:(NSUInteger *)len

@@ -369,14 +369,16 @@ enum ContainerSigner {
             return (h.isEmpty || h == "-") ? nil : h
         }()
 
-        // v6 标记 + cdhash 双重命中才走快路径。marker 保证"是我们签的、身份没换"，
-        // cdhash 保证"签名块自那以后没被改动"。两者都满足就跳过重签和逐页哈希。
+        // v6 标记 + cdhash + 正文抽样 三重命中才走快路径。marker 保证"是我们签的、身份没换"，
+        // cdhash 保证"签名块自那以后没被改动"，正文抽样兜住"签名块没变但正文被改写"的盲区
+        // （cdhash 不覆盖主程序页面，那种情况 dyld 加载时才会被杀，表现就是首启黑屏）。
         let marker = "\(markerFormat)-sec2-\(identity.teamID)-\(identity.serial)"
         let savedCDHash = appInfoValue(bundleURL: bundleURL, key: cdhashKey)
         if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker,
            let savedCDHash, let currentCDHash, savedCDHash == currentCDHash,
-           quickProblem() == nil {
-            LogStore.shared.info("容器签名快路径命中（marker + cdhash 一致），跳过重签与逐页哈希")
+           quickProblem() == nil,
+           SLCodeSignature.sampledPageProblem(ofExecutable: execURL.path) == nil {
+            LogStore.shared.info("容器签名快路径命中（marker + cdhash + 正文抽样一致），跳过重签与逐页哈希")
             return
         }
         LogStore.shared.info("容器签名标记未命中（需 sec1），执行 SecCodeSigner 重签")

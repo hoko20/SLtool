@@ -21,6 +21,15 @@ NS_ASSUME_NONNULL_BEGIN
                                 expectedID:(nullable NSString *)expectedID
                                     teamID:(nullable NSString *)expectedTeamID;
 
+/// 抽样复核主可执行文件的正文页哈希（头部 4 页 + 尾部 2 页 + 中间等距若干页）。
+///
+/// cdhash 只能证明「签名块本身没被改动」，覆盖不到主程序正文。若签名之后正文又被
+/// 改写（例如 dylibify 再次改 Mach-O 头、tweak 注入），cdhash 仍一致但页哈希已失效，
+/// dyld 加载时会被内核直接杀掉（表现为首启黑屏）。这里只哈希几十页，微秒级，
+/// 用于 cdhash 快路径的兜底，不代替需要时的逐页全量校验。
+/// - Returns: nil 表示抽样页全部一致；否则返回问题描述。
++ (nullable NSString *)sampledPageProblemOfExecutable:(NSString *)execPath;
+
 /// 内核（与 dyld 相同的 F_ADDFILESIGS_RETURN + F_CHECK_LV）是否接受该可执行文件。
 /// 对 guest / 插件来说这正是 dlopen 会走的那套校验，所以插件签名后必须用它复核；
 /// 它会把「身份是否被当前进程信任」也算进去，宿主自身的结构校验不能用它代替。
