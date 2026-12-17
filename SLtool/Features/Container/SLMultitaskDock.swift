@@ -19,13 +19,18 @@ private func slDockTrace(_ body: String) {
     try? out.write(toFile: path, atomically: true, encoding: .utf8)
 }
 
-/// dock 的原生 pan 与内部的 SwiftUI 按钮、以及它下方可能被覆盖的列表滚动手势共存。
-/// shouldRecognizeSimultaneouslyWith 返回 true：避免 dock 压在可滚动列表上时，两边
-/// 手势互相等待对方失败，表现为「拖动卡卡的、列表滑不动」。按钮的 touch 不拦，照常响应。
+/// dock 的原生 pan 手势代理。
+/// 关键：dock 是挂在 window 上的独立层，绝不能让它和下面列表的滚动手势同时识别 ——
+/// 一旦并存，拖 dock 边缘时列表会跟着滚，表现就是「只能拖图标中间，拖别处在滑列表」。
+/// dock 内部 SwiftUI Button 的手势仍允许并存，保证轻点能落到按钮上。
 private final class SLDockPanDelegate: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
+        // 列表 / 页面的滚动 pan 一律拒绝并存：拖 dock 时下面的 app 列表必须静止。
+        if let otherPan = other as? UIPanGestureRecognizer, otherPan.view is UIScrollView {
+            return false
+        }
+        return true
     }
 }
 
@@ -239,9 +244,9 @@ final class SLMultitaskDock: NSObject, ObservableObject {
             // 允许与列表滚动手势并存：dock 压在可滚动列表上时，两个 pan 不再互相
             // 等待对方失败，拖动跟手、不卡顿。
             pan.delegate = panDelegate
-            // 关键：默认 true 会让 UIKit 延迟把 touch 交给 SwiftUI，按钮（尤其底部
-            // 展开/收起箭头）要等 pan 判定失败才收到点击，快速点就"没反应"。
-            // 关掉延迟，按钮立刻拿到 touch；pan 仍靠位移阈值区分"点"和"拖"。
+            // 保留 touch 传给内部 SwiftUI 按钮：轻点箭头按钮时 pan 未达位移阈值不会
+            // 识别，按钮照常收到点击（这才是「箭头点不动」的正解，不能用 cancels 吞掉）。
+            // 列表滑动由 gestureRecognizer(_:shouldRecognizeSimultaneouslyWith:) 单独拒绝。
             pan.cancelsTouchesInView = false
             pan.delaysTouchesBegan = false
             view.addGestureRecognizer(pan)
@@ -394,8 +399,11 @@ struct SLMultitaskDockView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 9)
-        .frame(width: 76)
+            .padding(.vertical, 9)
+            .frame(width: 76)
+            // 让整个矩形都是拖拽命中区：SwiftUI 默认只有实际内容（图标/文字/按钮）
+            // 接收手势，图标之间的空白不响应，表现就是「只有拖图标中间才动」。
+            .contentShape(Rectangle())
         // 深色实底：ultraThinMaterial 在白底页面上几乎透明，
         // 白色图标/按钮会“消失”，看起来就像快捷栏没显示。
         .background(

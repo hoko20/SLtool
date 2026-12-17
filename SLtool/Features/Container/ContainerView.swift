@@ -133,7 +133,7 @@ struct ContainerView: View {
             .animation(.snappy(duration: 0.28), value: layout)
             .slPageBackground()
             .tint(theme.accent)
-            .navigationTitle("容器")
+            .navigationTitle("App")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索")
             .overlay { importOverlay }
             // 顶部卡片样式：贴在「容器」标题/搜索框下方，导入完成后自动消失。
