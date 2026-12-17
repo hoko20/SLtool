@@ -135,6 +135,9 @@ enum ModuleSigner {
 enum ContainerSigner {
     /// 重签状态写在 LCAppInfo.plist 里，证书换了或首次运行才会重签。
     private static let markerKey = "SLSignMarker"
+    /// 签名时主程序 CodeDirectory 的 cdhash。启动时只需重算这个几百字节结构的哈希
+    /// 就能确认签名块没变，不必对几百 MB 主程序逐页重算 SHA-256（那是首启黑屏的元凶）。
+    private static let cdhashKey = "SLSignCDHash"
     /// 签名方案版本。改过签名流程就换版本号，让旧版本留下的签名强制重做一次，
     /// 否则旧的 SLSignMarker 会让幂等判断跳过重签，问题永远复现。
     /// v6：重签前先剥掉旧签名，修复 framework 里残留的坏 SuperBlob 导致 -67048/黑屏。
@@ -213,10 +216,8 @@ enum ContainerSigner {
         guard !candidates.isEmpty else { return [] }
 
         // 宿主有 CMS 链时，以「谁的证书出现在宿主签名里」为唯一依据
-        if HostIdentity.hasCertificateChain, let hostPath = HostIdentity.executablePath {
-            let exact = candidates.filter {
-                SLCodeSignature.executable(hostPath, embedsCertificate: $0.certificateDER)
-            }
+        if HostIdentity.hasCertificateChain, HostIdentity.executablePath != nil {
+            let exact = candidates.filter { hostEmbeds($0) }
             if let first = exact.first {
                 LogStore.shared.info("容器签名身份：\(first.source)（与宿主一致） team=\(first.teamID)")
                 return exact + candidates.filter { candidate in
@@ -250,14 +251,14 @@ enum ContainerSigner {
         if hostMatchComputed { return hostMatchCache }
 
         guard HostIdentity.hasCertificateChain,
-              let hostPath = HostIdentity.executablePath,
+              HostIdentity.executablePath != nil,
               let identity = try? signingIdentity(account: account) else {
             // 证书还没准备好 / 宿主没有 CMS 链时**不要**缓存 nil：
             // 证书是登录后台补齐的，缓存住"不知道"会让运行按钮永远停留在可点状态，
             // 明明身份不一致却还能按下去 —— 用户看到的又是一次闪退。
             return nil
         }
-        let matched = SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
+        let matched = hostEmbeds(identity)
         // 一旦确认「这张证书就是签宿主的那张」，就地把它钉住。
         // 以后 CertificateService 若换了证书，ensure 会先停下来要求重签自身，
         // 而不是拿一张宿主从没见过的证书去签 guest（那必然又闪退一次）。
@@ -283,10 +284,25 @@ enum ContainerSigner {
     static func invalidateHostIdentityMatch() {
         hostMatchComputed = false
         hostMatchCache = nil
+        embedsCache.removeAll()
     }
 
     private static var hostMatchComputed = false
     private static var hostMatchCache: (matched: Bool, source: String)?
+
+    /// 宿主主程序里是否嵌了这张证书。`executable:embedsCertificate:` 每次都会把整个宿主
+    /// 可执行文件 mmap 进来遍历 CMS 区，而 launch / signingIdentities / hostIdentityMatch
+    /// 会反复问同一批证书 —— 按 (宿主路径, 证书 serial) 缓存结果，宿主在进程生命周期内不变。
+    private static var embedsCache: [String: Bool] = [:]
+
+    static func hostEmbeds(_ identity: SigningIdentity) -> Bool {
+        guard let hostPath = HostIdentity.executablePath else { return false }
+        let key = "\(hostPath)|\(identity.serial)|\(identity.teamID)"
+        if let cached = embedsCache[key] { return cached }
+        let matched = SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
+        embedsCache[key] = matched
+        return matched
+    }
 
     /// 确保 guest 已用当前证书签名；已签过且校验通过则直接返回。
     ///
@@ -321,15 +337,46 @@ enum ContainerSigner {
         // SecCodeSigner 会把 identifier 写成传入的宿主 bundle id（LC 原样），
         // 校验时也必须用同一个 id；不带描述文件 / entitlements，与 LC nightly 一致。
         let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
+
+        // 重量校验只在"签名真正做完、需要确认逐页哈希"时用一次；启动快路径不再走它。
         let verify: () -> String? = {
             SLCodeSignature.problem(ofExecutable: execURL.path,
                                     expectedID: hostBundleID,
                                     teamID: identity.teamID)
         }
 
-        // v6 标记：旧版 framework 里可能残留损坏的签名块，必须全部重新签一次。
+        // 轻量校验：只读 CodeDirectory（几百字节）算 cdhash + 比对结构/身份。
+        // 这正是 LiveContainer checkCodeSignature 快路径的等价物 —— 签名块没被改动，
+        // 就不必对几百 MB 主程序逐页重算 SHA-256。cdhash 覆盖整个 CodeDirectory（含所有
+        // 页哈希），任何对签名块的篡改都会改变它；页面内容若被改，内核 dlopen 时仍会拦。
+        let quickProblem: () -> String? = {
+            let s = SLCodeSignature.summary(ofExecutable: execURL.path)
+            if let error = s["error"] as? String { return "签名结构损坏：\(error)" }
+            let ident = s["identifier"] as? String ?? ""
+            let team = s["teamID"] as? String ?? ""
+            let cdhash = s["cdhash"] as? String ?? ""
+            if cdhash.isEmpty || cdhash == "-" { return "读不到 cdhash" }
+            if !ident.isEmpty && ident != hostBundleID { return "签名标识是 \(ident)，应为 \(hostBundleID)" }
+            if !team.isEmpty && team != identity.teamID { return "签名团队是 \(team)，应为 \(identity.teamID)" }
+            if let dataOK = s["datasizeOK"] as? Bool, !dataOK { return "签名块长度与加载命令声明不一致" }
+            if let inFile = s["inFile"] as? Bool, !inFile { return "签名块超出文件末尾" }
+            if let adhoc = s["adhoc"] as? Bool, adhoc { return "签名是 ad-hoc（无证书）" }
+            return nil
+        }
+        let currentCDHash: String? = {
+            let s = SLCodeSignature.summary(ofExecutable: execURL.path)
+            let h = s["cdhash"] as? String ?? ""
+            return (h.isEmpty || h == "-") ? nil : h
+        }()
+
+        // v6 标记 + cdhash 双重命中才走快路径。marker 保证"是我们签的、身份没换"，
+        // cdhash 保证"签名块自那以后没被改动"。两者都满足就跳过重签和逐页哈希。
         let marker = "\(markerFormat)-sec2-\(identity.teamID)-\(identity.serial)"
-        if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker, verify() == nil {
+        let savedCDHash = appInfoValue(bundleURL: bundleURL, key: cdhashKey)
+        if appInfoValue(bundleURL: bundleURL, key: markerKey) == marker,
+           let savedCDHash, let currentCDHash, savedCDHash == currentCDHash,
+           quickProblem() == nil {
+            LogStore.shared.info("容器签名快路径命中（marker + cdhash 一致），跳过重签与逐页哈希")
             return
         }
         LogStore.shared.info("容器签名标记未命中（需 sec1），执行 SecCodeSigner 重签")
@@ -379,6 +426,11 @@ enum ContainerSigner {
         let cms = summary["cmsBytes"] as? UInt32 ?? 0
         let datasizeOK = (summary["datasizeOK"] as? Bool) ?? false
         let inFile = (summary["inFile"] as? Bool) ?? false
+        // 用签名"之后"的 cdhash 落盘（当前函数顶部的 currentCDHash 是签名前的值，不能用它）。
+        // 下次启动只重算这个几百字节结构的哈希就能确认签名完好，跳过逐页 SHA-256。
+        if cdhash != "-", !cdhash.isEmpty {
+            setAppInfoValue(cdhash, bundleURL: bundleURL, key: cdhashKey)
+        }
         LogStore.shared.info("容器签名完成 id=\(ident) team=\(team) cdhash=\(cdhash) pages=\(pages) blob=\(blob) declared=\(declared) cms=\(cms) datasizeOK=\(datasizeOK) inFile=\(inFile)")
     }
 
@@ -386,6 +438,7 @@ enum ContainerSigner {
     static func invalidate(bundleURL: URL) {
         var plist = readAppInfo(bundleURL: bundleURL)
         plist.removeValue(forKey: markerKey)
+        plist.removeValue(forKey: cdhashKey)
         plist["LCPatchRevision"] = 0
         writeAppInfo(plist, bundleURL: bundleURL)
     }
@@ -400,6 +453,7 @@ enum ContainerSigner {
                 guard let bundle = ContainerManager.shared.appBundleURL(for: app) else { continue }
                 var plist = readAppInfo(bundleURL: bundle)
                 plist.removeValue(forKey: markerKey)
+                plist.removeValue(forKey: cdhashKey)
                 writeAppInfo(plist, bundleURL: bundle)
                 count += 1
             }

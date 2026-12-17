@@ -221,8 +221,10 @@ final class ContainerManager: ObservableObject {
 
         // 解包、移动、统计体积都比较重，放到后台线程，避免界面卡住。
         // 进度回调用 MainActor 隔离的闭包接住，逐条解压时刷新进度条。
+        // 进度条前 80% 给解压，后 20% 留给"前置容器化 + 签名"（对齐 LiveContainer：
+        // 它把 signApp 的 NSProgress 挂到 installProgress 的 pendingUnitCount=20）。
         let progress: @MainActor (Double) -> Void = { [weak self] value in
-            self?.importProgress = value
+            self?.importProgress = value * 0.8
         }
         let record = try await Task.detached(priority: .userInitiated) {
             try ContainerManager.extract(from: url,
@@ -249,6 +251,12 @@ final class ContainerManager: ObservableObject {
         // 第一次启动前就能读到稳定编号。
         ensureContainerInfo(for: merged)
 
+        // 前置容器化 + 签名（对齐 LiveContainer 的导入流程）：把 dylibify 和全包重签
+        // 放进导入进度条的最后 20%，而不是留到用户点"启动"那一刻。这样导入完成后
+        // 包已经是"已 patch + 已签名 + cdhash 落盘"状态，启动直接走 ensureSigned 快路径，
+        // 不再出现"点启动转几秒"和首启黑屏。失败不阻断导入：启动路径仍有完整兜底。
+        await prewarmImportedApp(merged, account: AppModel.shared.account, progress: progress)
+
         withAnimation(.snappy(duration: 0.32)) {
             // 只摘掉被替换的那一目标记录；同 bundle id 的其它副本保持独立。
             // 用 id（folder + importedAt）而不是 bundleIdentifier 做匹配。
@@ -261,6 +269,52 @@ final class ContainerManager: ObservableObject {
         save()
         LogStore.shared.info("容器导入：\(record.name) \(record.version)（\(policy == .overwrite ? "覆盖" : "新建副本")）")
         return merged
+    }
+
+    /// 导入完成前在后台做掉 dylibify + 全包重签，让首次启动直接命中快路径。
+    /// 对应 LiveContainer 在导入流程里同步执行 patchExecAndSignIfNeed 的做法。
+    /// 进度映射到 0.8~1.0；失败只记日志、不阻断导入（启动路径有完整兜底）。
+    /// 加密包已在 IPAPreflight 拒收，这里不再尝试就地解密。
+    private func prewarmImportedApp(_ app: ContainerApp,
+                                    account: AccountState?,
+                                    progress: @MainActor (Double) -> Void) async {
+        guard let bundle = appBundleURL(for: app) else { return }
+        let pristine = pristineExecutable(for: app)
+        let bundleID = app.bundleIdentifier
+        let folder = app.folder
+        let title = app.title
+
+        await Task.detached(priority: .utility) {
+            await progress(0.82)
+            // 1. dylibify（幂等；新包是原始 Mach-O，这一步会把 filetype 改成 MH_DYLIB 并注入 tweak loader）
+            guard (try? SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                        bundleID: bundleID,
+                                                        selectedKey: folder)) != nil else {
+                LogStore.shared.warn("\(title) 前置容器化：dylibify 失败，启动时重试")
+                return
+            }
+            await progress(0.9)
+            // 2. 签名：需要证书身份才做，否则交给启动路径（未登录/无证书时 LC 也允许未签名导入）。
+            guard account != nil else {
+                LogStore.shared.info("\(title) 前置容器化：无证书，跳过签名")
+                return
+            }
+            do {
+                try await ContainerSigner.ensureSigned(bundleURL: bundle,
+                                                       bundleID: bundleID,
+                                                       account: account,
+                                                       pristineExecutable: pristine,
+                                                       reprepare: {
+                    _ = try SLContainerRuntime.prepareGuest(atPath: bundle.path,
+                                                            bundleID: bundleID,
+                                                            selectedKey: folder)
+                })
+                LogStore.shared.info("\(title) 前置容器化：dylibify + 签名完成，启动可直接进入")
+            } catch {
+                LogStore.shared.warn("\(title) 前置容器化签名失败，启动时重试：\(error.localizedDescription)")
+            }
+            await progress(1.0)
+        }.value
     }
 
     /// 容器里是否已经有同一个 bundle id 的应用
@@ -594,8 +648,9 @@ final class ContainerManager: ObservableObject {
             // 否则 LCPatchRevision 还停在 7，主程序却没 dylibify → dlopen 直接失败。
             merged["LCPatchRevision"] = 0
             merged["patchFlags"] = 0
-            // 旧签名标记作废：这个包的字节已经换了
+            // 旧签名标记作废：这个包的字节已经换了（cdhash 也要清，否则快路径会拿旧哈希比对）
             merged.removeValue(forKey: "SLSignMarker")
+            merged.removeValue(forKey: "SLSignCDHash")
             (merged as NSDictionary).write(to: storedApp.appendingPathComponent("LCAppInfo.plist"), atomically: true)
         }
 
@@ -871,6 +926,12 @@ final class ContainerManager: ObservableObject {
         return contents.first { $0.pathExtension == "app" }
     }
 
+    /// 主程序是否仍带 FairPlay 加密（cryptid != 0）。只读 Mach-O 头，很快。
+    /// 加密包在导入阶段已被拒收；这个方法只用于拦下旧版本遗留的加密副本。
+    static func executableIsEncrypted(_ execURL: URL) -> Bool {
+        MachOScan.slices(of: execURL).contains { $0.cryptid != 0 }
+    }
+
     /// cryptid!=0 只说明 dyld 会走内核解密，不等于「一定跑不起来」。
     /// 用户实测早期版本与 LiveContainer 都能打开同一个包，所以这里不再拦截，
     /// 只在启动前记录一条警告并把结果写进快照；真正的加载失败由 dyld 自己报告。
@@ -934,22 +995,19 @@ final class ContainerManager: ObservableObject {
         // 先把签名身份定下来：密码、重签、身份判定都必须来自同一张证书，
         // 否则会出现「用 A 的密码、拿 B 去签」这种自相矛盾的状态。
         let identity = try ContainerSigner.signingIdentity(account: AppModel.shared.account)
-        // 宿主没有 CMS 证书链（被工具重签成 ad-hoc）时无从比对，只能按"不一致"处理
+        // 宿主没有 CMS 证书链（被工具重签成 ad-hoc）时无从比对，只能按"不一致"处理。
+        // 走 ContainerSigner 的进程内缓存：宿主主程序在进程生命周期内不变，不必每次启动
+        // 都把整个宿主二进制 mmap 进来遍历 CMS（这是启动慢的一环）。
         let identityMatched: Bool = {
-            guard HostIdentity.hasCertificateChain,
-                  let hostPath = HostIdentity.executablePath else { return false }
-            return SLCodeSignature.executable(hostPath, embedsCertificate: identity.certificateDER)
+            guard HostIdentity.hasCertificateChain else { return false }
+            return ContainerSigner.hostEmbeds(identity)
         }()
 
         guard let execURL = ContainerSigner.executableURL(of: bundle) else {
             throw SLToolError.message("\(app.name) 缺少主程序，请重新导入该 IPA")
         }
 
-        // 加密包不再前置拦死：只记一条诊断，紧接着尝试自动解密；
-        // 解密失败也继续启动，避免把「早期版本能开」的包挡在 dyld 之外。
-        if let notice = Self.fairPlayNotice(appName: app.name, execURL: execURL, bundleURL: bundle) {
-            LogStore.shared.warn(notice)
-        }
+        // 加密检查在签名锁内做（见下方 executableIsEncrypted），这里不再重复扫描主程序。
 
         // 勾选了「带 JIT 启动」时，先给宿主 attach 调试器，再让 guest 加载。
         // 失败只记日志，LCBootstrap 每次启动都会重新判断，会自动回退 JITLess。
@@ -962,11 +1020,17 @@ final class ContainerManager: ObservableObject {
         // 两边并发会把签名写成「一半旧一半新」，逐页校验直接报哈希不符。
         await ContainerWorkGate.shared.lock(bundle.path)
         do {
-            // 0. 启动前就地砸壳：只在 cryptid!=0 时工作，失败只记警告不阻断。
-            //    pristine 一起换，防止后续重签把加密备份拷回来。
-            let fairPlayLine = await decryptForLaunchIfNeeded(app: app,
-                                                              bundle: bundle,
-                                                              execURL: execURL)
+            // 0. FairPlay：加密包在导入阶段已被 IPAPreflight 拒收，这里只对老版本遗留的
+            //    加密副本给一条明确出口，不再做就地解密（对齐 LiveContainer：不运行加密包）。
+            let fairPlayLine = "guest.fairplay import-time-reject only"
+            if Self.executableIsEncrypted(execURL) {
+                throw SLToolError.message("""
+                \(app.name) 的主程序仍是加密包（FairPlay），无法运行。
+
+                这是旧版本导入时留下的副本。请用「解密」功能重新砸壳后再导入，
+                或删除本副本并导入已解密的 IPA。
+                """)
+            }
 
             // 1. JITLess 密码：guest 进程里 LC 靠它判断能否以 JITLess 模式加载
             try SLContainerRuntime.setCertificatePassword(identity.password)
@@ -988,19 +1052,10 @@ final class ContainerManager: ObservableObject {
                                                         selectedKey: app.folder)
             })
 
-            // 4. 启动前用用户态校验兜底。内核的 F_CHECK_LV 会把「签名身份是否被当前进程
-            //    信任」一起算进来，在宿主里对 guest 求值会误报（之前"重签后签名仍无效"
-            //    就是这么来的），所以这里只在结构校验失败时阻断。
-            //    注意：SecCodeSigner 写入的 CodeDirectory identifier 就是宿主 bundle ID
-            //    （ContainerSigner.ensureSigned 里也是这么签的）。这里必须用同一个 ID 校验，
-            //    不能拿 guest 自己的 bundle ID —— 否则必然报
-            //    "签名标识是 com.hoko20.SLtool.xxx，应为 app.xxx.yyy" 并把启动挡掉。
-            let hostBundleID = Bundle.main.bundleIdentifier ?? "com.hoko20.SLtool"
-            if let problem = SLCodeSignature.problem(ofExecutable: execURL.path,
-                                                     expectedID: hostBundleID,
-                                                     teamID: identity.teamID) {
-                throw SLToolError.message("\(app.name) 签名校验失败：\(problem)")
-            }
+            // 4. 签名校验已在 ensureSigned 内完成（cdhash 快路径，或重签后的逐页校验），
+            //    这里不再重复跑 problem()。之前每次启动都对整个主程序逐页重算 SHA-256，
+            //    800 MB 的包要几十万次哈希，是"点启动转几秒"和首启黑屏的主因之一。
+            //    LiveContainer 只在签名时 checkCodeSignature 一次，启动不做二次全量校验。
 
             // 4.5 插件签名：证书换了、文件被替换或签名过期后，dlopen 会在 mmap 阶段
             //     被系统沙盒拦下（file system sandbox blocked mmap）。

@@ -23,7 +23,10 @@ enum IPAPreflight {
     private static let maxUncompressed: UInt64 = 4 * 1024 * 1024 * 1024
     private static let maxExecutable: UInt64 = 1_200 * 1024 * 1024
     private static let maxInfoPlist: Int = 4 * 1024 * 1024
-    private static let headerBytes = 16 * 1024
+    // 读到 1 MB：足够覆盖主程序的 mach header + 全部 load commands（LC_ENCRYPTION_INFO
+    // 就在其中）。只在导入时多读 1 MB，与 IPA 大小无关；比"解压完 800 MB 才发现加密"
+    // 划算得多，也和 LiveContainer 在 patch 阶段提前拒收加密包的时机一致。
+    private static let headerBytes = 1024 * 1024
 
     private enum StopExtraction: Error { case reached }
 
@@ -143,6 +146,22 @@ enum IPAPreflight {
         }
         guard header.containsARM64Slice else {
             throw SLToolError.message("主程序 \(executable) 不含 arm64 架构，无法安装到 iPhone")
+        }
+
+        // 与 LiveContainer 一致：加密（FairPlay / DRM）包在导入阶段直接拒收。
+        // LC 在 patchExecAndSignIfNeed 里用 LCIsMachOEncrypted 判断，加密就报
+        // "The app you tried to install is encrypted. Please provide decrypted app."
+        // 这里提前到解包前，避免为一个跑不起来的包白解压几百 MB、还占用容器目录。
+        // SLtool 自带的「解密」功能产出的 IPA  cryptid 已归零，可以正常导入。
+        if header.containsEncryptedSlice {
+            let displayName = (plist["CFBundleDisplayName"] as? String)
+                ?? (plist["CFBundleName"] as? String) ?? executable
+            throw SLToolError.message("""
+            \(displayName) 是加密包（FairPlay / DRM），无法直接安装。
+
+            请先用「解密」功能对这台设备上已下载的应用砸壳，再导入解密后的 IPA；
+            或改用已解密的安装包。加密包即使解压成功也无法运行。
+            """)
         }
 
         if let minimum = plist["MinimumOSVersion"] as? String, !minimum.isEmpty {
@@ -294,6 +313,73 @@ extension Data {
         case 0xcefaedfe: // MH_CIGAM 大端
             guard let cpu = u32(4, true) else { return false }
             return cpu == 12
+        default:
+            return false
+        }
+    }
+
+    /// 判断一段 Mach-O 头里 arm64 切片的 LC_ENCRYPTION_INFO(_64) 是否存在 cryptid != 0
+    /// （即 FairPlay / DRM 加密）。加载命令紧跟 32 字节 mach_header_64，都在已读取的
+    /// 头字节内；只扫描 arm64 切片，与 MachOScan 的口径一致。
+    fileprivate var containsEncryptedSlice: Bool {
+        func u32(_ offset: Int, _ bigEndian: Bool) -> UInt32? {
+            guard offset >= 0, count >= offset + 4 else { return nil }
+            let bytes = [UInt8](self[offset..<(offset + 4)])
+            if bigEndian {
+                return (UInt32(bytes[0]) << 24) | (UInt32(bytes[1]) << 16)
+                    | (UInt32(bytes[2]) << 8) | UInt32(bytes[3])
+            }
+            return (UInt32(bytes[3]) << 24) | (UInt32(bytes[2]) << 16)
+                | (UInt32(bytes[1]) << 8) | UInt32(bytes[0])
+        }
+
+        // 从一个 thin mach_header_64 起点扫描所有 load command。
+        // - Returns: true=加密；false=未加密或读不全（读不全时宁可放行，交给后续加载判定）。
+        func encrypted(from headerStart: Int) -> Bool {
+            guard let magic = u32(headerStart, false), magic == 0xfeedfacf else { return false }
+            guard let ncmds = u32(headerStart + 16, false),
+                  let sizeofcmds = u32(headerStart + 20, false),
+                  sizeofcmds > 0, sizeofcmds < (16 << 20) else { return false }
+            let commandsStart = headerStart + 32
+            // 头字节必须覆盖整段 load commands，否则不做结论，避免误判正常包为加密包。
+            guard count >= commandsStart + Int(sizeofcmds) else { return false }
+            var position = 0
+            for _ in 0..<Int(ncmds) {
+                guard position + 8 <= Int(sizeofcmds),
+                      let cmd = u32(commandsStart + position, false),
+                      let cmdsize = u32(commandsStart + position + 4, false),
+                      cmdsize >= 8, position + Int(cmdsize) <= Int(sizeofcmds) else { return false }
+                // LC_ENCRYPTION_INFO = 0x21, LC_ENCRYPTION_INFO_64 = 0x2c
+                if (cmd == 0x21 || cmd == 0x2c), position + 20 <= Int(sizeofcmds) {
+                    // cryptid 在命令起点 +16：cmd(4)+cmdsize(4)+cryptoff(4)+cryptsize(4)+cryptid(4)
+                    if let cryptid = u32(commandsStart + position + 16, false), cryptid != 0 {
+                        return true
+                    }
+                }
+                position += Int(cmdsize)
+            }
+            return false
+        }
+
+        guard count >= 8 else { return false }
+        let raw = u32(0, false) ?? 0
+        switch raw {
+        case 0xfeedfacf: // thin arm64
+            return encrypted(from: 0)
+        case 0xbebafeca, 0xbfbafeca, 0xcafebabe, 0xcafebabf: // fat：只查 arm64 切片
+            let bigEndian = (raw == 0xbebafeca || raw == 0xbfbafeca)
+            let is64 = (raw == 0xbfbafeca || raw == 0xcafebabf)
+            guard let count64 = u32(4, bigEndian), count64 > 0, count64 <= 64 else { return false }
+            let stride = is64 ? 32 : 20
+            for index in 0..<Int(count64) {
+                let offset = 8 + index * stride
+                guard let cpu = u32(offset, bigEndian) else { continue }
+                guard cpu == 0x0100_000C || cpu == 12 else { continue } // arm64
+                // fat_arch.offset：32 位表为 4 字节，64 位表为 8 字节，都在 +8。
+                guard let sliceOffset = u32(offset + 8, bigEndian) else { continue }
+                if encrypted(from: Int(sliceOffset)) { return true }
+            }
+            return false
         default:
             return false
         }
