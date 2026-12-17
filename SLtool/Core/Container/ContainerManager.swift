@@ -277,7 +277,7 @@ final class ContainerManager: ObservableObject {
     /// 加密包已在 IPAPreflight 拒收，这里不再尝试就地解密。
     private func prewarmImportedApp(_ app: ContainerApp,
                                     account: AccountState?,
-                                    progress: @MainActor (Double) -> Void) async {
+                                    progress: @escaping @MainActor (Double) -> Void) async {
         guard let bundle = appBundleURL(for: app) else { return }
         let pristine = pristineExecutable(for: app)
         let bundleID = app.bundleIdentifier
