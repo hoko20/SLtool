@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import SideSign
 import Combine
+import MinimuxerCommon
 
 extension Notification.Name {
     /// 缓存页清理完成后广播，供下载列表等页面刷新自己的文件快照。

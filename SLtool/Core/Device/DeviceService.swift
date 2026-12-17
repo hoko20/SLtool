@@ -3,6 +3,7 @@ import Combine
 import UIKit
 import Darwin
 import Minimuxer
+import MinimuxerCommon
 
 /// JIT 启用失败的分类，供 UI 给出针对性提示。
 ///

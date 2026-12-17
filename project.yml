@@ -18,6 +18,8 @@ packages:
     path: Dependencies/SideSign
   Minimuxer:
     path: Dependencies/minimuxer
+  MinimuxerCommon:
+    path: Dependencies/minimuxer/Common
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19
@@ -86,6 +88,10 @@ targets:
         product: SideSign
       - package: Minimuxer
         product: Minimuxer
+      # TXM JIT 公共类型（SLJITProtocol 等）定义在 MinimuxerCommon，
+      # Minimuxer 的 public import 在 product 边界未重导出，主 target 直接依赖。
+      - package: MinimuxerCommon
+        product: MinimuxerCommon
       - package: ZIPFoundation
         product: ZIPFoundation
       - package: AnisetteKit
