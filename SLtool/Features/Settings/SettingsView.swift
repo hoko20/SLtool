@@ -268,7 +268,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, 4)
 
-            // 导入进度样式：居中弹窗 / 顶部横条卡片
+            // 导入进度样式：居中弹窗 / 顶部横条卡片 / 列表内嵌卡片
             VStack(alignment: .leading, spacing: 8) {
                 Text("导入进度样式")
                     .font(.system(size: 14, weight: .medium))

@@ -187,6 +187,8 @@ enum ImportProgressStyle: String, Codable, CaseIterable, Identifiable {
     case dialog
     /// 顶部横条卡片：贴在「容器」标题 / 搜索框区域，导入完成后消失
     case banner
+    /// 列表内嵌：导入时像普通 App 卡片一样出现在列表里（带进度），完成后就地变成正常卡片
+    case inline
 
     var id: String { rawValue }
 
@@ -194,6 +196,7 @@ enum ImportProgressStyle: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .dialog: return "居中弹窗"
         case .banner: return "顶部卡片"
+        case .inline: return "列表卡片"
         }
     }
 
@@ -201,6 +204,7 @@ enum ImportProgressStyle: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .dialog: return "经典样式：屏幕中央弹窗显示导入进度"
         case .banner: return "在容器页顶部显示一条进度卡片，导入时覆盖标题与搜索框，完成后自动消失"
+        case .inline: return "导入时像普通 App 一样显示在列表里并带进度，完成后就地变成可启动的卡片"
         }
     }
 }

@@ -133,3 +133,91 @@ struct ContainerAppCard: View {
             )
     }
 }
+
+/// 列表内嵌的「导入中」卡片：外观与 ContainerAppCard 一致，只是右侧按钮位显示进度，
+/// 底部多一条进度条。导入完成 importing=false 后这张卡消失，真实卡片带动画就地出现。
+struct ImportingAppCard: View {
+    let name: String
+    let progress: Double?
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var tint: Color { SLTheme.accent }
+
+    /// 阶段文案：与弹窗/横条保持一致（0.8 之后进入容器化与签名）。
+    private var stageText: String {
+        guard let value = progress else { return "正在读取 IPA 条目…" }
+        return value >= 0.8 ? "容器化与签名（首次启动会更快）…" : "解压 Payload 并统计体积…"
+    }
+
+    private var percentText: String {
+        guard let value = progress else { return "准备中" }
+        return value >= 0.8
+            ? "容器化 \(Int(((value - 0.8) / 0.2 * 100).rounded()))%"
+            : "解压 \(Int((value / 0.8 * 100).rounded()))%"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 56 * 0.24, style: .continuous)
+                        .fill(tint.opacity(0.16))
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "shippingbox.fill")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name.isEmpty ? "正在导入" : name)
+                        .font(.system(size: 16.5, weight: .bold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.primary)
+
+                    Text(stageText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 2)
+
+                // 右侧胶囊占位：与真实卡片「启动」按钮同尺寸，显示阶段百分比。
+                Text(percentText)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .frame(width: 74, height: 32)
+                    .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.92 : 0.95)))
+            }
+
+            ProgressView(value: progress)
+                .progressViewStyle(.linear)
+                .tint(tint)
+                .frame(height: 5)
+                .clipShape(Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .background(cardBackground)
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .fill(
+                LinearGradient(colors: [tint.opacity(scheme == .dark ? 0.30 : 0.32),
+                                        tint.opacity(scheme == .dark ? 0.14 : 0.18)],
+                               startPoint: .top,
+                               endPoint: .bottom)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.07 : 0.30), lineWidth: 0.8)
+            )
+    }
+}

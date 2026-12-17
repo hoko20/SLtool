@@ -397,15 +397,41 @@ struct ContainerView: View {
     // MARK: - 布局
 
     /// 列表布局
+    /// 是否使用「列表内嵌」导入样式。此样式下不显示居中弹窗与顶部横条，
+    /// 改为在列表/网格首位插入一张与真实卡片一致的导入中卡片。
+    private var inlineImportStyle: Bool {
+        model.settings.importProgressStyle == .inline
+    }
+
+    /// 列表内嵌导入卡片（仅 inline 样式 + 正在导入时显示）。
+    @ViewBuilder
+    private var inlineImportRow: some View {
+        if inlineImportStyle && manager.importing {
+            ImportingAppCard(name: manager.importingName ?? "",
+                             progress: manager.importProgress)
+                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                        removal: .opacity))
+        }
+    }
+
     private var listContent: some View {
         List {
-            if manager.apps.isEmpty {
+            inlineImportRow
+
+            // inline 样式下首个应用正在导入时，列表里已有那张导入中卡片，
+            // 不要再在下面叠一条「还没有应用」的空状态，避免自相矛盾。
+            if manager.apps.isEmpty && !(inlineImportStyle && manager.importing) {
                 SLEmptyState(icon: "shippingbox",
                              title: "容器里还没有应用",
                              message: "点右上角 + 选择 IPA，应用会解包后存放在本机")
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+            } else if manager.apps.isEmpty {
+                EmptyView()
             } else if shownApps.isEmpty {
                 let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 let onlyHidden = keyword.isEmpty && !revealHidden && hasHiddenApps
@@ -458,6 +484,12 @@ struct ContainerView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 18)],
                       alignment: .leading,
                       spacing: 18) {
+                // inline 样式 + 正在导入：网格首位放一个带环形进度的格子，
+                // 完成 importing=false 后消失，真实 App 格子就地补上。
+                if inlineImportStyle && manager.importing {
+                    importingGridCell
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                }
                 ForEach(shownApps) { app in
                     gridCell(app)
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -508,6 +540,54 @@ struct ContainerView: View {
         // 只在自己正在启动时禁用；身份不一致仍允许点按，由 launch() 给出修复引导。
         .disabled(launching == app.id)
         .contextMenu { menuItems(for: app) }
+    }
+
+    /// 网格布局下 inline 样式的「导入中」格子：图标 + 环形进度 + 两行名称。
+    private var importingGridCell: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 64 * 0.24, style: .continuous)
+                    .fill(SLTheme.accent.opacity(0.16))
+                    .frame(width: 64, height: 64)
+                Image(systemName: "shippingbox.fill")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(SLTheme.accent)
+                if let value = manager.importProgress {
+                    Circle()
+                        .stroke(SLTheme.accent.opacity(0.28), lineWidth: 3)
+                        .frame(width: 64, height: 64)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(max(0.02, min(value, 1))))
+                        .stroke(SLTheme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .frame(width: 64, height: 64)
+                        .rotationEffect(.degrees(-90))
+                } else {
+                    Circle()
+                        .stroke(SLTheme.accent.opacity(0.28), lineWidth: 3)
+                        .frame(width: 64, height: 64)
+                }
+            }
+
+            Text(manager.importingName ?? "正在导入")
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity)
+
+            Text(percentLabel)
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(SLTheme.accent)
+                .lineLimit(1)
+        }
+    }
+
+    /// inline 卡片/格子共用的简短进度文案（用于网格格子副标题）。
+    private var percentLabel: String {
+        guard let value = manager.importProgress else { return "准备中" }
+        return value >= 0.8
+            ? "容器化 \(Int(((value - 0.8) / 0.2 * 100).rounded()))%"
+            : "解压 \(Int((value / 0.8 * 100).rounded()))%"
     }
 
     // MARK: - 片段
