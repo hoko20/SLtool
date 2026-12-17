@@ -1,7 +1,76 @@
 import Foundation
 import Combine
 import UIKit
+import Darwin
 import Minimuxer
+
+/// JIT 启用失败的分类，供 UI 给出针对性提示。
+///
+/// SLtool 部署目标为 iOS 26，底层走 rppairing 的 debug proxy：
+/// attach 前必须能找到目标进程；TXM 机型还需要调试器在 App 运行期间
+/// 响应其内存准备断点，单纯的 attach-then-detach 只完成调试附加，
+/// 并不等于真正拿到可写可执行内存。
+enum JITFailure: LocalizedError {
+    /// 目标 App 尚未运行（底层 "App is not running"）。
+    case appNotRunning(app: String)
+    /// 设备通道 / LocalDevVPN 不可用。
+    case tunnel(String)
+    /// attach 被系统拒绝或超时。
+    case attachRejected(reason: String, requiresTXM: Bool)
+    /// 其它未分类错误。
+    case unknown(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .appNotRunning(let app):
+            return "「\(app)」还没有运行。请先打开它并切到后台，再点「启用 JIT」。"
+        case .tunnel(let text):
+            return "设备通道不可用：\(text)。请确认 LocalDevVPN 已连接。"
+        case .attachRejected(let reason, let requiresTXM):
+            if requiresTXM {
+                return "调试器附加失败。本机属于 TXM 机型，必须在 App 启动时由调试器响应内存准备请求；当前轻量 attach 方式无法完成该握手。\(reason)"
+            }
+            return "系统拒绝了调试附加。请确认开发者模式已开启、配对文件有效、App 带 get-task-allow 签名。\(reason)"
+        case .unknown(let text):
+            return "JIT 启用失败：\(text)"
+        }
+    }
+}
+
+/// 当前设备是否需要 TXM 的运行期内存准备协议。
+///
+/// 移植判断用：A15/M2（iPhone14,x / iPad14,x）在 iOS 26 起需要，
+/// iOS 27 起除 2020 iPad Pro（iPad8,9~8,12）外都需要。
+/// SLtool 部署目标就是 iOS 26，因此不写任何 iOS 25 及以下的分支。
+enum JITDeviceCapability {
+    static var requiresTXMPreparation: Bool {
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        guard let model = machineModel() else { return major >= 27 }
+        return requiresTXMPreparation(model: model, osMajorVersion: major)
+    }
+
+    static func requiresTXMPreparation(model: String, osMajorVersion: Int) -> Bool {
+        let family = model.prefix { $0.isLetter }
+        let numbers = model.dropFirst(family.count).split(separator: ",").compactMap { Int($0) }
+        guard numbers.count == 2 else { return osMajorVersion >= 27 }
+        let (major, minor) = (numbers[0], numbers[1])
+        if osMajorVersion >= 27 {
+            return !(family == "iPad" && major == 8 && (9...12).contains(minor))
+        }
+        switch family {
+        case "iPhone", "iPad": return major >= 14
+        default: return false
+        }
+    }
+
+    private static func machineModel() -> String? {
+        var size = 0
+        guard sysctlbyname("hw.machine", nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.machine", &buffer, &size, nil, 0) == 0 else { return nil }
+        return String(cString: buffer)
+    }
+}
 
 /// 隧道参数（由 minimuxer 在连接过程中回填）
 final class TunnelConfig: @unchecked Sendable {
@@ -188,43 +257,103 @@ final class DeviceService: ObservableObject {
         return try await connect(pairing: pairing, settings: settings)
     }
 
-    /// 为已安装应用启用 JIT（attach 调试器后由系统放开内存限制）
+    /// 为已安装应用启用 JIT（attach 调试器后由系统放开内存限制）。
     ///
-    /// 对齐 SideStore `EnableJITOperation` 已验证的 minimuxer 防护：
-    /// 前置就绪探测 + 失败重建通道重试（3 次）。
+    /// SLtool 部署目标 iOS 26，底层走 rppairing 的 debug proxy。调用方须先启动目标 App
+    /// 并让它留在后台——attach 前底层要按 bundle id 找到运行中的进程，否则会失败。
+    /// 通道层保留一次"重建通道重试"（隧道漂移是真实的通道问题，与系统版本无关）。
     ///
-    /// 注意 SideStore 还会在每次尝试前后切蜂窝数据来刷新 RPPairing 端口，
-    /// 这 SLtool 上**不能照搬**：本机走 LocalDevVPN，切蜂窝数据会直接断掉
-    /// utun 隧道，反而必然失败。等价手段是重建整条调试通道。
-    func enableJIT(bundleID: String) async throws {
+    /// 注意：返回的"成功"只代表 debugserver attach 成功。TXM 机型还需要 App 自己在
+    /// 运行期发内存准备请求并由调试器应答，当前轻量通道不提供这段会话服务。
+    @discardableResult
+    func enableJIT(bundleID: String, appName: String = "", waitForProcess: Bool = false) async throws -> Bool {
         // state == .ready 只说明"上次连接成功"，隧道此刻可能已经断了。
         // 用一次轻量探测确认设备真可达；关掉 WiFi-only 检查以兼容数据网。
         switch await Minimuxer.shared.core.isReady(withNetworkCheck: false, withDDIMountCheck: false) {
         case .success(true):
             break
         case .success(false):
-            throw SLToolError.deviceUnavailable("设备无响应，请确认 LocalDevVPN 已连接后再启用 JIT")
+            throw JITFailure.tunnel("设备无响应")
         case .failure(let error):
-            throw SLToolError.deviceUnavailable("设备通道不可用：\(error.localizedDescription)")
+            throw JITFailure.tunnel(error.localizedDescription)
         }
 
+        let requiresTXM = JITDeviceCapability.requiresTXMPreparation
+        // 主动 JIT（用户点了按钮，App 刚被拉起）多给两次进程可见性等待；
+        // 容器启动里的宿主 attach 仍只做一次通道重建，不拖慢 guest 启动。
+        let attempts = waitForProcess ? 3 : 2
         var lastError: Error?
-        for attempt in 0..<3 {
+        for attempt in 0..<attempts {
             do {
                 try await Minimuxer.shared.core.debugApp(appId: bundleID)
-                LogStore.shared.info("已为 \(bundleID) 启用 JIT（第 \(attempt + 1) 次尝试）")
-                return
+                if requiresTXM {
+                    LogStore.shared.warn("\(bundleID) 调试附加完成，但本机需要 TXM 内存准备；当前轻量 JIT 不保证生效")
+                } else {
+                    LogStore.shared.info("已为 \(bundleID) 启用 JIT（第 \(attempt + 1) 次尝试）")
+                }
+                return requiresTXM == false
             } catch {
                 lastError = error
-                guard attempt < 2 else { break }
-                LogStore.shared.warn("JIT attach 第 \(attempt + 1) 次失败，重建设备通道后重试：\(error.localizedDescription)")
-                // 等价于 SideStore 的 RPPairing 端口漂移重试：换一条全新的调试通道。
+                let reason = error.localizedDescription
+                // 目标进程刚打开时可能还没被 debug proxy 看见；用户主动触发的
+                // JIT 流程给几次短暂等待，容器启动的宿主 attach 保持原行为。
+                if reason.localizedCaseInsensitiveContains("not running") {
+                    if waitForProcess && attempt < attempts - 1 {
+                        LogStore.shared.info("\(bundleID) 尚未进入调试可见状态，等待后重试（\(attempt + 1)/\(attempts - 1)）")
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        continue
+                    }
+                    throw JITFailure.appNotRunning(app: appName.isEmpty ? bundleID : appName)
+                }
+                guard attempt == 0 else { break }
+                LogStore.shared.warn("JIT attach 失败，重建设备通道后重试：\(reason)")
+                // 换一条全新的调试通道，规避 RPPairing 端口漂移。
                 try? await reconnectTunnel()
-                // 短暂退避，避免连续 attach 撞上 Apple 的临时拒绝。
-                try? await Task.sleep(nanoseconds: 600_000_000 * UInt64(attempt + 1))
+                try? await Task.sleep(nanoseconds: 600_000_000)
             }
         }
-        throw lastError ?? SLToolError.deviceUnavailable("JIT 启用失败")
+        // 走到这里说明 attach 两次都失败：归类为系统拒绝 attach。
+        throw JITFailure.attachRejected(reason: lastError?.localizedDescription ?? "未知原因",
+                                        requiresTXM: requiresTXM)
+    }
+
+    /// 当前正在运行的 TXM JIT 会话。切换 App 时可主动结束。
+    private var txmJITHandle: SLTXMJITSessionHandle?
+
+    /// 以完整 TXM 协议为 App 启用 JIT：调试器挂起启动 App、保持 attach 并应答
+    /// 内存准备请求。仅 TXM 机型调用；会话内部会 kill_existing 再挂起启动，
+    /// 因此调用前不要手动 openApp。
+    func startTXMJIT(
+        bundleID: String,
+        appName: String,
+        jitProtocol: SLJITProtocol = .universal,
+        onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
+    ) async throws {
+        switch await Minimuxer.shared.core.isReady(withNetworkCheck: false, withDDIMountCheck: false) {
+        case .success(true):
+            break
+        case .success(false):
+            throw JITFailure.tunnel("设备无响应")
+        case .failure(let error):
+            throw JITFailure.tunnel(error.localizedDescription)
+        }
+        // 同一时刻只允许一个 TXM 会话：新会话会 kill_existing，旧会话先结束。
+        txmJITHandle?.stop()
+        txmJITHandle = nil
+        let handle = try await Minimuxer.shared.core.startTXMJITSession(
+            bundleID: bundleID,
+            appName: appName,
+            jitProtocol: jitProtocol,
+            onEvent: onEvent
+        )
+        txmJITHandle = handle
+        LogStore.shared.info("已为 \(bundleID) 启动 TXM JIT 会话（\(jitProtocol.rawValue)）")
+    }
+
+    /// 主动结束当前 TXM JIT 会话（杀掉被调试的 App 让调试器安全 detach）。
+    func stopTXMJIT() {
+        txmJITHandle?.stop()
+        txmJITHandle = nil
     }
 
     func remove(bundleID: String) async throws {

@@ -57,6 +57,15 @@ public protocol DeviceGatewayAPI: AnyObject, Sendable {
     func debugApp(appId: String) async throws
     func debugProcess(pid: UInt32) async throws
 
+    /// TXM 机型的完整 JIT 会话（debugserver 保持 attach 应答内存准备请求）。
+    /// 默认实现让 libimobiledevice gateway 无需改动即可编译（该后端不支持此能力）。
+    func startTXMJITSession(
+        bundleID: String,
+        appName: String,
+        jitProtocol: SLJITProtocol,
+        onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
+    ) async throws -> SLTXMJITSessionHandle
+
     func performHeartbeat(interval: UInt64) async throws -> UInt64
 
     func startWirelessPair(
@@ -84,6 +93,15 @@ public protocol DeviceGatewayAPI: AnyObject, Sendable {
 }
 
 public extension DeviceGatewayAPI {
+    func startTXMJITSession(
+        bundleID: String,
+        appName: String,
+        jitProtocol: SLJITProtocol,
+        onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
+    ) async throws -> SLTXMJITSessionHandle {
+        throw DeviceGatewayError(.unsupportedOperation, reason: "TXM JIT 会话需要 idevice 后端")
+    }
+
     func start(pairingFileContent: String, preferred: PairingProtocol? = nil) async throws {
         try await start(pairingFileContent: pairingFileContent, preferred: preferred)
     }

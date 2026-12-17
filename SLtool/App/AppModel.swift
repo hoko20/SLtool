@@ -1931,10 +1931,57 @@ final class AppModel: ObservableObject {
             banner = "设备未连接，无法启用 JIT"
             return
         }
+
+        // TXM 机型（A15/M2 起，iOS 26+）必须由调试器在 App 启动那一刻接管，
+        // 应答 `brk` 内存准备请求，attach-then-detach 拿不到可写可执行内存。
+        // 会话内部会 kill_existing 并挂起启动，所以这里不能先 openApp。
+        if JITDeviceCapability.requiresTXMPreparation {
+            do {
+                try await device.startTXMJIT(
+                    bundleID: app.bundleIdentifier,
+                    appName: app.name,
+                    jitProtocol: .universal
+                ) { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        switch event {
+                        case .phase(let phase):
+                            switch phase {
+                            case .connecting: self.banner = "\(app.name) 正在连接调试器…"
+                            case .launching: self.banner = "\(app.name) 正在调试模式下启动…"
+                            case .attaching: self.banner = "\(app.name) 正在附加调试器…"
+                            case .attached: self.banner = "\(app.name) 已启用 JIT，调试器保持连接中"
+                            case .ended, .failed: break
+                            }
+                        case .prepared(let bytes):
+                            self.banner = "\(app.name) 已准备 JIT 内存 \(bytes / 1024) KB"
+                        case .attachedTo:
+                            break
+                        case .failure(let reason):
+                            self.banner = "\(app.name) JIT 失败：\(reason)"
+                        case .finished(let summary):
+                            self.banner = "\(app.name) JIT 会话结束：\(summary)"
+                        }
+                    }
+                }
+            } catch let failure as JITFailure {
+                banner = failure.localizedDescription ?? "JIT 启用失败"
+            } catch {
+                banner = "JIT 失败：\(error.localizedDescription)"
+            }
+            return
+        }
+
+        // 非 TXM 机型：attach 后由系统放开内存限制，先打开 App 再附加即可。
+        guard openApp(app) else { return }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
         do {
-            try await device.enableJIT(bundleID: app.bundleIdentifier)
-            banner = "\(app.name) 已启用 JIT，正在打开"
-            openApp(app)
+            _ = try await device.enableJIT(bundleID: app.bundleIdentifier,
+                                           appName: app.name,
+                                           waitForProcess: true)
+            banner = "\(app.name) 已启用 JIT"
+        } catch let failure as JITFailure {
+            banner = failure.localizedDescription ?? "JIT 启用失败"
         } catch {
             banner = "JIT 失败：\(error.localizedDescription)"
         }
@@ -1959,9 +2006,11 @@ final class AppModel: ObservableObject {
         return records.count
     }
 
-    func openApp(_ app: InstalledApp) {
-        if AppOpenService.open(bundleID: app.bundleIdentifier) { return }
+    @discardableResult
+    func openApp(_ app: InstalledApp) -> Bool {
+        if AppOpenService.open(bundleID: app.bundleIdentifier) { return true }
         banner = "无法打开 \(app.name)，请在桌面手动打开"
+        return false
     }
 
     // MARK: - SideStore 风格 App 操作

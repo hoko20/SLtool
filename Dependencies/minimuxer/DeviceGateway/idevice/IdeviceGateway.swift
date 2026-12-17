@@ -2462,4 +2462,40 @@ extension IdeviceGateway {
             try self.syncWipeContainer(identifier: identifier)
         }
     }
+
+    // MARK: - TXM JIT 会话（debugserver 保持 attach 应答内存准备请求）
+
+    /// 以完整 TXM 协议为 App 启用 JIT：DVT 挂起启动 → debugserver attach →
+    /// 在 App 运行期应答 `brk` 内存准备请求，最后 detach。
+    ///
+    /// 与轻量 `debugApp`（attach 后立即 D）的区别：TXM 机型必须在 App 启动
+    /// 那一刻就由调试器接管，否则 App 的 JIT 映射会被 TXM 拒绝。会话在自己的
+    /// 线程上长期运行，返回的句柄可随时 `stop()` 结束。
+    ///
+    /// 会话依附当前 adapter/handshake，期间不要重建通道（不要调用
+    /// invalidateConnection）；tunnel 保活由 minimuxer 的 HeartbeatService 负责。
+    public func startTXMJITSession(
+        bundleID: String,
+        appName: String,
+        jitProtocol: SLJITProtocol,
+        onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
+    ) async throws -> SLTXMJITSessionHandle {
+        try await withFFIDispatch {
+            try self.verifyInitialized()
+            try self.ensureRPConnection()
+            guard let adapter = self.adapter, let handshake = self.handshake else {
+                throw IdeviceGatewayError(.notInitialized, reason: "设备通道未就绪，无法启动 JIT 会话")
+            }
+            let runner = SLTXMJITRunner(
+                bundleID: bundleID,
+                name: appName,
+                jitProtocol: jitProtocol,
+                adapter: adapter,
+                handshake: handshake,
+                onEvent: onEvent
+            )
+            runner.start()
+            return runner
+        }
+    }
 }

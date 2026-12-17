@@ -117,6 +117,13 @@ public protocol MinimuxerAPI: AnyObject {
     func wipeContainer(identifier: String) async throws
     func debugApp(appId: String) async throws
     func attachDebugger(pid: UInt32) async throws
+    /// TXM 机型的完整 JIT 会话；返回的句柄可 `stop()` 结束。
+    func startTXMJITSession(
+        bundleID: String,
+        appName: String,
+        jitProtocol: SLJITProtocol,
+        onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
+    ) async throws -> SLTXMJITSessionHandle
     func installProvisioningProfile(profile: Data) async throws
     func removeProvisioningProfile(id: String) async throws
     func dumpProfiles(docsPath: String, mode: ProfileDumpMode) async throws -> String

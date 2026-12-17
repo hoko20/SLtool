@@ -173,7 +173,10 @@ struct SLDramaListView: View {
                 }
             }
             .frame(height: 118)
-            .clipped()
+            // 封面顶部两角跟随卡片 18 连续圆角，与整体协调；底部留直角衔接文字区。
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18,
+                                              topTrailingRadius: 18,
+                                              style: .continuous))
 
             VStack(alignment: .leading, spacing: 7) {
                 Text(item.title.isEmpty ? "未命名" : item.title)

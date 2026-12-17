@@ -468,6 +468,21 @@ final internal class MinimuxerImpl: MinimuxerAPI {
         }
     }
 
+    func startTXMJITSession(
+        bundleID: String,
+        appName: String,
+        jitProtocol: SLJITProtocol,
+        onEvent: @escaping @Sendable (SLTXMJITEvent) -> Void
+    ) async throws {
+        try await self.ensureDDIMounted()
+        return try await self.gateway.startTXMJITSession(
+            bundleID: bundleID,
+            appName: appName,
+            jitProtocol: jitProtocol,
+            onEvent: onEvent
+        )
+    }
+
     func installProvisioningProfile(profile: Data) async throws(MinimuxerError) {
         try await runWithChecks("while installing profile", catchAll: MinimuxerError.profileInstall) {
             try await self.gateway.installProvisioningProfile(profile: profile)
