@@ -23,7 +23,12 @@ enum InstallIdentity {
             && !AccountVault.all().isEmpty
             && !supportExists   // 老版本没存安装 ID；沙盒目录不在 ⇒ 是重装
 
-        if let vaultID, (current ?? "") != vaultID {
+        // 只有沙盒数据目录也消失了，才算真正的「卸载重装」。
+        // 覆盖安装更新时 Application Support 仍在；此时即便 UserDefaults 的安装 ID
+        // 丢失/漂移（系统清理偏好、升级写入失败），也绝不能清空保险库和密码——
+        // 否则用户「上次登录过、这次更新后」凭据全没，自动续期随之失效，
+        // 表现就是账号还在（从授权文件恢复）、但显示未保存密码/已保存账号 0。
+        if let vaultID, (current ?? "") != vaultID, !supportExists {
             // 沙盒被清空、Keychain 还留着上一个安装的数据 ⇒ 重装
             AccountVault.clearAll()
             CredentialVault.clear()
