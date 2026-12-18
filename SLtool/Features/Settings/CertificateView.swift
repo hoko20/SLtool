@@ -111,9 +111,9 @@ struct CertificateView: View {
 
                 Text(activeMatched
                      ? "容器应用与宿主处于同一签名身份。若运行仍然闪退，说明问题不在证书，去看 APP 页那张失败报告。"
-                     : "重装后宿主是被安装器签的，跟本机证书团队相同但不是同一张，所以内核不认。"
-                       + "不用向 Apple 重新申请证书：点下面的「用本机证书重签并重装 SLtool」，"
-                       + "用现有这张把宿主换成同一身份，重启后即可。")
+                     : "重装后宿主是被安装器签的，跟本机证书团队相同但不是同一张，所以经典启动被内核拦截。"
+                       + "已容器化的应用可点「窗口启动」正常使用；想彻底修复，不用向 Apple 重新申请证书，"
+                       + "点下面的「用本机证书重签并重装 SLtool」，用现有这张把宿主换成同一身份，重启后即可。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

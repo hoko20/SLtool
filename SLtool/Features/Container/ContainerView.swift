@@ -534,7 +534,9 @@ struct ContainerView: View {
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
             }
-            .opacity(launchBlocked ? 0.6 : 1)
+            // 身份不一致但能走独立窗口时不淡（点按照样能开）；只有彻底跑不了才淡。
+            .opacity(launchBlocked && !(LiveProcessLauncher.isAvailable()
+                    && manager.windowLaunchBlocker(for: app) == nil) ? 0.6 : 1)
         }
         .buttonStyle(.plain)
         // 只在自己正在启动时禁用；身份不一致仍允许点按，由 launch() 给出修复引导。
@@ -594,9 +596,16 @@ struct ContainerView: View {
 
     /// 一张应用卡片 + 长按菜单
     private func card(_ app: ContainerApp) -> some View {
+        // 身份不一致时不再一律灰死：包已完成容器化、且安装包带多窗口组件时，
+        // 独立窗口走 JITLess、不校验宿主身份，照样能跑。按钮保留可点，文案改「窗口启动」。
+        // 只有连独立窗口都起不来（未容器化 / 无 appex）才彻底禁用并引导对齐。
+        let canWindowFallback = launchBlocked
+            && LiveProcessLauncher.isAvailable()
+            && manager.windowLaunchBlocker(for: app) == nil
         ContainerAppCard(app: app,
                          launching: launching == app.id,
-                         blocked: launchBlocked,
+                         blocked: launchBlocked && !canWindowFallback,
+                         windowFallback: canWindowFallback,
                          ready: runtimeReady) {
             Task { await launch(app) }
         }
@@ -731,8 +740,9 @@ struct ContainerView: View {
                         Label("改为导入宿主同身份的 .p12", systemImage: "square.and.arrow.down")
                     }
                 } footer: {
-                    Text("容器应用必须和 SLtool 本体由同一张证书签名才能被内核放行。"
-                         + "「重签自身」会用容器这张证书把 SLtool 覆盖安装一次，装完两边天然一致，之后不用再手动对齐。")
+                    Text("经典启动要求容器应用和 SLtool 本体同一张证书，否则被内核拦截。"
+                         + "已容器化的应用可直接点「窗口启动」照常使用；想让经典启动也恢复，"
+                         + "用「重签自身」把 SLtool 覆盖安装一次，装完两边天然一致。")
                 }
             }
             .navigationTitle("签名身份与宿主不一致")
@@ -1407,10 +1417,25 @@ struct ContainerView: View {
     }
 
     private func launch(_ app: ContainerApp) async {
-        // 身份确认不一致时按钮已经禁用，这里再兜一层：万一状态在点击瞬间变了，
-        // 也不能放进去换一次无信号 SIGKILL，而是把修复入口摆出来。
-        guard !launchBlocked else {
-            showAlignPrompt = true
+        // 身份不一致：经典启动会被内核 cs_invalid_page() 无信号杀掉，不能硬试。
+        // 但如果包已经容器化、安装包也带多窗口组件，独立窗口走 JITLess、不校验宿主
+        // 身份，照样能跑 —— 直接帮用户切过去，而不是把「启动」灰掉让他自己找长按菜单。
+        if launchBlocked {
+            if LiveProcessLauncher.isAvailable(), manager.windowLaunchBlocker(for: app) == nil {
+                await manager.prepareTweaksForLaunch(app)
+                switch openInNewWindow(app, primary: true) {
+                case .started, .blocked:
+                    // .blocked 是「已达上限/正在拉起」，openInNewWindow 内部已给出 toast
+                    return
+                case .fallback:
+                    // 拉起中途发现条件不满足（如包状态在点击瞬间变了），退回对齐引导
+                    showAlignPrompt = true
+                    return
+                }
+            } else {
+                // 连独立窗口都起不来（未容器化 / 无 appex），摆出修复入口
+                showAlignPrompt = true
+            }
             return
         }
         await performLaunch(app)

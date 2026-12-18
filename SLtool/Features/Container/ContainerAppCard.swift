@@ -29,6 +29,9 @@ struct ContainerAppCard: View {
     var launching = false
     /// 签名身份确认不一致：按钮置灰，行内直接说明原因
     var blocked = false
+    /// 身份不一致、但包已容器化可走独立窗口：按钮仍可点，文案改成「窗口启动」。
+    /// 与 blocked 互斥——blocked 是彻底跑不了，windowFallback 是换个方式照样能跑。
+    var windowFallback = false
     /// 证书还没就绪
     var ready = true
     var onLaunch: () -> Void
@@ -67,6 +70,11 @@ struct ContainerAppCard: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(SLTheme.warning)
                         .lineLimit(1)
+                } else if windowFallback {
+                    Text("身份未对齐，将以独立窗口启动")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SLTheme.warning)
+                        .lineLimit(1)
                 }
             }
 
@@ -101,9 +109,11 @@ struct ContainerAppCard: View {
                         .controlSize(.small)
                         .tint(.white)
                 } else {
-                    Text("启动")
-                        .font(.system(size: 13, weight: .semibold))
+                    Text(windowFallback ? "窗口启动" : "启动")
+                        .font(.system(size: windowFallback ? 11 : 13, weight: .semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             .frame(width: 62, height: 32)

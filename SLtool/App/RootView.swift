@@ -192,12 +192,12 @@ struct RootView: View {
                             .font(.system(size: 15, weight: .semibold))
                     }
 
-                    Text("SLtool 本体和容器应用不是同一张证书签的，容器应用会打不开或黑屏。")
+                    Text("SLtool 本体和容器应用不是同一张证书签的，经典启动会被系统拦截。已容器化的应用仍可点「窗口启动」正常运行。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("解决：连接 LocalDevVPN 隧道后，到「应用 → 续签自身」续签一次即可。续签会用同一张证书重装 SLtool，自动把两边对齐，比重签更快。")
+                    Text("想彻底修复：连接 LocalDevVPN 隧道后，到「应用 → 续签自身」续签一次，用同一张证书重装 SLtool，两边对齐后所有启动方式都可用。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
