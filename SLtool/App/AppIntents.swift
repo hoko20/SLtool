@@ -70,14 +70,34 @@ private enum IntentBridge {
 
     /// Gnoix 同样的做法：已有任务在跑时先等 1.2 秒，仍然占用就明确返回，
     /// 不叠第二个续签任务，避免两个安装互相踩。
+    /// 只看「正在跑」的任务：失败后 failTask 会把 activeTask 留在界面上
+    /// （running=false，带 error 供用户点重试），这种残留不能挡住快捷指令，
+    /// 否则用户永远只看到「已有任务在进行」，真实失败原因（如需重新登录）被吞掉。
     static func busy() async -> Bool {
         guard isBusy else { return false }
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         return isBusy
     }
 
+    /// 忙碌时把当前任务状态一起回给快捷指令，不再只给一句干巴巴的提示。
+    static func busyDetail() -> String {
+        let app = AppModel.shared
+        if let task = app.activeTask, task.running {
+            return task.subtitle.isEmpty ? task.title : "\(task.title)：\(task.subtitle)"
+        }
+        if app.bulkTotal > 0 {
+            return "批量续签 \(app.bulkDone)/\(app.bulkTotal)"
+        }
+        return "任务即将完成"
+    }
+
+    /// 最近一次批量续签的顶层失败原因（会话过期/需重新登录等），供快捷指令回传。
+    static func lastRenewError() -> String? {
+        AppModel.shared.lastRenewError
+    }
+
     private static var isBusy: Bool {
-        AppModel.shared.activeTask != nil || AppModel.shared.bulkTotal > 0
+        (AppModel.shared.activeTask?.running == true) || AppModel.shared.bulkTotal > 0
     }
 }
 
@@ -160,7 +180,8 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
         if await IntentBridge.busy() {
-            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+            let detail = await IntentBridge.busyDetail()
+            return .result(dialog: IntentDialog("已有续签任务正在进行（\(detail)），完成后请再试；若一直不动，到「设置 → 账号与授权」确认是否需重新登录"))
         }
         // 先做隧道/凭据预检：缺东西就立刻返回，不要白跑一遍
         do {
@@ -181,10 +202,17 @@ struct RefreshAllAppsIntent: AppIntent, ForegroundContinuableIntent {
             return .result(dialog: IntentDialog("续签失败：\(error.localizedDescription)"))
         }
         let result = await box.get()
+        let reason = await IntentBridge.lastRenewError()
+        // 一个都没续上、又记到了失败原因（如 Apple 会话过期需重新登录），
+        // 直接把原因回传，不再报"续签完成 0 个"让人以为成功了。
+        if result.done == 0, let reason, !reason.isEmpty {
+            return .result(dialog: IntentDialog("续签未完成：\(reason)"))
+        }
         let limitNote = limit.map { "提前 \($0) 天" } ?? "不限天数"
         let selfNote = includeSelf ? "，含 SLtool 自身" : ""
         let failNote = result.failed > 0 ? "，失败 \(result.failed) 个" : ""
-        return .result(dialog: IntentDialog("续签完成：成功 \(result.done) 个\(selfNote)\(failNote)（\(limitNote)）。优先只更换描述文件；注入被系统拦截时会自动覆盖安装。"))
+        let reasonNote = (result.failed > 0 && reason?.isEmpty == false) ? "。原因：\(reason ?? "")" : ""
+        return .result(dialog: IntentDialog("续签完成：成功 \(result.done) 个\(selfNote)\(failNote)（\(limitNote)）\(reasonNote)。优先只更换描述文件；注入被系统拦截时会自动覆盖安装。"))
     }
 }
 
@@ -199,7 +227,8 @@ struct RefreshSelfIntent: AppIntent, ForegroundContinuableIntent {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
         if await IntentBridge.busy() {
-            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+            let detail = await IntentBridge.busyDetail()
+            return .result(dialog: IntentDialog("已有续签任务正在进行（\(detail)），完成后请再试；若一直不动，到「设置 → 账号与授权」确认是否需重新登录"))
         }
         // 预检放在切前台之前：没开 VPN / 缺配对文件就直接报错，不白跳一次界面
         do {
@@ -232,7 +261,8 @@ struct MaintainSigningIntent: AppIntent, ForegroundContinuableIntent {
             return .result(dialog: IntentDialog("请先登录 Apple ID"))
         }
         if await IntentBridge.busy() {
-            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+            let detail = await IntentBridge.busyDetail()
+            return .result(dialog: IntentDialog("已有续签任务正在进行（\(detail)），完成后请再试；若一直不动，到「设置 → 账号与授权」确认是否需重新登录"))
         }
         // 没到期时只读本地状态、1 秒内返回，不切前台；真要安装才切。
         let needsForeground = await IntentBridge.maintainInstallPlanned()
@@ -279,7 +309,8 @@ struct RefreshAppByNameIntent: AppIntent {
             return .result(dialog: IntentDialog("请先登录 Apple ID 再续签"))
         }
         if await IntentBridge.busy() {
-            return .result(dialog: IntentDialog("已有续签任务正在进行，请稍后再试"))
+            let detail = await IntentBridge.busyDetail()
+            return .result(dialog: IntentDialog("已有续签任务正在进行（\(detail)），完成后请再试；若一直不动，到「设置 → 账号与授权」确认是否需重新登录"))
         }
         do {
             try await IntentBridge.prepareRenewal()

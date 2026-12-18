@@ -42,6 +42,9 @@ final class AppModel: ObservableObject {
     @Published var activeTask: InstallTask?
     @Published var bulkDone: Int = 0
     @Published var bulkTotal: Int = 0
+    /// 最近一次续签/刷新的失败原因。快捷指令读它把真实原因回传给用户，
+    /// 不再只说"续签完成 0 个"。成功时清空，失败时写入。
+    @Published private(set) var lastRenewError: String?
     @Published var appIDs: [AppID] = []
     @Published var appIDLimit: Int = 10
     @Published var certificateExpiry: Date?
@@ -216,6 +219,7 @@ final class AppModel: ObservableObject {
         task.running = false
         task.error = error.localizedDescription
         activeTask = task
+        lastRenewError = error.localizedDescription
     }
 
     /// 只改任务卡副标题。自动重登期间用它给出明确反馈，
@@ -232,6 +236,7 @@ final class AppModel: ObservableObject {
         task.progress = 1
         task.error = nil
         activeTask = task
+        lastRenewError = nil
 
         let id = task.id
         Task {
@@ -1342,6 +1347,8 @@ final class AppModel: ObservableObject {
             return (0, 0)
         }
 
+        lastRenewError = nil
+
         // 自身用的是 ContainerSigner 选出的签名身份（可能与安装应用用的证书不同），
         // 续签自身必须按它的证书序列号去申请描述文件，否则新文件里的证书对不上签名。
         let selfIdentity = renewSelf ? (try? ContainerSigner.signingIdentity(account: account)) : nil
@@ -1467,13 +1474,16 @@ final class AppModel: ObservableObject {
 
             persist()
             if failures.isEmpty {
+                lastRenewError = nil
                 banner = healed > 0
                     ? "已续签 \(done) 个（其中 \(healed) 个因注入失败改为覆盖安装）"
                     : "已续签 \(done) 个应用的描述文件（未重装）"
             } else {
+                lastRenewError = failures.joined(separator: "、")
                 banner = "续签完成：成功 \(done) 个，失败 \(failures.count) 个（\(failures.joined(separator: "、"))）"
             }
         } catch {
+            lastRenewError = error.localizedDescription
             banner = "续签失败：\(error.localizedDescription)"
         }
 
