@@ -602,11 +602,11 @@ struct ContainerView: View {
         let canWindowFallback = launchBlocked
             && LiveProcessLauncher.isAvailable()
             && manager.windowLaunchBlocker(for: app) == nil
-        ContainerAppCard(app: app,
-                         launching: launching == app.id,
-                         blocked: launchBlocked && !canWindowFallback,
-                         windowFallback: canWindowFallback,
-                         ready: runtimeReady) {
+        return ContainerAppCard(app: app,
+                                launching: launching == app.id,
+                                blocked: launchBlocked && !canWindowFallback,
+                                windowFallback: canWindowFallback,
+                                ready: runtimeReady) {
             Task { await launch(app) }
         }
         .contextMenu { menuItems(for: app) }
