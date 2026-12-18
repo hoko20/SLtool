@@ -228,7 +228,15 @@ struct SettingsView: View {
     /// 放在"其他"里用户根本找不到。
     private var containerSection: some View {
         Section {
-            // 多窗口是这一组的总开关，放最前面。
+            // 插件是容器组最常用的入口，放最前面。
+            NavigationLink {
+                SLModulesView()
+            } label: {
+                SLRow(icon: "puzzlepiece.extension.fill",
+                      title: "插件",
+                      subtitle: "导入 dylib / framework，注入所有容器应用")
+            }
+
             Toggle(isOn: binding(\.multiTaskEnabled)) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("多窗口")
@@ -241,14 +249,6 @@ struct SettingsView: View {
                 .padding(.vertical, 2)
             }
             .tint(SLTheme.accent)
-
-            NavigationLink {
-                SLModulesView()
-            } label: {
-                SLRow(icon: "puzzlepiece.extension.fill",
-                      title: "插件",
-                      subtitle: "导入 dylib / framework，注入所有容器应用")
-            }
 
             // 单应用的启动方式可以在应用设置页单独覆盖。
             VStack(alignment: .leading, spacing: 8) {

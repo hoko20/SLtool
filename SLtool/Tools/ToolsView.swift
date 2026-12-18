@@ -325,7 +325,7 @@ private struct VoiceForwardToolCard: View {
                             .font(.system(size: 17, weight: .semibold))
                         SLBadge(text: "已启用", color: SLTheme.success)
                     }
-                    Text(".aud / .amr 语音覆盖目标文件 · 保留文件名 · 自动备份")
+                    Text("微信 · QQ 语音转发与替换")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }

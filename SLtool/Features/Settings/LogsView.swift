@@ -30,27 +30,31 @@ struct LogsView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                Picker("分类", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { item in
-                        Text(item.rawValue).tag(item)
-                    }
+        VStack(spacing: 0) {
+            // 分类 tab 放在 List 外、紧贴导航栏：之前它是 List 的第一个 Section，
+            // insetGrouped 会给首个 Section 顶部留一大段默认空白，看起来 tab 离标题很远。
+            Picker("分类", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
                 }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
 
-            if tab == .files {
-                fileSection
-            } else if shown.isEmpty {
-                emptySection
-            } else {
-                entrySection
+            List {
+                if tab == .files {
+                    fileSection
+                } else if shown.isEmpty {
+                    emptySection
+                } else {
+                    entrySection
+                }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .background(SLTheme.background)
         .navigationTitle("运行日志")
         .navigationBarTitleDisplayMode(.inline)
