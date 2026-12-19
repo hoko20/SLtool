@@ -367,6 +367,12 @@ final class AnisetteService {
                         manager.clearCache()
                         continue
                     }
+                    // 服务端 5xx（502/503/504）：对齐 SideStore failover——同节点重试无意义，
+                    // 立即 break 跳到下一台节点。这是本次「固定节点 502 挂死」的直接修复。
+                    if Self.isServerFailure(error) {
+                        LogStore.shared.warn("Anisette 节点 \(url.host ?? address) 服务端故障，切换到下一台：\(AuthService.localize(error).localizedDescription)")
+                        break
+                    }
                     // 网络抖动且还有机会：重试同一节点。
                     if Self.isTransientNetworkError(error), attempt < perNodeTries - 1 {
                         LogStore.shared.warn("Anisette 网络抖动 \(url.host ?? address)，正在重试（\(attempt + 1)/\(perNodeTries)）：\(error.localizedDescription)")
@@ -378,8 +384,36 @@ final class AnisetteService {
             }
         }
 
+        // 所有节点都失败：对齐 SideStore syncOnFailureIfNeeded，触发一次节点列表刷新，
+        // 让下次重试能拿到新节点（15 分钟限流，避免密集失败时反复打列表接口）。
+        await refreshCatalogOnFailure(settings: settings)
         throw AuthService.localize(lastError ?? SLToolError.message("所有 Anisette 服务器都失败"))
     }
+
+    /// 判断是否为服务端 5xx 故障（节点临时不可用，应切换节点而非同节点重试）。
+    private static func isServerFailure(_ error: Error) -> Bool {
+        if let anisetteError = error as? AnisetteError,
+           case .badServerResponse(let code, _) = anisetteError,
+           code >= 500 && code < 600 {
+            return true
+        }
+        let raw = error.localizedDescription
+        return raw.contains("服务器返回 5") || raw.contains("Bad Gateway")
+            || raw.contains("Service Unavailable") || raw.contains("Gateway Timeout")
+    }
+
+    /// 所有节点失败后刷新节点列表（对齐 SideStore syncOnFailureIfNeeded）。
+    /// 15 分钟限流，避免续签密集失败时反复打列表接口。
+    private func refreshCatalogOnFailure(settings: Settings) async {
+        let now = Date()
+        if let last = lastCatalogRefreshFailure, now.timeIntervalSince(last) < 15 * 60 { return }
+        lastCatalogRefreshFailure = now
+        let before = AnisetteServerCatalog.shared.servers.count
+        await AnisetteServerCatalog.shared.refresh(settings: settings)
+        let after = AnisetteServerCatalog.shared.servers.count
+        LogStore.shared.info("全节点失败后已刷新节点列表：\(before) → \(after) 台")
+    }
+    private var lastCatalogRefreshFailure: Date?
 
     /// 手动检测单个服务器：只申请 Anisette 数据，不会登录 Apple ID
     func test(_ server: AnisetteServer, settings: Settings) async -> TestOutcome {
@@ -654,7 +688,19 @@ final class AnisetteService {
             let transientCodes = [-1001, -1003, -1004, -1005, -1009, -1200]
             if transientCodes.contains(urlError.errorCode) { return true }
         }
+        // 节点临时故障（502 Bad Gateway / 503 / 504）：对齐 SideStore，
+        // 5xx 是服务端短暂不可用，换一台节点通常立刻恢复，必须当作可重试。
+        if let anisetteError = error as? AnisetteError,
+           case .badServerResponse(let code, _) = anisetteError,
+           code >= 500 && code < 600 {
+            return true
+        }
         let raw = error.localizedDescription
+        // 文案兜底：错误经 localize 后是「Anisette 服务器返回 502：Bad Gateway」。
+        if raw.contains("服务器返回 5") || raw.contains("Bad Gateway")
+            || raw.contains("Service Unavailable") || raw.contains("Gateway Timeout") {
+            return true
+        }
         return raw.localizedCaseInsensitiveContains("network connection")
             || raw.localizedCaseInsensitiveContains("internet connection")
             || raw.localizedCaseInsensitiveContains("timed out")
@@ -670,7 +716,14 @@ final class AnisetteService {
     private func resolveAddresses(settings: Settings) async -> [String] {
         let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pinned.isEmpty {
-            return [pinned]
+            // 固定节点优先，但保留内置备用节点做 failover——对齐 SideStore：
+            // 单台固定节点挂掉（502 / 超时）时能自动切到备用，避免一棵树吊死。
+            // 固定节点正常时第一台就成功返回，不会请求备用节点，行为与之前一致。
+            var list = [pinned]
+            for fallback in Settings.fallbackAnisetteServers where !list.contains(fallback) {
+                list.append(fallback)
+            }
+            return list
         }
 
         var catalog = AnisetteServerCatalog.shared.servers

@@ -42,6 +42,12 @@ final class AppModel: ObservableObject {
     @Published var activeTask: InstallTask?
     @Published var bulkDone: Int = 0
     @Published var bulkTotal: Int = 0
+    /// 批量续签开始时间。任务被坏节点（502/超时）拖死时 bulkTotal 可能一直不清零，
+    /// 快捷指令靠它判断超时后强制放行，避免永远卡在「已有任务正在进行」。
+    fileprivate(set) var bulkStartedAt: Date?
+    /// 批量续签硬超时：超过这个时长视为任务已死，busy 门闩放行。
+    /// 正常续签（含节点 failover）远小于此值，只有卡死才会触发。
+    static let bulkStallTimeout: TimeInterval = 8 * 60
     /// 最近一次续签/刷新的失败原因。快捷指令读它把真实原因回传给用户，
     /// 不再只说"续签完成 0 个"。成功时清空，失败时写入。
     @Published private(set) var lastRenewError: String?
@@ -1314,9 +1320,22 @@ final class AppModel: ObservableObject {
     /// - Parameters:
     ///   - withinDays: 只处理剩余天数 ≤ 该值的应用；nil = 不限制（全部处理）。
     ///   - includeSelf: 是否连 SLtool 自身一起续签。
+    /// 批量续签被坏节点拖死时清理陈旧的 busy 状态。
+    /// bulkTotal 只在正常结束路径清零；若任务卡在网络重试里，快捷指令会一直被
+    /// 「已有任务正在进行」挡住。超过硬超时就强制放行，让用户能重新发起。
+    private func clearStaleBulkIfNeeded() {
+        guard bulkTotal > 0, let started = bulkStartedAt,
+              Date().timeIntervalSince(started) > Self.bulkStallTimeout else { return }
+        LogStore.shared.warn("批量续签已超过 \(Int(Self.bulkStallTimeout / 60)) 分钟未完成，强制释放 busy 门闩")
+        bulkTotal = 0
+        bulkDone = 0
+        bulkStartedAt = nil
+    }
+
     @discardableResult
     func renewProfiles(withinDays: Int? = nil,
                        includeSelf: Bool = true) async -> (done: Int, failed: Int) {
+        clearStaleBulkIfNeeded()
         guard signedIn else {
             banner = "请先登录 Apple ID"
             return (0, 0)
@@ -1355,6 +1374,7 @@ final class AppModel: ObservableObject {
 
         bulkDone = 0
         bulkTotal = targets.count + (renewSelf ? 1 : 0)
+        bulkStartedAt = Date()
         // 账号准备由下面第一次 runWithRenewedSession 完成并缓存 120 秒，
         // 不再额外 await 一次 Anisette 请求拖慢批量操作的首屏反馈。
         var done = 0
@@ -1489,6 +1509,7 @@ final class AppModel: ObservableObject {
 
         bulkTotal = 0
         bulkDone = 0
+        bulkStartedAt = nil
         return (done, failures.count)
     }
 

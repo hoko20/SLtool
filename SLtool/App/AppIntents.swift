@@ -97,7 +97,16 @@ private enum IntentBridge {
     }
 
     private static var isBusy: Bool {
-        (AppModel.shared.activeTask?.running == true) || AppModel.shared.bulkTotal > 0
+        let app = AppModel.shared
+        if app.activeTask?.running == true { return true }
+        guard app.bulkTotal > 0 else { return false }
+        // 批量续签超过硬超时仍不清零，说明任务已被坏节点拖死：放行，
+        // 让用户能重新发起续签，而不是永远卡在「已有任务正在进行」。
+        if let started = app.bulkStartedAt,
+           Date().timeIntervalSince(started) > AppModel.bulkStallTimeout {
+            return false
+        }
+        return true
     }
 }
 
