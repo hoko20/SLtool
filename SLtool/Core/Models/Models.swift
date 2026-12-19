@@ -218,6 +218,11 @@ struct Settings: Codable {
     var pinnedAnisetteServer: String = ""
     /// 从服务器 /v3/client_info 同步来的 clientInfo / userAgent 覆盖（JSON）
     var anisetteOverrides: String = ""
+    /// 强制使用内置新版 Mac 设备指纹（MacBookPro17,1 / macOS 27.2.1）。
+    /// 对齐 iLoader：节点上报的 client_info 过旧会被 Apple 返回 503，开启后直接用
+    /// 一份已知可用的新版指纹（client_info + UA 一起换，保持指纹一致）。默认关，
+    /// 老配置缺字段自动落 false，零回归。开/关都会换指纹，需重新登录一次。
+    var useModernClientInfo: Bool = false
     /// 最近一次客户端信息的同步来源服务器地址（用于在界面右侧显示接口名）
     var clientInfoSource: String = ""
     /// 该来源同步时记下的 overrides 快照，本地被改过后可判定为「不一致」
@@ -308,6 +313,7 @@ struct Settings: Codable {
         anisetteListURL = try c.decodeIfPresent(String.self, forKey: .anisetteListURL) ?? Settings.defaultAnisetteListURL
         pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""
         anisetteOverrides = try c.decodeIfPresent(String.self, forKey: .anisetteOverrides) ?? ""
+        useModernClientInfo = try c.decodeIfPresent(Bool.self, forKey: .useModernClientInfo) ?? false
         clientInfoSource = try c.decodeIfPresent(String.self, forKey: .clientInfoSource) ?? ""
         clientInfoSourceJSON = try c.decodeIfPresent(String.self, forKey: .clientInfoSourceJSON) ?? ""
         xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"

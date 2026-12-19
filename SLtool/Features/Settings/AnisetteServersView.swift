@@ -270,6 +270,24 @@ struct AnisetteServersView: View {
                 }
                 .buttonStyle(.plain)
 
+                // 内置新版 Mac 指纹开关（对齐 iLoader）：节点上报的 client_info 过旧会 503，
+                // 开启后直接用一份已知可用的新版 client_info + UA，避免依赖节点上报质量。
+                // 透镜式：不改底层 anisetteOverrides，关掉立刻恢复原值。
+                Toggle(isOn: Binding(
+                    get: { model.settings.useModernClientInfo },
+                    set: { setModernClientInfo($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("使用新版设备信息（减少 503）")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("内置 MacBookPro17,1 / macOS 27.2.1，不走节点上报的旧信息。切换后需重新登录一次。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(SLTheme.accent)
+
                 // 上游 #1745：Apple GSA 自 2026-11-20 起拒绝 `macOS;`，
                 // 这是当时大范围 503 的唯一根因，命中时换节点也没用。
                 if hasLegacyOSLabel {
@@ -309,7 +327,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("客户端信息")
             } footer: {
-                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503；其中含 macOS; 的旧标签会被直接拒绝，上方会红字提示并可一键改成 Mac OS X;。\(syncNote.map { "\n" + $0 } ?? "")")
+                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503；其中含 macOS; 的旧标签会被直接拒绝，上方会红字提示并可一键改成 Mac OS X;。上面的「使用新版设备信息」开关开启后直接用内置 MacBookPro17,1 / macOS 27.2.1 指纹，不依赖节点上报的旧信息，可减少 503；手动同步节点或编辑客户端信息会自动关闭该开关。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             // 登录环境原本散落在「连接与高级」里，和节点管理是同一件事，合并到这里
@@ -626,6 +644,10 @@ struct AnisetteServersView: View {
     }
 
     private func startEditingClientInfo() {
+        // 手动编辑 = 要改实际生效的指纹：先关内置新版，否则编辑值被透镜盖住不生效。
+        if model.settings.useModernClientInfo {
+            setModernClientInfo(false)
+        }
         let dict = AnisetteService.overrideDictionary(model.settings)
         clientInfoDraft = dict["client_info"] ?? dict["clientInfo"] ?? ""
         userAgentDraft = dict["user_agent"] ?? dict["userAgent"] ?? ""
@@ -726,7 +748,7 @@ struct AnisetteServersView: View {
     }
 
     private var hasOverrides: Bool {
-        !model.settings.anisetteOverrides.isEmpty
+        model.settings.useModernClientInfo || !model.settings.anisetteOverrides.isEmpty
     }
 
     private var hasLegacyOSLabel: Bool {
@@ -745,6 +767,20 @@ struct AnisetteServersView: View {
         error = nil
     }
 
+    /// 切换内置新版指纹开关。透镜式：只改开关状态，不动底层 anisetteOverrides，
+    /// 关掉立刻恢复用户原来的同步值。但 client_info 变了，所有节点签发的 ADI 都会失效，
+    /// 所以和手动修改客户端信息一样清全部 ADI + 提示重新登录一次。
+    private func setModernClientInfo(_ on: Bool) {
+        guard model.settings.useModernClientInfo != on else { return }
+        model.settings.useModernClientInfo = on
+        model.saveSettings()
+        AnisetteService.shared.clearAllBlobs()
+        syncNote = on
+            ? "已启用内置新版设备信息，请重新登录一次（可能要验证码）"
+            : "已关闭内置新版，恢复原客户端信息，请重新登录一次"
+        error = nil
+    }
+
     private var syncSourceAddress: String? {
         let pinned = model.settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespaces)
         if !pinned.isEmpty { return pinned }
@@ -754,6 +790,7 @@ struct AnisetteServersView: View {
 
     /// 卡片右侧显示的接口名：优先显示客户端信息来源节点；手动编辑显示"手动设置"。
     private var sourceName: String {
+        if model.settings.useModernClientInfo { return "内置新版" }
         let source = model.settings.clientInfoSource.trimmingCharacters(in: .whitespaces)
         if source.isEmpty {
             return hasOverrides ? "手动设置" : ""
@@ -767,6 +804,8 @@ struct AnisetteServersView: View {
     private var clientInfoMismatch: Bool {
         guard hasOverrides else { return false }
         let settings = model.settings
+        // 内置新版指纹不比较来源快照，避免旧节点快照被误判为「手动修改不一致」
+        if settings.useModernClientInfo { return false }
         // 内容被改过：来源快照与当前内容不一致
         if !settings.clientInfoSourceJSON.isEmpty,
            settings.clientInfoSourceJSON != settings.anisetteOverrides {
@@ -802,6 +841,12 @@ struct AnisetteServersView: View {
         syncing = true
         defer { syncing = false }
         do {
+            // 主动同步节点信息 = 要用节点的 client_info：关掉内置新版开关，
+            // 否则透镜会盖住同步下来的值，用户看到"同步成功"却没生效。
+            if model.settings.useModernClientInfo {
+                model.settings.useModernClientInfo = false
+                model.saveSettings()
+            }
             let identity = try await AnisetteService.shared.fetchClientIdentity(from: address)
             if let version = identity.xcodeVersion, !version.isEmpty {
                 model.settings.xcodeVersion = version

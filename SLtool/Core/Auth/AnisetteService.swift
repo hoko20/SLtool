@@ -205,7 +205,10 @@ final class AnisetteService {
         let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
         // 来源（远程节点 / 本地生成）必须进 key：两套机制的设备身份不同，
         // 切换来源后复用旧缓存会被 Apple 判指纹不一致。
-        return "\(scope.rawValue)|\(settings.anisetteSource.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(settings.anisetteOverrides)"
+        // 新版指纹开关也要进 key：它不改 anisetteOverrides（透镜），
+        // 不进 key 的话开关切换会命中旧指纹缓存，新版根本不生效。
+        let modern = settings.useModernClientInfo ? "1" : "0"
+        return "\(scope.rawValue)|\(settings.anisetteSource.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(modern)|\(settings.anisetteOverrides)"
     }
 
     /// 本地生成的 ADI blob 与任何远程节点隔离，避免两套设备身份互相污染。
@@ -602,14 +605,31 @@ final class AnisetteService {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
+    /// 内置新版 Mac 设备指纹（对齐 iLoader src-tauri/src/account.rs 的 client_info override）。
+    /// 节点上报的 client_info 过旧会被 Apple GSA 边缘层返回 503；这份是已知可用的近期版本。
+    /// client_info 与 UA 必须成对使用，只换一个会造成指纹不一致，更容易被拒。
+    private static let modernClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    private static let modernUserAgent = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+
+    /// 当前实际生效的设备指纹覆盖字典。
+    /// - useModernClientInfo 开：返回内置新版指纹（透镜，不改底层 anisetteOverrides），
+    ///   关掉开关立刻恢复用户从节点同步 / 手动编辑的值，状态不会漂移。
+    /// - 只在「请求链路 + 界面预览」使用；编辑、同步、清除仍直接操作底层 anisetteOverrides。
+    static func effectiveOverrideDictionary(_ settings: Settings) -> [String: String] {
+        if settings.useModernClientInfo {
+            return ["client_info": modernClientInfo, "user_agent": modernUserAgent]
+        }
+        return overrideDictionary(settings)
+    }
+
     /// 从覆盖里取出 User-Agent（用于 SideSign 发往 Apple 的请求）
     static func userAgentOverride(from settings: Settings) -> String? {
-        let dict = overrideDictionary(settings)
+        let dict = effectiveOverrideDictionary(settings)
         return dict["user_agent"] ?? dict["userAgent"] ?? dict["User-Agent"]
     }
 
     static func clientInfoPreview(from settings: Settings) -> String? {
-        let dict = overrideDictionary(settings)
+        let dict = effectiveOverrideDictionary(settings)
         return dict["client_info"] ?? dict["clientInfo"]
     }
 
@@ -642,7 +662,7 @@ final class AnisetteService {
     }
 
     private static func makeHeaders(settings: Settings) -> AnisetteRequestHeaders? {
-        let dict = overrideDictionary(settings)
+        let dict = effectiveOverrideDictionary(settings)
         guard !dict.isEmpty else { return nil }
 
         func value(_ keys: [String]) -> String? {
