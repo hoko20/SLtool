@@ -85,9 +85,6 @@ private enum IntentBridge {
         if let task = app.activeTask, task.running {
             return task.subtitle.isEmpty ? task.title : "\(task.title)：\(task.subtitle)"
         }
-        if app.bulkTotal > 0 {
-            return "批量续签 \(app.bulkDone)/\(app.bulkTotal)"
-        }
         return "任务即将完成"
     }
 
@@ -97,16 +94,11 @@ private enum IntentBridge {
     }
 
     private static var isBusy: Bool {
-        let app = AppModel.shared
-        if app.activeTask?.running == true { return true }
-        guard app.bulkTotal > 0 else { return false }
-        // 批量续签超过硬超时仍不清零，说明任务已被坏节点拖死：放行，
-        // 让用户能重新发起续签，而不是永远卡在「已有任务正在进行」。
-        if let started = app.bulkStartedAt,
-           Date().timeIntervalSince(started) > AppModel.bulkStallTimeout {
-            return false
-        }
-        return true
+        // 只有「当前正在安装/覆盖安装某个 App」这一种任务会被拒绝——它和任何
+        // 续签都冲突，必须串行。批量续签已改为 SideStore coalescer 合并模式
+        // （AppModel.bulkInFlight）：后来者 await 同一个 Task 拿相同结果，
+        // 不再当作 busy 拒绝，也不需要门闩超时放行。
+        AppModel.shared.activeTask?.running == true
     }
 }
 
