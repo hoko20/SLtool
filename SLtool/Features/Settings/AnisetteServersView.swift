@@ -19,6 +19,10 @@ struct AnisetteServersView: View {
     @State private var showClientInfoEditor = false
     @State private var clientInfoDraft = ""
     @State private var userAgentDraft = ""
+    /// 新版设备信息（内置默认或用户自定义）的编辑草稿
+    @State private var showModernEditor = false
+    @State private var modernClientInfoDraft = ""
+    @State private var modernUserAgentDraft = ""
     /// 破坏性操作统一走居中确认；「应用客户端信息」已改为直接同步 + 文案提示，不再弹确认。
     @State private var pendingAction: PendingAction?
     /// 本地 Anisette 库：导入 / 检测 / 就绪状态。
@@ -218,16 +222,16 @@ struct AnisetteServersView: View {
                     startEditingClientInfo()
                 } label: {
                     HStack(spacing: 11) {
-                        Image(systemName: hasOverrides ? "checkmark.shield.fill" : "exclamationmark.shield")
+                        Image(systemName: hasSyncedOverrides ? "checkmark.shield.fill" : "exclamationmark.shield")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(hasOverrides ? SLTheme.success : SLTheme.warning)
+                            .foregroundStyle(hasSyncedOverrides ? SLTheme.success : SLTheme.warning)
                             .frame(width: 30, height: 30)
-                            .background((hasOverrides ? SLTheme.success : SLTheme.warning).opacity(0.12),
+                            .background((hasSyncedOverrides ? SLTheme.success : SLTheme.warning).opacity(0.12),
                                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text(hasOverrides ? "已同步客户端信息" : "未同步客户端信息")
+                                Text(hasSyncedOverrides ? "已同步客户端信息" : "未同步客户端信息")
                                     .font(.system(size: 13, weight: .medium))
                                 if syncing {
                                     ProgressView()
@@ -248,7 +252,7 @@ struct AnisetteServersView: View {
                                     .foregroundStyle(clientInfoMismatch ? SLTheme.danger : SLTheme.success)
                                 }
                             }
-                            Text(AnisetteService.clientInfoPreview(from: model.settings)
+                            Text(AnisetteService.syncedClientInfoPreview(from: model.settings)
                                  ?? (syncing ? "正在从节点同步…" : "点这里可直接编辑 clientInfo / User-Agent"))
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.secondary)
@@ -270,9 +274,9 @@ struct AnisetteServersView: View {
                 }
                 .buttonStyle(.plain)
 
-                // 内置新版 Mac 指纹开关（对齐 iLoader）：节点上报的 client_info 过旧会 503，
-                // 开启后直接用一份已知可用的新版 client_info + UA，避免依赖节点上报质量。
-                // 透镜式：不改底层 anisetteOverrides，关掉立刻恢复原值。
+                // 新版 Mac 指纹开关（对齐 iLoader）：节点上报的 client_info 过旧会 503，
+                // 开启后直接用下方这份新版 client_info + UA，避免依赖节点上报质量。
+                // 透镜式：不改底层 anisetteOverrides，关掉立刻恢复节点那份，两份互不污染。
                 Toggle(isOn: Binding(
                     get: { model.settings.useModernClientInfo },
                     set: { setModernClientInfo($0) }
@@ -280,13 +284,71 @@ struct AnisetteServersView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("使用新版设备信息（减少 503）")
                             .font(.system(size: 13, weight: .medium))
-                        Text("内置 MacBookPro17,1 / macOS 27.2.1，不走节点上报的旧信息。切换后需重新登录一次。")
+                        Text("打开后使用下方这份设备信息，不走节点上报的旧信息；关闭即恢复节点同步那份。切换后需重新登录一次。")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .tint(SLTheme.accent)
+
+                // 新版设备信息内容：直接显示实际生效的 clientInfo / UA，
+                // 整行可点进去自定义；右侧「默认」小按钮一键恢复内置值。
+                // 开关关着也能看到打开后会用哪份，避免盲开。
+                Button {
+                    startEditingModernInfo()
+                } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(SLTheme.accent)
+                            .frame(width: 30, height: 30)
+                            .background(SLTheme.accent.opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text("新版设备信息内容")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Text(modernIsCustom ? "自定义" : "默认")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .foregroundStyle(modernIsCustom ? SLTheme.accent : .secondary)
+                                    .background((modernIsCustom ? SLTheme.accent : Color.secondary).opacity(0.12), in: Capsule())
+                                Spacer(minLength: 4)
+                            }
+                            Text(AnisetteService.modernClientInfoPreview(from: model.settings))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("UA: \(AnisetteService.modernUserAgentPreview(from: model.settings))")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if modernIsCustom {
+                    Button {
+                        resetModernToDefault()
+                    } label: {
+                        Label("恢复内置默认值", systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 12))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                    .buttonStyle(.borderless)
+                }
 
                 // 上游 #1745：Apple GSA 自 2026-11-20 起拒绝 `macOS;`，
                 // 这是当时大范围 503 的唯一根因，命中时换节点也没用。
@@ -327,7 +389,7 @@ struct AnisetteServersView: View {
             } header: {
                 Text("客户端信息")
             } footer: {
-                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503；其中含 macOS; 的旧标签会被直接拒绝，上方会红字提示并可一键改成 Mac OS X;。上面的「使用新版设备信息」开关开启后直接用内置 MacBookPro17,1 / macOS 27.2.1 指纹，不依赖节点上报的旧信息，可减少 503；手动同步节点或编辑客户端信息会自动关闭该开关。\(syncNote.map { "\n" + $0 } ?? "")")
+                Text("客户端信息与 User-Agent 是 Apple 看到的设备指纹，右侧显示当前信息来自哪个 ani 节点。选中节点会自动同步：内容一致则不打断登录态；内容不同会直接应用，并标红提示重新登录一次（Apple 可能要求验证码，后台无法输入）。手动点上方一栏可修改。Apple 会拒绝过时或被拉黑的信息，表现为 503；其中含 macOS; 的旧标签会被直接拒绝，上方会红字提示并可一键改成 Mac OS X;。打开「使用新版设备信息」开关后，改用下方那一份新版指纹（不依赖节点上报的旧信息，可减少 503）；那份内容可点进去自定义，也可用「恢复内置默认值」还原，默认内置 MacBookPro17,1 / macOS 27.2.1。手动同步节点或编辑节点客户端信息会自动关闭该开关。\(syncNote.map { "\n" + $0 } ?? "")")
             }
 
             // 登录环境原本散落在「连接与高级」里，和节点管理是同一件事，合并到这里
@@ -458,6 +520,7 @@ struct AnisetteServersView: View {
         }
         .sheet(isPresented: $showAdd) { addSheet }
         .sheet(isPresented: $showClientInfoEditor) { clientInfoEditor }
+        .sheet(isPresented: $showModernEditor) { modernInfoEditor }
         .sheet(isPresented: $showLibImporter) {
             DocumentPicker(types: [.zip, .data],
                            allowsMultiple: true,
@@ -643,8 +706,116 @@ struct AnisetteServersView: View {
         }
     }
 
+    /// 新版设备信息编辑：只改「新版」这份（clientInfo / UA），独立于节点同步那份。
+    private var modernInfoEditor: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $modernClientInfoDraft)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(minHeight: 140)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("客户端信息（clientInfo）")
+                } footer: {
+                    Text("这是 Apple 看到的设备指纹。clientInfo 与 User-Agent 要成对修改；只留一个为空会用内置默认值补齐。")
+                }
+
+                Section {
+                    TextEditor(text: $modernUserAgentDraft)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(minHeight: 80)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("User-Agent")
+                }
+
+                Section {
+                    Button {
+                        modernClientInfoDraft = AnisetteService.defaultModernClientInfo
+                        modernUserAgentDraft = AnisetteService.defaultModernUserAgent
+                    } label: {
+                        Label("填入内置默认值", systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 13))
+                            .foregroundStyle(SLTheme.accent)
+                    }
+                } footer: {
+                    Text("此开关需处于打开状态才会使用这份信息。若内容变化且开关已打开，会清空各节点 ADI 并需要重新登录一次。")
+                }
+            }
+            .navigationTitle("新版设备信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showModernEditor = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { saveModernInfoDraft() }
+                }
+            }
+        }
+    }
+
+    private var modernIsCustom: Bool {
+        AnisetteService.isModernCustomized(model.settings)
+    }
+
+    private func startEditingModernInfo() {
+        let dict = AnisetteService.modernOverrideDictionary(model.settings)
+        modernClientInfoDraft = dict["client_info"] ?? AnisetteService.defaultModernClientInfo
+        modernUserAgentDraft = dict["user_agent"] ?? AnisetteService.defaultModernUserAgent
+        showModernEditor = true
+    }
+
+    private func saveModernInfoDraft() {
+        let info = modernClientInfoDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ua = modernUserAgentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var dict: [String: String] = [:]
+        if !info.isEmpty { dict["client_info"] = info }
+        if !ua.isEmpty { dict["user_agent"] = ua }
+
+        let json = dict.isEmpty ? "" : Self.normalizedOverrides(dict)
+        // 内容没变：不折腾，不提示重新登录
+        guard json != model.settings.modernClientInfoOverrides else {
+            syncNote = "新版设备信息没有变化"
+            error = nil
+            showModernEditor = false
+            return
+        }
+
+        let wasActive = model.settings.useModernClientInfo
+        model.settings.modernClientInfoOverrides = json
+        model.saveSettings()
+        // 只有开关打开时这份信息才生效——变了才需要清 ADI、重新登录。
+        if wasActive {
+            AnisetteService.shared.clearAllBlobs()
+            syncNote = "已更新新版设备信息，请重新登录一次（可能要验证码）"
+        } else {
+            syncNote = "新版设备信息已保存，打开「使用新版设备信息」开关后生效"
+        }
+        error = nil
+        showModernEditor = false
+    }
+
+    /// 一键恢复内置默认：清空自定义 JSON，落回硬编码的 MacBookPro17,1 / macOS 27.2.1。
+    private func resetModernToDefault() {
+        guard modernIsCustom else { return }
+        let wasActive = model.settings.useModernClientInfo
+        model.settings.modernClientInfoOverrides = ""
+        model.saveSettings()
+        if wasActive {
+            AnisetteService.shared.clearAllBlobs()
+            syncNote = "新版设备信息已恢复内置默认，请重新登录一次"
+        } else {
+            syncNote = "新版设备信息已恢复内置默认，打开开关后生效"
+        }
+        error = nil
+    }
+
     private func startEditingClientInfo() {
-        // 手动编辑 = 要改实际生效的指纹：先关内置新版，否则编辑值被透镜盖住不生效。
+        // 手动编辑的是「节点同步那份」：先关新版开关，否则编辑值被透镜盖住不生效。
         if model.settings.useModernClientInfo {
             setModernClientInfo(false)
         }
@@ -751,16 +922,37 @@ struct AnisetteServersView: View {
         model.settings.useModernClientInfo || !model.settings.anisetteOverrides.isEmpty
     }
 
+    /// 顶部「已同步客户端信息」卡片只看节点那份，不受新版开关影响，
+    /// 否则开关打开但没同步过节点时会显示「已同步」却提示「点这里可编辑」。
+    private var hasSyncedOverrides: Bool {
+        !model.settings.anisetteOverrides.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var hasLegacyOSLabel: Bool {
         AnisetteService.hasLegacyOSLabel(in: model.settings)
     }
 
     /// 只把致命的 `macOS;` 换成 `Mac OS X;`，其它指纹字段原样保留。
-    /// 指纹变了就要清 ADI 并重新登录，这与手动修改客户端信息的处理一致。
+    /// 修的是「当前生效那份」：开关打开时改新版那份，关着时改节点那份，
+    /// 否则会出现红字提示修了却不生效的 bug。指纹变了就要清 ADI 并重新登录。
     private func fixLegacyOSLabel() {
-        guard let json = AnisetteService.normalizedOverrides(model.settings) else { return }
-        model.settings.anisetteOverrides = json
-        model.settings.clientInfoSourceJSON = json
+        let settings = model.settings
+        if settings.useModernClientInfo {
+            // 新版那份：把生效 clientInfo 里的 macOS; 改成 Mac OS X;，写回自定义 JSON。
+            let dict = AnisetteService.modernOverrideDictionary(settings)
+            guard let key = ["client_info", "clientInfo"].first(where: { dict[$0] != nil }),
+                  let info = dict[key], info.localizedCaseInsensitiveContains("macOS;") else { return }
+            var updated = dict
+            updated[key] = info.replacingOccurrences(of: "macOS;", with: "Mac OS X;", options: .caseInsensitive)
+            guard let data = try? JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys]),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            model.settings.modernClientInfoOverrides = json
+        } else {
+            // 节点那份：沿用原有规范化逻辑。
+            guard let json = AnisetteService.normalizedOverrides(settings) else { return }
+            model.settings.anisetteOverrides = json
+            model.settings.clientInfoSourceJSON = json
+        }
         model.saveSettings()
         AnisetteService.shared.clearAllBlobs()
         syncNote = "已修正 macOS; → Mac OS X;，请重新登录一次"
@@ -790,10 +982,9 @@ struct AnisetteServersView: View {
 
     /// 卡片右侧显示的接口名：优先显示客户端信息来源节点；手动编辑显示"手动设置"。
     private var sourceName: String {
-        if model.settings.useModernClientInfo { return "内置新版" }
         let source = model.settings.clientInfoSource.trimmingCharacters(in: .whitespaces)
         if source.isEmpty {
-            return hasOverrides ? "手动设置" : ""
+            return hasSyncedOverrides ? "手动设置" : ""
         }
         return URL(string: source)?.host ?? source
     }

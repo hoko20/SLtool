@@ -205,10 +205,12 @@ final class AnisetteService {
         let pinned = settings.pinnedAnisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
         // 来源（远程节点 / 本地生成）必须进 key：两套机制的设备身份不同，
         // 切换来源后复用旧缓存会被 Apple 判指纹不一致。
-        // 新版指纹开关也要进 key：它不改 anisetteOverrides（透镜），
-        // 不进 key 的话开关切换会命中旧指纹缓存，新版根本不生效。
-        let modern = settings.useModernClientInfo ? "1" : "0"
-        return "\(scope.rawValue)|\(settings.anisetteSource.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(modern)|\(settings.anisetteOverrides)"
+        // 新版指纹开关 + 自定义内容都要进 key：它不改 anisetteOverrides（透镜），
+        // 不进 key 的话开关切换、或用户改了新版内容，都会命中旧指纹缓存，新版根本不生效。
+        let effective = Self.effectiveOverrideDictionary(settings)
+        let modernFingerprint = settings.useModernClientInfo
+            ? "1|\(effective["client_info"] ?? "")|\(effective["user_agent"] ?? "")" : "0"
+        return "\(scope.rawValue)|\(settings.anisetteSource.rawValue)|\(deviceIdentifier.uuidString)|\(manual)|\(pinned)|\(modernFingerprint)|\(settings.anisetteOverrides)"
     }
 
     /// 本地生成的 ADI blob 与任何远程节点隔离，避免两套设备身份互相污染。
@@ -605,21 +607,48 @@ final class AnisetteService {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    /// 内置新版 Mac 设备指纹（对齐 iLoader src-tauri/src/account.rs 的 client_info override）。
+    /// 内置默认的新版 Mac 设备指纹（对齐 iLoader src-tauri/src/account.rs 的 client_info override）。
     /// 节点上报的 client_info 过旧会被 Apple GSA 边缘层返回 503；这份是已知可用的近期版本。
     /// client_info 与 UA 必须成对使用，只换一个会造成指纹不一致，更容易被拒。
-    private static let modernClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-    private static let modernUserAgent = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+    static let defaultModernClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    static let defaultModernUserAgent = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+
+    /// 新版设备信息当前生效的覆盖字典。
+    /// - 用户没有自定义（modernClientInfoOverrides 为空）→ 用内置默认值；
+    /// - 自定义过 → 解析用户保存的 JSON（client_info + user_agent），缺字段用默认值补齐，
+    ///   保证 client_info 与 UA 始终成对，不会因为只改一个造成指纹不一致。
+    /// 解析失败一律回退内置默认，绝不让坏数据进请求链路。
+    static func modernOverrideDictionary(_ settings: Settings) -> [String: String] {
+        let text = settings.modernClientInfoOverrides.trimmingCharacters(in: .whitespacesAndNewlines)
+        var dict: [String: String] = [:]
+        if !text.isEmpty,
+           let data = text.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data),
+           let parsed = obj as? [String: String] {
+            dict = parsed
+        }
+        let info = dict["client_info"] ?? dict["clientInfo"] ?? ""
+        let ua = dict["user_agent"] ?? dict["userAgent"] ?? ""
+        return [
+            "client_info": info.isEmpty ? defaultModernClientInfo : info,
+            "user_agent": ua.isEmpty ? defaultModernUserAgent : ua
+        ]
+    }
 
     /// 当前实际生效的设备指纹覆盖字典。
-    /// - useModernClientInfo 开：返回内置新版指纹（透镜，不改底层 anisetteOverrides），
-    ///   关掉开关立刻恢复用户从节点同步 / 手动编辑的值，状态不会漂移。
+    /// - useModernClientInfo 开：返回新版指纹（内置默认或用户自定义，透镜，不改底层 anisetteOverrides），
+    ///   关掉开关立刻恢复用户从节点同步 / 手动编辑的值，两份互不污染。
     /// - 只在「请求链路 + 界面预览」使用；编辑、同步、清除仍直接操作底层 anisetteOverrides。
     static func effectiveOverrideDictionary(_ settings: Settings) -> [String: String] {
         if settings.useModernClientInfo {
-            return ["client_info": modernClientInfo, "user_agent": modernUserAgent]
+            return modernOverrideDictionary(settings)
         }
         return overrideDictionary(settings)
+    }
+
+    /// 用户是否已自定义过新版设备信息（用于界面显示「默认 / 自定义」与恢复默认按钮）。
+    static func isModernCustomized(_ settings: Settings) -> Bool {
+        !settings.modernClientInfoOverrides.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// 从覆盖里取出 User-Agent（用于 SideSign 发往 Apple 的请求）
@@ -630,6 +659,24 @@ final class AnisetteService {
 
     static func clientInfoPreview(from settings: Settings) -> String? {
         let dict = effectiveOverrideDictionary(settings)
+        return dict["client_info"] ?? dict["clientInfo"]
+    }
+
+    /// 新版设备信息（内置默认或用户自定义）的 clientInfo，供界面单独显示，
+    /// 不受开关状态影响——开关关着也能看到「打开后会用哪份」。
+    static func modernClientInfoPreview(from settings: Settings) -> String {
+        modernOverrideDictionary(settings)["client_info"] ?? defaultModernClientInfo
+    }
+
+    /// 新版设备信息当前生效的 User-Agent，供界面单独显示。
+    static func modernUserAgentPreview(from settings: Settings) -> String {
+        modernOverrideDictionary(settings)["user_agent"] ?? defaultModernUserAgent
+    }
+
+    /// 节点同步那份的 clientInfo（独立于新版那份），
+    /// 供「已同步客户端信息」卡片显示，避免开关打开时与下方新版内容串台。
+    static func syncedClientInfoPreview(from settings: Settings) -> String? {
+        let dict = overrideDictionary(settings)
         return dict["client_info"] ?? dict["clientInfo"]
     }
 

@@ -223,6 +223,11 @@ struct Settings: Codable {
     /// 一份已知可用的新版指纹（client_info + UA 一起换，保持指纹一致）。默认关，
     /// 老配置缺字段自动落 false，零回归。开/关都会换指纹，需重新登录一次。
     var useModernClientInfo: Bool = false
+    /// 用户自定义的「新版设备信息」（JSON：client_info + user_agent）。
+    /// 空 = 用内置默认（iLoader 对齐的 MacBookPro17,1 / macOS 27.2.1）。
+    /// 仅当 useModernClientInfo 打开时生效；与 anisetteOverrides（节点同步那份）完全独立，
+    /// 关掉开关立即恢复节点那份，互不污染。老配置缺字段自动落空，零回归。
+    var modernClientInfoOverrides: String = ""
     /// 最近一次客户端信息的同步来源服务器地址（用于在界面右侧显示接口名）
     var clientInfoSource: String = ""
     /// 该来源同步时记下的 overrides 快照，本地被改过后可判定为「不一致」
@@ -314,6 +319,7 @@ struct Settings: Codable {
         pinnedAnisetteServer = try c.decodeIfPresent(String.self, forKey: .pinnedAnisetteServer) ?? ""
         anisetteOverrides = try c.decodeIfPresent(String.self, forKey: .anisetteOverrides) ?? ""
         useModernClientInfo = try c.decodeIfPresent(Bool.self, forKey: .useModernClientInfo) ?? false
+        modernClientInfoOverrides = try c.decodeIfPresent(String.self, forKey: .modernClientInfoOverrides) ?? ""
         clientInfoSource = try c.decodeIfPresent(String.self, forKey: .clientInfoSource) ?? ""
         clientInfoSourceJSON = try c.decodeIfPresent(String.self, forKey: .clientInfoSourceJSON) ?? ""
         xcodeVersion = try c.decodeIfPresent(String.self, forKey: .xcodeVersion) ?? "26.0 (26A242)"
