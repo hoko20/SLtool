@@ -392,7 +392,7 @@ final class AnisetteService {
 
     /// 判断是否为服务端 5xx 故障（节点临时不可用，应切换节点而非同节点重试）。
     private static func isServerFailure(_ error: Error) -> Bool {
-        if let anisetteError = error as? AnisetteError,
+        if let anisetteError = error as? SideSign.AnisetteError,
            case .badServerResponse(let code, _) = anisetteError,
            code >= 500 && code < 600 {
             return true
@@ -690,7 +690,7 @@ final class AnisetteService {
         }
         // 节点临时故障（502 Bad Gateway / 503 / 504）：对齐 SideStore，
         // 5xx 是服务端短暂不可用，换一台节点通常立刻恢复，必须当作可重试。
-        if let anisetteError = error as? AnisetteError,
+        if let anisetteError = error as? SideSign.AnisetteError,
            case .badServerResponse(let code, _) = anisetteError,
            code >= 500 && code < 600 {
             return true
