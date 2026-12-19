@@ -19,28 +19,35 @@ private func slDockTrace(_ body: String) {
     try? out.write(toFile: path, atomically: true, encoding: .utf8)
 }
 
-/// dock 的原生 pan 手势代理。
-/// 关键：dock 是挂在 window 上的独立层，绝不能让它和下面列表的滚动手势同时识别 ——
-/// 一旦并存，拖 dock 边缘时列表会跟着滚，表现就是「只能拖图标中间，拖别处在滑列表」。
-/// dock 内部 SwiftUI Button 的手势仍允许并存，保证轻点能落到按钮上。
-private final class SLDockPanDelegate: NSObject, UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        // 列表 / 页面的滚动 pan 一律拒绝并存：拖 dock 时下面的 app 列表必须静止。
-        if let otherPan = other as? UIPanGestureRecognizer, otherPan.view is UIScrollView {
-            return false
+/// 承载 dock 的原生容器：在 UIKit 层 override hitTest，保证快捷栏矩形内的触摸
+/// 绝不被下层视图抢走。
+///
+/// 根因：`UIHostingController.view` 的 hitTest 依赖 SwiftUI 内容，SwiftUI 的
+/// `.background` 圆角矩形和图标之间的间隙**不参与命中**，返回 nil。window 于是
+/// 把触摸交给下层的 App 卡片 —— 表现就是「点 dock 却弹出下层 App 的长按菜单」，
+/// 同时下层列表的滚动 pan 抢走手势，dock 自己反而拖不动。
+/// 这里在 UIKit 层兜底：矩形内先让 SwiftUI 按钮命中，命中不到就返回容器自己
+/// 把触摸吞掉，绝不返回 nil 穿透；矩形外照常返回 nil，不影响列表点击。
+private final class SLDockContainerView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01,
+              bounds.contains(point) else { return nil }
+        // 先让 SwiftUI 子视图（图标按钮 / peek 耳朵 / contextMenu）命中。
+        if let hit = super.hitTest(point, with: event), hit !== self {
+            return hit
         }
-        return true
+        // SwiftUI 在背景、间隙处没有内容 → 吞掉触摸，防止穿透到下层列表。
+        return self
     }
 }
 
 /// 多任务快捷栏（对应 LiveContainer 的 MultitaskDockManager / MultitaskDockView）。
 ///
-/// 这里严格按上游实现：不另建 UIWindow，而是把 hostingController.view 直接加到
-/// 当前前台 UIWindow 上。之前用「新建透明窗口 + 不 makeKeyAndVisible」的方式，
-/// iOS 不会稳定地把根视图渲染出来，表现就是图标完全不显示；而且 hitFrame 用的是
-/// 屏幕坐标，UIKit 传入的是视图自身坐标，点整个栏都收不到事件。
-/// 直接挂到 keyWindow 后，视图本身就是 74pt 宽的条，命中区域天然正确。
+/// 不另建 UIWindow：hostingController.view 装进 SLDockContainerView（override
+/// hitTest 防触摸穿透），再把容器加到前台 UIWindow。之前用「新建透明窗口」的方式
+/// iOS 不稳定渲染；后来直接把 hosting.view 挂 window，SwiftUI 背景不参与命中导致
+/// 点间隙穿透到下层 App 卡片。现在容器在 UIKit 层兜底，手势全部走 SwiftUI
+/// DragGesture（对齐 LC），与图标点击共存于同一套手势系统。
 @MainActor
 final class SLMultitaskDock: NSObject, ObservableObject {
 
@@ -68,11 +75,8 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         static let spacing: CGFloat = 8
         static let verticalPadding: CGFloat = 18
         static let edgeInset: CGFloat = 4
-        /// 松手时向外甩的速度阈值（pt/s）：超过且已贴边才隐藏；慢慢拖到边缘只吸附。
-        static let hideVelocity: CGFloat = 320
         /// 隐藏态从 peek 向内滑唤出的位移阈值。
         static let revealThreshold: CGFloat = 18
-        static let revealVelocity: CGFloat = 300
     }
 
     @Published private(set) var apps: [Entry] = []
@@ -104,7 +108,7 @@ final class SLMultitaskDock: NSObject, ObservableObject {
     /// 收起到屏幕边缘（对齐 LC hideDockToSide），只留 peek 小条。
     func hideDock() {
         guard !isDockHidden else { return }
-        dockOriginY = hosting?.view.frame.midY
+        dockOriginY = container?.frame.midY
         isDockHidden = true
         haptic(.medium)
         animateLayout()
@@ -127,6 +131,9 @@ final class SLMultitaskDock: NSObject, ObservableObject {
 
     /// 这里只是「当前主窗口」的弱引用，不再创建独立窗口。
     private weak var window: UIWindow?
+    /// 原生容器：承载 hosting.view，override hitTest 防止触摸穿透到下层列表。
+    /// 所有 frame / transform / 手势都作用在它上面，hosting.view 只填满容器。
+    private var container: SLDockContainerView?
     private var hosting: UIHostingController<AnyView>?
     // 不做轮询判死：上游 MultitaskDockView 没有 getpgid/kill 轮询，图标生命周期
     // 完全由 launcher.onTerminated（进程真退出的权威回调）驱动。0.6.156 日志证明
@@ -185,7 +192,7 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         }
         launcher.bringToFront()
         // 快捷栏固定在 window 层，切窗口后要保持它在最上面，避免被刚抬起的窗口盖住
-        if let view = hosting?.view {
+        if let view = container {
             view.superview?.bringSubviewToFront(view)
         }
     }
@@ -234,12 +241,9 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         return reclaimed
     }
 
-    /// 原生 pan 手势：显示态 2D 跟手拖动；松手时对齐 LiveContainer 的边缘交互 ——
-    /// 甩出屏幕边缘即隐藏、向内拖从边缘唤出、拖过中线换侧吸附、贴边时归位。
-    /// 全程直接改 frame/transform（GPU 合成），不经过 SwiftUI 布局回环。
-    private var panStartFrame: CGRect?
-    private var panGestureInstalled = false
-    private let panDelegate = SLDockPanDelegate()
+    // 拖动状态：由 SwiftUI DragGesture（对齐 LC MultitaskDockSwiftView）驱动，
+    // 位移直接映射到底层容器 frame，跟手、不经过 SwiftUI 布局回环。
+    private var dragStartFrame: CGRect?
 
     /// 把 origin 夹在窗口安全区内，保证快捷栏不会被拖出屏幕。
     private func clampedOrigin(_ origin: CGPoint,
@@ -254,130 +258,110 @@ final class SLMultitaskDock: NSObject, ObservableObject {
                        y: min(maxY, max(minY, origin.y)))
     }
 
-    @objc private func handleDockPan(_ gesture: UIPanGestureRecognizer) {
-        guard let view = hosting?.view, let window else { return }
-        // 隐藏态：dock 只露边缘一条 peek。这里只允许横向往内拖唤出，跟手预览。
+    /// 拖动开始（SwiftUI DragGesture.onChanged 首帧调用）：记录起始 frame。
+    /// 对齐 LC：位移直接映射到容器 frame，跟手、不经过 SwiftUI 布局回环。
+    func beginDrag() {
+        guard let view = container, dragStartFrame == nil else { return }
+        view.transform = .identity
+        dragStartFrame = view.frame
+        view.superview?.bringSubviewToFront(view)
+    }
+
+    /// 拖动中：按累计位移摆放容器。隐藏态只允许横向往内拖预览，显示态 2D 自由拖动。
+    func updateDrag(translation: CGSize) {
+        guard let view = container, let window, let base = dragStartFrame else { return }
         if isDockHidden {
-            switch gesture.state {
-            case .changed:
-                let delta = gesture.translation(in: window)
-                // 右侧只认负向（往左拖），左侧只认正向（往右拖），朝内才跟手
-                let inward = isOnRight ? min(0, delta.x) : max(0, delta.x)
-                view.transform = CGAffineTransform(translationX: inward, y: 0)
-            case .ended, .cancelled, .failed:
-                let delta = gesture.translation(in: window)
-                let inward = isOnRight ? -delta.x : delta.x
-                view.transform = .identity
-                if inward > Metrics.revealThreshold {
-                    revealDock()
-                } else {
-                    // 没达阈值就弹回隐藏位
-                    layout()
-                }
-            default:
-                break
+            // 右侧只认负向（往左拖）、左侧只认正向（往右拖），朝内才跟手。
+            let inward = isOnRight ? min(0, translation.width) : max(0, translation.width)
+            var frame = base
+            frame.origin.x += inward
+            view.frame = frame
+            return
+        }
+        let target = CGPoint(x: base.origin.x + translation.width,
+                             y: base.origin.y + translation.height)
+        let origin = clampedOrigin(target, size: base.size,
+                                   in: window.bounds, safe: window.safeAreaInsets)
+        view.frame = CGRect(origin: origin, size: base.size)
+    }
+
+    /// 拖动结束：对齐 LC 的边缘交互判定（甩出边缘隐藏 / 向内唤出 / 过中线换边 / 纵向归位）。
+    func endDrag(translation: CGSize, predicted: CGSize) {
+        guard let view = container, let window, let base = dragStartFrame else { return }
+        dragStartFrame = nil
+        let screen = window.bounds
+
+        // 隐藏态：往内拖过阈值或带明显惯性即唤出，否则弹回隐藏位。
+        if isDockHidden {
+            let inward = isOnRight ? -translation.width : translation.width
+            let inwardP = isOnRight ? -predicted.width : predicted.width
+            if inward > Metrics.revealThreshold || inwardP > Metrics.revealThreshold * 2 {
+                revealDock()
+            } else {
+                layout()
             }
             return
         }
 
-        // 显示态：2D 自由拖动（同旧逻辑）
-        switch gesture.state {
-        case .began:
-            view.transform = .identity
-            panStartFrame = view.frame
-            view.superview?.bringSubviewToFront(view)
-        case .changed:
-            guard let base = panStartFrame else { return }
-            // translation(in: window) 是稳定的窗口坐标，视图自己移动不会反馈成新位移
-            let delta = gesture.translation(in: window)
-            let target = CGPoint(x: base.origin.x + delta.x,
-                                 y: base.origin.y + delta.y)
-            let origin = clampedOrigin(target,
-                                       size: base.size,
-                                       in: window.bounds,
-                                       safe: window.safeAreaInsets)
-            // 拖动过程只改 transform（GPU 合成，不触发布局/重绘），
-            // 直接改 frame 会让里面的 SwiftUI 内容每次事件都重新布局，看起来有延迟。
-            view.transform = CGAffineTransform(translationX: origin.x - base.origin.x,
-                                               y: origin.y - base.origin.y)
-        case .ended, .cancelled, .failed:
-            guard let base = panStartFrame else { return }
-            let delta = gesture.translation(in: window)
-            let velocity = gesture.velocity(in: window)
-            panStartFrame = nil
+        // 显示态：先把 transform 清掉，用 frame 记录拖动落点再由 layout 归位。
+        view.transform = .identity
 
-            let screen = window.bounds
-            let cleared = gesture.state != .ended
-            view.transform = .identity
-
-            if cleared {
-                view.frame = base
-                layout()
-                return
-            }
-
-            // 判定边缘交互（对齐 LC handleSwipeToHideOrShowGesture / isPositionChangeGesture）。
-            // 1) 朝当前所在侧的屏幕外方向横甩 → 隐藏（位移或速度任一达标）。
-            //    不要求起点已经贴边：从屏幕中间往边缘甩也能收起，和 LC 一致。
-            let onRight = base.midX > screen.width / 2
-            let outward = onRight ? delta.x : -delta.x       // 朝屏幕外的位移
-            let outwardV = onRight ? velocity.x : -velocity.x
-            if outward > 55 || (outward > 12 && outwardV > Metrics.hideVelocity) {
-                isOnRight = onRight
-                hideDock()
-                return
-            }
-
-            // 2) 拖过屏幕中线 → 换侧（LC isPositionChangeGesture）
-            let dragged = base.origin.x + delta.x
-            let crossed = onRight
-                ? dragged + base.width < screen.width / 2
-                : dragged > screen.width / 2
-            isOnRight = crossed ? !onRight : onRight
-
-            // 3) 纵向位置落到当前落点，其余交给 layout 归位到边缘
-            let proposedY = base.origin.y + delta.y
-            let minY = 8 + window.safeAreaInsets.top
-            let maxY = max(minY, screen.height - base.height - 8 - window.safeAreaInsets.bottom)
-            dockOriginY = min(maxY, max(minY, proposedY)) + base.height / 2
-            haptic()
-            animateLayout()
-        default:
-            break
+        // 1) 朝当前所在侧屏幕外甩 → 隐藏（LC handleSwipeToHideOrShowGesture）。
+        //    实际位移或预测落点任一超出阈值即可，不要求起点贴边。
+        let onRight = base.midX > screen.width / 2
+        let outward = onRight ? translation.width : -translation.width
+        let outwardP = onRight ? predicted.width : -predicted.width
+        if outward > 55 || outwardP > 90 {
+            isOnRight = onRight
+            hideDock()
+            return
         }
+
+        // 2) 拖过屏幕中线 → 换侧（LC isPositionChangeGesture）
+        let dragged = base.origin.x + translation.width
+        let crossed = onRight
+            ? dragged + base.width < screen.width / 2
+            : dragged > screen.width / 2
+        isOnRight = crossed ? !onRight : onRight
+
+        // 3) 纵向位置落到当前落点，其余交给 layout 归位到边缘
+        let proposedY = base.origin.y + translation.height
+        let minY = 8 + window.safeAreaInsets.top
+        let maxY = max(minY, screen.height - base.height - 8 - window.safeAreaInsets.bottom)
+        dockOriginY = min(maxY, max(minY, proposedY)) + base.height / 2
+        haptic()
+        animateLayout()
     }
 
     /// 把快捷栏视图挂到主窗口。与上游 MultitaskDockManager.showDock 一致。
     private func ensureDockView() {
+        if container == nil {
+            let c = SLDockContainerView()
+            c.backgroundColor = .clear
+            container = c
+        }
+        guard let container else { return }
+
         if hosting == nil {
             let controller = UIHostingController(
                 rootView: AnyView(SLMultitaskDockView().environmentObject(self))
             )
             controller.view.backgroundColor = .clear
+            // hosting.view 只负责渲染，填满容器；触摸命中交给容器 override hitTest 兜底。
+            controller.view.frame = container.bounds
+            controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(controller.view)
             hosting = controller
         }
-        guard let view = hosting?.view else { return }
 
-        if !panGestureInstalled {
-            // cancelsTouchesInView = false：拖动时仍允许里面的按钮收到点击；
-            // pan 只有在明显移动后才接管，轻点图标不会误触发拖动。
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDockPan(_:)))
-            // 允许与列表滚动手势并存：dock 压在可滚动列表上时，两个 pan 不再互相
-            // 等待对方失败，拖动跟手、不卡顿。
-            pan.delegate = panDelegate
-            // 保留 touch 传给内部 SwiftUI 按钮：轻点箭头按钮时 pan 未达位移阈值不会
-            // 识别，按钮照常收到点击（这才是「箭头点不动」的正解，不能用 cancels 吞掉）。
-            // 列表滑动由 gestureRecognizer(_:shouldRecognizeSimultaneouslyWith:) 单独拒绝。
-            pan.cancelsTouchesInView = false
-            pan.delaysTouchesBegan = false
-            view.addGestureRecognizer(pan)
-            panGestureInstalled = true
-        }
+        // 拖动改由 SwiftUI DragGesture 驱动（对齐 LC MultitaskDockSwiftView），
+        // 不再挂原生 UIPanGestureRecognizer——原生 pan 与 SwiftUI Button 混用正是
+        // 「点图标穿透到下层 App / 拖不动」的根因。
 
         // 关键：不要每次都重新找 keyWindow。定位权限弹窗 / 系统 alert 会成为临时
         // keyWindow，若此时 layout 被触发，dock 会被移过去；弹窗消失后 dock 一起消失
         // （「打开后几秒图标就没了」正是这个）。已挂好且原 window 仍在就固定不动。
-        if let current = window, view.superview === current,
+        if let current = window, container.superview === current,
            UIApplication.shared.windows.contains(current) {
             return
         }
@@ -391,8 +375,8 @@ final class SLMultitaskDock: NSObject, ObservableObject {
             ?? scene?.windows.first
             ?? UIApplication.shared.windows.first(where: { $0.isKeyWindow })
         guard let key else { return }
-        if view.superview !== key {
-            key.addSubview(view)
+        if container.superview !== key {
+            key.addSubview(container)
         }
         window = key
     }
@@ -400,11 +384,11 @@ final class SLMultitaskDock: NSObject, ObservableObject {
     /// 重新计算窗口尺寸/位置。没有窗口时（全部关闭）直接隐藏。
     func layout() {
         ensureDockView()
-        guard let hosting, let window else { return }
-        hosting.view.transform = .identity
+        guard let container, let window else { return }
+        container.transform = .identity
         let screen = window.bounds
         let safe = window.safeAreaInsets
-        hosting.view.isHidden = apps.isEmpty
+        container.isHidden = apps.isEmpty
 
         // 隐藏态：只留边缘一条 peek「耳朵」，尺寸固定、贴当前侧、纵向居中。
         if isDockHidden {
@@ -416,8 +400,8 @@ final class SLMultitaskDock: NSObject, ObservableObject {
             let minY = safe.top + 8
             let maxY = max(minY, screen.height - size.height - safe.bottom - 8)
             let y = min(maxY, max(minY, midY - size.height / 2))
-            hosting.view.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
-            hosting.view.superview?.bringSubviewToFront(hosting.view)
+            container.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+            container.superview?.bringSubviewToFront(container)
             return
         }
 
@@ -441,10 +425,10 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         let maxY = max(minY, screen.height - height - safe.bottom - 8)
         let y = min(maxY, max(minY, midY - height / 2))
         dockOriginY = y + height / 2
-        hosting.view.frame = CGRect(x: x, y: y, width: width, height: height)
+        container.frame = CGRect(x: x, y: y, width: width, height: height)
         // 必须压在 guest 虚拟窗口之上；keyWindow.addSubview 默认已在 rootVC 之上，
         // 这里再抬一次，避免某些 SwiftUI 重建把 dock 盖回去。
-        hosting.view.superview?.bringSubviewToFront(hosting.view)
+        container.superview?.bringSubviewToFront(container)
     }
 
 }
@@ -462,6 +446,28 @@ struct SLMultitaskDockView: View {
                 expandedBody
             }
         }
+        // 对齐 LC MultitaskDockSwiftView：拖动用 SwiftUI DragGesture，
+        // 与内部 Button 点击同属一套手势系统，轻点（<5pt）不会触发拖动，
+        // 拖动超过阈值才接管——从根上消除原生 pan 抢点击/穿透的问题。
+        .contentShape(Rectangle())
+        // 用 simultaneousGesture 而非 gesture：后者会压制子 Button 的点击，
+        // 导致点图标没反应（看起来像穿透）。simultaneous 让点击与拖动各走各的，
+        // Button 的 tap 底层 recognizer 在位移超阈值时会自行 fail，拖动照常接管。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 5)
+                .onChanged { value in
+                    dock.beginDrag()
+                    dock.updateDrag(translation: value.translation)
+                }
+                .onEnded { value in
+                    // predictedEndLocation 各 iOS 版本都有，用它算预测位移做甩动判定。
+                    let predicted = CGSize(
+                        width: value.predictedEndLocation.x - value.startLocation.x,
+                        height: value.predictedEndLocation.y - value.startLocation.y
+                    )
+                    dock.endDrag(translation: value.translation, predicted: predicted)
+                }
+        )
         .animation(.easeInOut(duration: 0.22), value: dock.isDockHidden)
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: dock.isCollapsed)
     }
