@@ -241,96 +241,154 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         return reclaimed
     }
 
-    // 拖动状态：由 SwiftUI DragGesture（对齐 LC MultitaskDockSwiftView）驱动，
-    // 位移直接映射到底层容器 frame，跟手、不经过 SwiftUI 布局回环。
+    // 拖动起点 frame：由 SwiftUI DragGesture onChanged 首帧记录，仅用于
+    // 落位决策与计算 offset 动画目标；跟手阶段不改 frame（见 SLMultitaskDockView）。
     private var dragStartFrame: CGRect?
+    /// isDragging + dragSeq：区分每次拖动的「首帧」。onEnded 到 commitDrag 之间
+    /// 有 0.34s 动画窗口，若用户快速再次拖动，必须让新拖动重置起点、并让旧的
+    /// 延迟 commit 因代次不符被丢弃，否则新拖动会用旧起点、旧落点覆盖新位置。
+    private var isDragging = false
+    private var dragSeq: UInt = 0
 
-    /// 把 origin 夹在窗口安全区内，保证快捷栏不会被拖出屏幕。
-    private func clampedOrigin(_ origin: CGPoint,
-                               size: CGSize,
-                               in screen: CGRect,
-                               safe: UIEdgeInsets) -> CGPoint {
-        let minX = 4 + safe.left
-        let maxX = max(minX, screen.width - size.width - 4 - safe.right)
-        let minY = 8 + safe.top
-        let maxY = max(minY, screen.height - size.height - 8 - safe.bottom)
-        return CGPoint(x: min(maxX, max(minX, origin.x)),
-                       y: min(maxY, max(minY, origin.y)))
+    /// 拖动落位决策。SwiftUI 只把 .offset 动画到 animatedOffset，动画结束再
+    /// commitDrag 写真实 frame —— 视觉连续、手势坐标系不漂，消除抖动。
+    struct DragDecision {
+        var targetFrame: CGRect
+        var animatedOffset: CGSize
+        /// 隐藏/唤出时尺寸突变（76 ↔ 26），offset 动画反而跳变，直接落位交给
+        /// SwiftUI 的 `.animation(value: isDockHidden)` 过渡。
+        var commitImmediately: Bool
     }
 
-    /// 拖动开始（SwiftUI DragGesture.onChanged 首帧调用）：记录起始 frame。
-    /// 对齐 LC：位移直接映射到容器 frame，跟手、不经过 SwiftUI 布局回环。
+    /// onChanged 首帧记录起始 frame；跟手位移由 SwiftUI .offset 承担，
+    /// 绝不在 onChanged 里改 container.frame —— 手势挂在这个 frame 里的
+    /// SwiftUI 视图上，改 frame 会让手势参考系漂移，形成「改 frame → translation
+    /// 跳变 → 再改 frame」的反馈回路，表现就是拖动时持续抖动闪。
     func beginDrag() {
-        guard let view = container, dragStartFrame == nil else { return }
-        view.transform = .identity
+        guard !isDragging, let view = container else { return }
+        isDragging = true
+        dragSeq &+= 1
         dragStartFrame = view.frame
         view.superview?.bringSubviewToFront(view)
     }
 
-    /// 拖动中：按累计位移摆放容器。隐藏态只允许横向往内拖预览，显示态 2D 自由拖动。
-    func updateDrag(translation: CGSize) {
-        guard let view = container, let window, let base = dragStartFrame else { return }
-        if isDockHidden {
-            // 右侧只认负向（往左拖）、左侧只认正向（往右拖），朝内才跟手。
-            let inward = isOnRight ? min(0, translation.width) : max(0, translation.width)
-            var frame = base
-            frame.origin.x += inward
-            view.frame = frame
-            return
+    /// 当前拖动代次：onEnded 时捕获，延迟 commit 时校验，防止旧落点覆盖新拖动。
+    func currentDragSeq() -> UInt { dragSeq }
+
+    /// 隐藏态只允许横向朝内跟手，避免反向拖时 peek 跑出屏幕。
+    func dragTranslation(_ t: CGSize) -> CGSize {
+        guard isDockHidden else { return t }
+        let inward = isOnRight ? min(0, t.width) : max(0, t.width)
+        return CGSize(width: inward, height: 0)
+    }
+
+    /// 计算 dock 目标 frame（隐藏 peek 或显示态），midY 为纵向中心。
+    /// layout 与拖动落位共用同一套尺寸计算，避免两处算法漂移。
+    private func frame(isHidden: Bool, midY: CGFloat,
+                       in screen: CGRect, safe: UIEdgeInsets) -> CGRect {
+        if isHidden {
+            let size = CGSize(width: Metrics.peekWidth, height: Metrics.peekHeight)
+            let x = isOnRight ? screen.width - size.width - safe.right : safe.left
+            let minY = safe.top + 8
+            let maxY = max(minY, screen.height - size.height - safe.bottom - 8)
+            return CGRect(x: x, y: min(maxY, max(minY, midY - size.height / 2)),
+                          width: size.width, height: size.height)
         }
-        let target = CGPoint(x: base.origin.x + translation.width,
-                             y: base.origin.y + translation.height)
-        let origin = clampedOrigin(target, size: base.size,
-                                   in: window.bounds, safe: window.safeAreaInsets)
-        view.frame = CGRect(origin: origin, size: base.size)
+        let iconCount = isCollapsed ? 0 : apps.count
+        let buttons = isCollapsed ? 2 : 3
+        let height = Metrics.verticalPadding + CGFloat(buttons) * Metrics.button
+            + CGFloat(max(0, buttons + iconCount - 1)) * Metrics.spacing
+            + CGFloat(iconCount) * Metrics.icon
+        let width = Metrics.expandedWidth
+        let x = isOnRight
+            ? screen.width - width - Metrics.edgeInset - safe.right
+            : Metrics.edgeInset + safe.left
+        let minY = safe.top + 8
+        let maxY = max(minY, screen.height - height - safe.bottom - 8)
+        return CGRect(x: x, y: min(maxY, max(minY, midY - height / 2)),
+                      width: width, height: height)
     }
 
     /// 拖动结束：对齐 LC 的边缘交互判定（甩出边缘隐藏 / 向内唤出 / 过中线换边 / 纵向归位）。
-    func endDrag(translation: CGSize, predicted: CGSize) {
-        guard let view = container, let window, let base = dragStartFrame else { return }
-        dragStartFrame = nil
+    /// 只改状态并返回目标 frame，不写 container.frame、不触发 layout。
+    func resolveDrag(translation: CGSize, predicted: CGSize) -> DragDecision {
+        // 拖动已结束（手指抬起）：允许下一次 beginDrag 重置起点。
+        isDragging = false
+        guard let window, let base = dragStartFrame else {
+            dragStartFrame = nil
+            return DragDecision(targetFrame: container?.frame ?? .zero,
+                                animatedOffset: .zero, commitImmediately: true)
+        }
         let screen = window.bounds
+        let safe = window.safeAreaInsets
 
         // 隐藏态：往内拖过阈值或带明显惯性即唤出，否则弹回隐藏位。
         if isDockHidden {
-            let inward = isOnRight ? -translation.width : translation.width
-            let inwardP = isOnRight ? -predicted.width : predicted.width
+            let inward = isOnRight ? max(0, -translation.width) : max(0, translation.width)
+            let inwardP = isOnRight ? max(0, -predicted.width) : max(0, predicted.width)
             if inward > Metrics.revealThreshold || inwardP > Metrics.revealThreshold * 2 {
-                revealDock()
-            } else {
-                layout()
+                isDockHidden = false
+                haptic(.light)
             }
-            return
+            let target = frame(isHidden: isDockHidden, midY: base.midY,
+                               in: screen, safe: safe)
+            return DragDecision(targetFrame: target,
+                                animatedOffset: CGSize(width: target.origin.x - base.origin.x,
+                                                       height: target.origin.y - base.origin.y),
+                                commitImmediately: true)
         }
 
-        // 显示态：先把 transform 清掉，用 frame 记录拖动落点再由 layout 归位。
-        view.transform = .identity
-
         // 1) 朝当前所在侧屏幕外甩 → 隐藏（LC handleSwipeToHideOrShowGesture）。
-        //    实际位移或预测落点任一超出阈值即可，不要求起点贴边。
         let onRight = base.midX > screen.width / 2
         let outward = onRight ? translation.width : -translation.width
         let outwardP = onRight ? predicted.width : -predicted.width
         if outward > 55 || outwardP > 90 {
             isOnRight = onRight
-            hideDock()
-            return
+            isDockHidden = true
+            haptic(.medium)
+            let target = frame(isHidden: true, midY: base.midY, in: screen, safe: safe)
+            return DragDecision(targetFrame: target, animatedOffset: .zero,
+                                commitImmediately: true)
         }
 
-        // 2) 拖过屏幕中线 → 换侧（LC isPositionChangeGesture）
-        let dragged = base.origin.x + translation.width
-        let crossed = onRight
-            ? dragged + base.width < screen.width / 2
-            : dragged > screen.width / 2
-        isOnRight = crossed ? !onRight : onRight
+        // 2) 拖过屏幕中线 → 换侧。**对齐 LC isPositionChangeGesture**：
+        //    a. 横向位移必须占主导，纯上下拖动不换边（原来没这个门闩，纵向拖
+        //       带一点横向抖动就换边，视觉上就是「上下拖乱跳」）；
+        //    b. 只比 origin.x，不再加 base.width —— 旧代码要求「整个 dock 右边缘
+        //       过中线」，等于比 LC 多拖一整个 dock 宽度（76pt），这就是
+        //       「往左拖始终拖不过去、松手弹回右边」的直接原因。
+        let horizontal = abs(translation.width)
+        let vertical = abs(translation.height)
+        var crossed = false
+        if horizontal > vertical {
+            let draggedX = base.origin.x + translation.width
+            crossed = onRight
+                ? draggedX < screen.width / 2
+                : draggedX + base.width > screen.width / 2
+        }
+        if crossed { isOnRight = !onRight }
 
-        // 3) 纵向位置落到当前落点，其余交给 layout 归位到边缘
-        let proposedY = base.origin.y + translation.height
-        let minY = 8 + window.safeAreaInsets.top
-        let maxY = max(minY, screen.height - base.height - 8 - window.safeAreaInsets.bottom)
-        dockOriginY = min(maxY, max(minY, proposedY)) + base.height / 2
+        // 3) 纵向落到当前落点，clamp 到安全区后写回 dockOriginY 保持。
+        let proposedMidY = base.origin.y + translation.height + base.height / 2
+        let target = frame(isHidden: false, midY: proposedMidY, in: screen, safe: safe)
+        dockOriginY = target.midY
         haptic()
-        animateLayout()
+        return DragDecision(targetFrame: target,
+                            animatedOffset: CGSize(width: target.origin.x - base.origin.x,
+                                                   height: target.origin.y - base.origin.y),
+                            commitImmediately: false)
+    }
+
+    /// SwiftUI offset 动画结束后写入真实 frame，并清掉拖动起点。
+    /// - Parameter seq: onEnded 时捕获的代次；若期间已开启新拖动则丢弃本次落位，
+    ///   避免旧的延迟 commit 把新拖动的位置覆盖掉。
+    func commitDrag(frame: CGRect, seq: UInt? = nil) {
+        if let seq, seq != dragSeq { return }
+        guard let container else { dragStartFrame = nil; return }
+        container.transform = .identity
+        container.frame = frame
+        container.superview?.bringSubviewToFront(container)
+        dragStartFrame = nil
     }
 
     /// 把快捷栏视图挂到主窗口。与上游 MultitaskDockManager.showDock 一致。
@@ -390,42 +448,11 @@ final class SLMultitaskDock: NSObject, ObservableObject {
         let safe = window.safeAreaInsets
         container.isHidden = apps.isEmpty
 
-        // 隐藏态：只留边缘一条 peek「耳朵」，尺寸固定、贴当前侧、纵向居中。
-        if isDockHidden {
-            let size = CGSize(width: Metrics.peekWidth, height: Metrics.peekHeight)
-            let x = isOnRight
-                ? screen.width - size.width - safe.right
-                : safe.left
-            let midY = dockOriginY ?? (screen.height - safe.top - safe.bottom) / 2
-            let minY = safe.top + 8
-            let maxY = max(minY, screen.height - size.height - safe.bottom - 8)
-            let y = min(maxY, max(minY, midY - size.height / 2))
-            container.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
-            container.superview?.bringSubviewToFront(container)
-            return
-        }
-
-        // 显示态：吸附到当前停靠侧（对齐 LC calculateTargetX —— 永远贴边、
-        // 不悬在屏幕中间），纵向位置沿用用户上次拖动落点。
-        let icon = Metrics.icon
-        let button = Metrics.button
-        let spacing = Metrics.spacing
-        let iconCount = isCollapsed ? 0 : apps.count
-        // 展开态：全部收起 + 隐藏到边缘 + 折叠 = 3 个按钮；折叠态：隐藏 + 展开 = 2 个。
-        let buttons = isCollapsed ? 2 : 3
-        let height = Metrics.verticalPadding + CGFloat(buttons) * button
-            + CGFloat(max(0, buttons + iconCount - 1)) * spacing
-            + CGFloat(iconCount) * icon
-        let width = Metrics.expandedWidth
-        let x = isOnRight
-            ? screen.width - width - Metrics.edgeInset - safe.right
-            : Metrics.edgeInset + safe.left
         let midY = dockOriginY ?? (screen.height - safe.top - safe.bottom) / 2
-        let minY = safe.top + 8
-        let maxY = max(minY, screen.height - height - safe.bottom - 8)
-        let y = min(maxY, max(minY, midY - height / 2))
-        dockOriginY = y + height / 2
-        container.frame = CGRect(x: x, y: y, width: width, height: height)
+        // 与拖动落位共用同一套尺寸计算：隐藏 peek / 显示态分别摆到当前侧边缘，
+        // 纵向沿用用户上次落点，clamp 到安全区。
+        container.frame = frame(isHidden: isDockHidden, midY: midY,
+                                in: screen, safe: safe)
         // 必须压在 guest 虚拟窗口之上；keyWindow.addSubview 默认已在 rootVC 之上，
         // 这里再抬一次，避免某些 SwiftUI 重建把 dock 盖回去。
         container.superview?.bringSubviewToFront(container)
@@ -438,6 +465,13 @@ final class SLMultitaskDock: NSObject, ObservableObject {
 struct SLMultitaskDockView: View {
     @EnvironmentObject private var dock: SLMultitaskDock
 
+    /// 跟手位移**只作用在 SwiftUI 渲染层**（.offset），不碰 UIKit frame。
+    /// 这是「拖动抖动闪」的根治点：手势挂在这个视图上，若在 onChanged 里改
+    /// 承载它的 container.frame，视图坐标系跟着漂，下一帧 translation 跳变，
+    /// 又改 frame……形成反馈回路。对齐 LC MultitaskDockSwiftView：只 offset，
+    /// onEnded 才把 frame 一次性落到目标位。
+    @State private var dragOffset = CGSize.zero
+
     var body: some View {
         ZStack {
             if dock.isDockHidden {
@@ -447,27 +481,48 @@ struct SLMultitaskDockView: View {
             }
         }
         // 对齐 LC MultitaskDockSwiftView：拖动用 SwiftUI DragGesture，
-        // 与内部 Button 点击同属一套手势系统，轻点（<5pt）不会触发拖动，
-        // 拖动超过阈值才接管——从根上消除原生 pan 抢点击/穿透的问题。
+        // 与内部 Button 点击同属一套手势系统，轻点（<5pt）不会触发拖动。
         .contentShape(Rectangle())
-        // 用 simultaneousGesture 而非 gesture：后者会压制子 Button 的点击，
-        // 导致点图标没反应（看起来像穿透）。simultaneous 让点击与拖动各走各的，
-        // Button 的 tap 底层 recognizer 在位移超阈值时会自行 fail，拖动照常接管。
+        // 用 simultaneousGesture 而非 gesture：后者会压制子 Button 的点击。
         .simultaneousGesture(
             DragGesture(minimumDistance: 5)
                 .onChanged { value in
                     dock.beginDrag()
-                    dock.updateDrag(translation: value.translation)
+                    // 只写 offset，绝不在这里改 container.frame（否则抖动）。
+                    dragOffset = dock.dragTranslation(value.translation)
                 }
                 .onEnded { value in
-                    // predictedEndLocation 各 iOS 版本都有，用它算预测位移做甩动判定。
                     let predicted = CGSize(
                         width: value.predictedEndLocation.x - value.startLocation.x,
                         height: value.predictedEndLocation.y - value.startLocation.y
                     )
-                    dock.endDrag(translation: value.translation, predicted: predicted)
+                    // 先捕获代次：resolveDrag 会把 isDragging 置回 false，
+                    // 期间若用户再次拖动，代次变化让旧 commit 自动失效。
+                    let seq = dock.currentDragSeq()
+                    let decision = dock.resolveDrag(translation: value.translation,
+                                                    predicted: predicted)
+                    if decision.commitImmediately {
+                        // 隐藏/唤出尺寸突变：直接落位，交给 isDockHidden 的
+                        // SwiftUI animation 过渡，避免 offset 动画期间尺寸跳变。
+                        dragOffset = .zero
+                        dock.commitDrag(frame: decision.targetFrame, seq: seq)
+                    } else {
+                        // 先把 offset 动画到目标落点（视觉跟手到最终位置），
+                        // 动画结束后把真实 frame 写到位并把 offset 归零——
+                        // 两者的视觉位置一致，切换无缝。
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                            dragOffset = decision.animatedOffset
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
+                            guard seq == dock.currentDragSeq() else { return }
+                            dock.commitDrag(frame: decision.targetFrame, seq: seq)
+                            dragOffset = .zero
+                        }
+                    }
                 }
         )
+        // 渲染层跟手位移：不参与布局、不改坐标系，跟手丝滑不抖。
+        .offset(dragOffset)
         .animation(.easeInOut(duration: 0.22), value: dock.isDockHidden)
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: dock.isCollapsed)
     }
