@@ -121,33 +121,65 @@ final class AuthService {
     ///   2. 票据缺失或被 Apple 拒绝，才降级用本机保存的密码静默重登；
     ///   3. 两者都不行，再把「需要重新验证」交给界面。
     func renew(account: Account, session: Session, settings: Settings) async throws -> (account: Account, session: Session) {
-        let anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .renew)
         portal = Self.makePortal(settings: settings)
 
-        // ★ 关键修复：先用「新 Anisette + 原令牌」真校验一次。
-        // 用户手动点「校验授权」能成功、续签却报要验证码，根因就在这里：
-        // 本地按 expirationDate 把令牌判成过期，或旧 Anisette 被 Apple 拒，
-        // 但令牌本身往往还有效。verify() 换一份新 Anisette 后 fetchAccount 就通过了。
-        // 续签以前跳过这一步直接走票据/密码重登，没票据又没存密码就抛「要验证码」。
-        // 现在把这一步前置：校验通过就直接返回，免票据、免密码、免验证码。
-        // 只有校验真失败（1100 等），才继续下面的票据 → 密码重登链路。
+        // ★ 根因修复（对齐 SideStore / LS 二合一）：
+        // 一份 Anisette 一旦参与过一次失败的认证，Apple 会把「这次设备指纹 + 认证会话」
+        // 临时拉黑，后续 -22411 / -22410 都是对同一份指纹的连环拒绝。旧实现把同一份
+        // anisette 从预检一直用到票据、密码重登，且被拒后仍留在 5 分钟缓存里，
+        // 于是「快捷指令续签」连续失败；而手动「校验」走 .verify 那份没被污染的指纹，
+        // 成功后再 applySession 落盘新会话，续签才恢复正常——这正是用户看到的现象。
+        //
+        // 现在：每一步认证失败且判定为「指纹被拒」时，丢弃这份指纹并换新的一份重试一次。
+        // 只在失败时换，正常路径零额外请求；不清磁盘 ADI（不重新 provisioning），
+        // 所以后台续签不依赖「必须连上节点」，失败换指纹也不要求用户输入验证码。
+        func freshAnisette() async throws -> AnisetteData {
+            try await AnisetteService.shared.fetch(settings: settings, scope: .renew, forceFresh: true)
+        }
+        func isFingerprintRejected(_ error: Error) -> Bool {
+            guard let code = Self.serverErrorCode(error) else { return false }
+            return code == -22421 || code == -22411 || code == -22410
+        }
+
+        var anisette = try await AnisetteService.shared.fetch(settings: settings, scope: .renew)
+
+        // 1) 先用「Anisette + 原令牌」真校验一次（对齐手动「校验」）。
+        //    探活只试一次：失败立刻降级，不在同一份指纹上反复送检。
+        //    若判定为指纹被拒，换新指纹再校验一次——即使用户没手动点校验也能自愈。
         var probe = session
         probe.anisetteData = anisette
         do {
-            // 探活请求只试一次：失败就该立刻降级到票据/密码链路。
-            // 原来跟着 3 次网络重试（每次一个 fetchAccount 往返 + 退避），
-            // 对一个已经失效的令牌纯属白等，是「准备授权账号中」卡住的放大点。
             let stillValid = try await Self.withNetworkRetry("令牌续期预检", attempts: 1) {
                 try await portal.fetchAccount(session: probe)
             }
             LogStore.shared.info("令牌预检通过（新 Anisette）：原令牌仍有效，跳过重登，无需验证码")
             return (stillValid, probe)
         } catch {
-            // 预检失败只是说明这份令牌现在用不了，继续走票据/密码重登；
-            // 不把错误抛出去——重登链路可能用票据或已存密码救回来。
             LogStore.shared.warn("令牌续期预检未通过，继续票据/密码重登：\(error.localizedDescription)")
+            // ★ 关键：Apple 常把「这份指纹被临时拒绝」伪装成 1100（session has expired）。
+            // 用户手动点「校验」之所以成功，正是因为它换了 .verify 那份没被污染的指纹。
+            // 因此 1100 也必须触发换指纹重试——等价于后台自动做了一次手动校验。
+            // 若 token 真的过期，换指纹重试仍会 1100，随后照常降级票据/密码链路，无副作用。
+            if isFingerprintRejected(error) || Self.isSessionExpired(error) {
+                AnisetteService.shared.discardRejected(scope: .renew)
+                if let fresh = try? await freshAnisette() {
+                    anisette = fresh
+                    var retry = session
+                    retry.anisetteData = fresh
+                    do {
+                        let stillValid = try await Self.withNetworkRetry("令牌续期预检(换指纹)", attempts: 1) {
+                            try await portal.fetchAccount(session: retry)
+                        }
+                        LogStore.shared.info("令牌预检通过（换指纹后）：原令牌仍有效，无需验证码")
+                        return (stillValid, retry)
+                    } catch {
+                        LogStore.shared.warn("换指纹后令牌预检仍未通过，继续票据/密码重登：\(error.localizedDescription)")
+                    }
+                }
+            }
         }
 
+        // 2) 长效票据续期：免密码、免验证码。票据刷新同样带指纹，被拒就换一份重试一次。
         if session.hasGrandSlamTicket {
             do {
                 let renewed = try await Self.withNetworkRetry("长效票据续期") {
@@ -159,6 +191,23 @@ final class AuthService {
                 return (account, renewed)
             } catch {
                 LogStore.shared.warn("长效票据续期失败，降级为密码重登：\(error.localizedDescription)")
+                if isFingerprintRejected(error) || AuthService.isSessionExpired(error) {
+                    AnisetteService.shared.discardRejected(scope: .renew)
+                    if let fresh = try? await freshAnisette() {
+                        anisette = fresh
+                        do {
+                            let renewed = try await Self.withNetworkRetry("长效票据续期(换指纹)") {
+                                try await portal.refreshSession(session,
+                                                                anisetteData: fresh,
+                                                                xcodeVersion: settings.xcodeVersion)
+                            }
+                            LogStore.shared.info("长效票据续期成功（换指纹后）")
+                            return (account, renewed)
+                        } catch {
+                            LogStore.shared.warn("换指纹后长效票据续期仍失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
             }
         }
 
@@ -170,6 +219,8 @@ final class AuthService {
             """)
         }
 
+        // 3) 密码静默重登（最后一道）。-22410/-22411 是对指纹的临时拒绝，
+        //    换新指纹重试一次常能直接成功，不必把用户踢去重新登录。
         LogStore.shared.info("令牌已过期，用本机凭据静默续期：\(saved.appleID)")
         do {
             let auth = try await Self.withNetworkRetry("静默续期") {
@@ -183,6 +234,25 @@ final class AuthService {
             return (auth.account, auth.session)
         } catch {
             LogStore.shared.warn("静默续期失败：\(error.localizedDescription)")
+            if isFingerprintRejected(error) || AuthService.isSessionExpired(error) {
+                AnisetteService.shared.discardRejected(scope: .renew)
+                if let fresh = try? await freshAnisette() {
+                    do {
+                        let auth = try await Self.withNetworkRetry("静默续期(换指纹)") {
+                            try await portal.authenticate(appleID: saved.appleID,
+                                                          password: saved.password,
+                                                          anisetteData: fresh,
+                                                          xcodeVersion: settings.xcodeVersion,
+                                                          verificationHandler: nil)
+                        }
+                        LogStore.shared.info("静默续期成功（换指纹后）：\(auth.account.appleID)")
+                        return (auth.account, auth.session)
+                    } catch {
+                        LogStore.shared.warn("换指纹后静默续期仍失败：\(error.localizedDescription)")
+                        throw Self.localize(error)
+                    }
+                }
+            }
             throw Self.localize(error)
         }
     }
@@ -203,7 +273,7 @@ final class AuthService {
     /// Apple 对当前认证会话 / 设备指纹的临时拒绝，换一份 Anisette 值得重试一次。
     private static func isAuthRetryable(_ error: Error) -> Bool {
         guard let code = serverErrorCode(error) else { return false }
-        return code == -22421 || code == -22411
+        return code == -22421 || code == -22411 || code == -22410
     }
 
     /// 这条错误是不是「令牌过期」。
@@ -279,11 +349,10 @@ final class AuthService {
 
     static func localize(_ error: Error) -> Error {
         let raw = error.localizedDescription
-        if let code = serverErrorCode(error), code == -22421 || code == -22411 {
+        if let code = serverErrorCode(error), code == -22421 || code == -22411 || code == -22410 {
             return SLToolError.message("""
             Apple 暂时拒绝了这次登录（\(code)）。账号密码没有错，不用改。
-            点下面的「重试登录」会换一份设备信息后重新验证——验证码需要重新输入一次。
-            若重试仍失败，等 1–2 分钟、换网络或到「Anisette 服务器」更换节点。
+            程序已自动换设备信息重试过；若仍失败，等 1–2 分钟、换网络或到「Anisette 服务器」更换节点后重试。
             """)
         }
         if raw.contains("1100") || raw.localizedCaseInsensitiveContains("session has expired") {

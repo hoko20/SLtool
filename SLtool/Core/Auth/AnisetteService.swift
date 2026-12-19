@@ -187,6 +187,18 @@ final class AnisetteService {
         freshLock.unlock()
     }
 
+    /// 认证被 Apple 拒绝（1100 / -22421 / -22411 / -22410）后调用：这份指纹已经
+    /// 参与过一次失败认证，继续拿它去请求只会被连环拒绝。
+    ///
+    /// 只丢**这份内存缓存**，不动磁盘 ADI blob——下次 fetch 会从同一节点取一份
+    /// OTP / 时间戳都翻新的数据。这正是「手动点一次校验就能救活续签」的原理：
+    /// 校验走的是 `.verify` 那份没被污染的指纹，而续签之前一直复用被拒的 `.renew` 那份。
+    /// 不重新 provisioning（不清 blob），避免把后台续签变成「必须连上节点」。
+    func discardRejected(scope: Scope) {
+        forgetAnisette(scope: scope)
+        LogStore.shared.warn("Anisette(\(scope.rawValue)) 认证被拒，已丢弃该指纹，下次将换新的一份")
+    }
+
     /// 客户端信息、固定节点或用途变化后，旧指纹不能再复用。
     private func identityKey(settings: Settings, scope: Scope) -> String {
         let manual = settings.anisetteServer.trimmingCharacters(in: .whitespacesAndNewlines)
